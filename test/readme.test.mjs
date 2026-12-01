@@ -40,6 +40,8 @@ const CONTRACT = {
   menubar: ['on', 'off'],
   // #138: searching the messages you can see
   search: true,
+  // security: the check, lockdown, a new token
+  security: true, lockdown: true, token: ['rotate'],
   // #139: deleting your own message
   delete: true,
 };

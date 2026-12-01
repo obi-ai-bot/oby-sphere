@@ -14,9 +14,12 @@ import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { startFakeGitHub, buildApp, release, sha256, makeFakeVercel } from './fake-cli.mjs';
+import { consoleAuth, consoleSecret } from './console-auth-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'package.json'), 'utf8')).version; // this checkout's version
+const RELAY = PKG_VERSION.split('.').slice(0, 2).join('.'); // what its relay says it speaks (obysphere/<major.minor>)
+const RELAY_RE = RELAY.replaceAll('.', '\\.');
 const ROOT = fs.realpathSync(path.join(HERE, '..'));
 const CLI = path.join(ROOT, 'obysphere.mjs');
 const REP = path.join(ROOT, 'rep.mjs');
@@ -348,7 +351,8 @@ describe('update and install.sh, from a fake GitHub', () => {
     gh.main = apps.main;
   });
   after(() => gh.close());
-  const ghEnv = () => ({ OBYSPHERE_RELEASES_API: gh.api, OBYSPHERE_DOWNLOAD_BASE: gh.download });
+  // the fake GitHub: OBYSPHERE_TEST lets the two variables point at this machine
+  const ghEnv = () => ({ OBYSPHERE_TEST: '1', OBYSPHERE_RELEASES_API: gh.api, OBYSPHERE_DOWNLOAD_BASE: gh.download });
 
   test('update: checked against SHA256SUMS, a mismatch refused, services restarted, rollback, main', async () => {
     const h = tmp('update');
@@ -431,7 +435,7 @@ describe('update and install.sh, from a fake GitHub', () => {
 
   test('install.sh: the latest release, checked, in the app home, with the obysphere command', async () => {
     const nodeDir = path.dirname(process.execPath);
-    // install.sh reads only PATH, HOME, SHELL and the download overrides; the rest keeps the installed CLI in a dry run
+    // install.sh reads only PATH, HOME, SHELL and the download overrides (with OBYSPHERE_TEST); the rest keeps the installed CLI in a dry run
     const shEnv = (h, extra = {}) => ({ PATH: `${nodeDir}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: h, TMPDIR: os.tmpdir(), SHELL: '/bin/zsh', OBYSPHERE_SERVICE_DRYRUN: '1', OBYSPHERE_SERVICE_DIR: path.join(h, 'services'), ...ghEnv(), ...extra });
 
     gh.release = release('9.9.1', apps['9.9.1']);
@@ -587,7 +591,7 @@ describe('server deploy vercel, with a fake vercel', () => {
     assert.ok(!secretsIn(JSON.stringify(rec)), 'no secrets in the record');
     assert.ok(r.stdout.includes(`${relayBase}/#key=<SPHERE_KEY from that file>`));
     assert.ok(r.stdout.includes(keysFile()));
-    assert.match(r.stdout, /It answers: relay 0\.3, fs store/);
+    assert.match(r.stdout, new RegExp(`It answers: relay ${RELAY_RE}, fs store`));
     assert.ok(!secretsIn(r.out), 'no key printed');
   });
 
@@ -601,7 +605,7 @@ describe('server deploy vercel, with a fake vercel', () => {
     const st = await cli(['server', 'status'], env);
     assert.equal(st.code, 0, st.out);
     assert.match(st.stdout, /team-sphere/);
-    assert.match(st.stdout, /up · relay 0\.3 · fs store/);
+    assert.match(st.stdout, new RegExp(`up · relay ${RELAY_RE} · fs store`));
     const down = await cli(['server', 'status', 'http://127.0.0.1:9'], env);
     assert.equal(down.code, 1);
     assert.match(down.stdout, /doesn't answer/);
@@ -669,9 +673,9 @@ describe('status, open and the version check, against a local relay', () => {
     assert.equal(s.profiles.length, 1);
     assert.deepEqual(
       { profile: s.profiles[0].profile, running: s.profiles[0].running, reachable: s.profiles[0].relay.reachable, relay: s.profiles[0].relay.version, versions: s.profiles[0].versions },
-      { profile: 'alice', running: false, reachable: true, relay: '0.3', versions: 'same' },
+      { profile: 'alice', running: false, reachable: true, relay: RELAY, versions: 'same' },
     );
-    assert.match((await cli(['status'], env)).stdout, /not running: obysphere start[\s\S]*reachable · relay 0\.3[\s\S]*they match/);
+    assert.match((await cli(['status'], env)).stdout, new RegExp(`not running: obysphere start[\\s\\S]*reachable · relay ${RELAY_RE}[\\s\\S]*they match`));
     assert.equal((await cli(['open'], env)).code, 1);
 
     // the console running (as its service would run it)
@@ -688,7 +692,12 @@ describe('status, open and the version check, against a local relay', () => {
 
     const open = await cli(['open'], env);
     assert.equal(open.code, 0, open.out);
-    assert.deepEqual(dryrun(h).at(-1), { cmd: 'open', args: [`http://alice.localhost:${port}/`] });
+    // signed in: a code that works once, on osascript's stdin (never the secret, nor a command line)
+    const opened = dryrun(h).at(-1);
+    assert.equal(opened.cmd, 'osascript');
+    assert.deepEqual(opened.args, []);
+    assert.match(opened.input, new RegExp(`^open location "http://alice\\.localhost:${port}/#code=[A-Za-z0-9_-]{43}"\n$`));
+    assert.ok(!JSON.stringify(opened).includes(consoleSecret(path.join(profiles, 'alice'), port)));
 
     // restart doesn't put a service on the port a console in a terminal holds (it would only fail to listen)
     const again = await cli(['restart'], env);
@@ -714,8 +723,8 @@ describe('status, open and the version check, against a local relay', () => {
   });
 
   test("the console's GET /local/version: what's known now, checked once a day in the background", async () => {
-    const get = (p, headers = { 'x-obysphere-console': '1' }) => fetch(`http://127.0.0.1:${p}/local/version`, { headers }).then(async (r) => ({ status: r.status, ...(await r.json()) }));
-    assert.equal((await get(port, {})).status, 403);
+    const get = (p, headers = consoleAuth(path.join(profiles, 'alice'), p)) => fetch(`http://127.0.0.1:${p}/local/version`, { headers }).then(async (r) => ({ status: r.status, ...(await r.json()) }));
+    assert.equal((await get(port, { 'x-obysphere-console': '1' })).status, 401, 'the old constant header opens nothing');
     fs.rmSync(path.join(h, 'app', 'update-check.json'), { force: true });
     assert.deepEqual(await get(port), { status: 200, current: PKG_VERSION, latest: null, checkedAt: null }); // OBYSPHERE_NO_UPDATE_CHECK
     fs.writeFileSync(path.join(h, 'app', 'update-check.json'), JSON.stringify({ latest: '9.9.9', checkedAt: '2026-11-25T10:00:00.000Z' }));
@@ -729,7 +738,7 @@ describe('status, open and the version check, against a local relay', () => {
       fs.mkdirSync(app2);
       const p2 = await freePort();
       const ui = spawn(process.execPath, [REP, 'ui', '--profile', 'alice', '--port', String(p2)], {
-        env: { ...env, OBYSPHERE_APP_HOME: app2, OBYSPHERE_NO_UPDATE_CHECK: '', OBYSPHERE_RELEASES_API: gh.api },
+        env: { ...env, OBYSPHERE_APP_HOME: app2, OBYSPHERE_NO_UPDATE_CHECK: '', OBYSPHERE_TEST: '1', OBYSPHERE_RELEASES_API: gh.api },
         stdio: 'ignore',
       });
       procs.push(ui);

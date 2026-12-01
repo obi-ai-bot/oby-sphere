@@ -13,7 +13,7 @@
 // private channel she isn't in; posts sealed before she joined are counted, not found; a forged
 // signature is marked; a deleted message (#139's tombstone, or its live event) leaves at once; a
 // search and a click on a result send the relay nothing, and the query is in no URL; /local/search
-// refuses a call without the console's header or from another origin. Then `rep.mjs search`, with
+// refuses a call without the console's secret or from another origin. Then `rep.mjs search`, with
 // the console running and without it, and sphere_search in your own session (missing from the one
 // that answers for others, untagged, so GET /api/stats counts none). Then what leaves the Sphere
 // leaves the index (#139), on a Sphere with alice, bob, carol and dan: a deletion at once while a
@@ -24,6 +24,7 @@
 // (keepDays), never found; one whose audit log holds a cut and odd events. No model and no network.
 // `npm test`.
 import { describe, test, before, after } from 'node:test';
+import { consoleAuth } from './console-auth-helpers.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -266,8 +267,11 @@ function startProxy(target) {
 }
 
 // a request to a member's console, at 127.0.0.1 with its own Host (no lookup of <handle>.localhost)
+// (headers: LOCAL adds the console's secret, from the member's profile, as the menu bar sends it)
 function toConsole(consoleUrl, { method = 'GET', path: p = '/', body, headers = {} } = {}) {
   const u = new URL(consoleUrl);
+  if (headers[SIGNED]) headers = { ...signedIn(consoleUrl), ...headers };
+  delete (headers = { ...headers })[SIGNED];
   const data = body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body);
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port: u.port, path: p, method, headers: { host: u.host, ...(data !== null ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}), ...headers } }, (res) => {
@@ -285,7 +289,19 @@ function toConsole(consoleUrl, { method = 'GET', path: p = '/', body, headers = 
     req.end(data ?? undefined);
   });
 }
-const LOCAL = { 'x-obysphere-console': '1' };
+// the console's secret: each console makes one when it starts (console-auth.json in its profile).
+// consoleDirs: each console's address → its profile's folder, kept as the tests start them
+const consoleDirs = new Map();
+const SIGNED = Symbol('signed in');
+const LOCAL = { [SIGNED]: true };
+const signedIn = (consoleUrl) => consoleAuth(consoleDirs.get(consoleUrl), Number(new URL(consoleUrl).port));
+// a console page loads: the page, then, signed in, who you are (/local/me), which reads the history
+// once and then what's new at each load. The answer is /local/me's.
+async function pageLoads(consoleUrl) {
+  const page = await toConsole(consoleUrl);
+  if (page.status !== 200) return page;
+  return toConsole(consoleUrl, { path: '/local/me', headers: LOCAL });
+}
 // #139's tombstone of a message: no words, no files, no envelope, and `deleted`
 const tombstoneOf = (m) => ({ id: m.id, ts: m.ts, channel: m.channel, from: m.from, kind: m.kind, to: m.to, replyTo: m.replyTo, cause: m.cause, depth: m.depth, claimedAt: null, startedAt: null, deleted: { at: new Date().toISOString(), by: m.from } });
 
@@ -422,11 +438,12 @@ describe("your Oby's index, in your console: a sealed Sphere with alice, bob and
     const proc = world.start('alice: rep.mjs ui', 'rep.mjs', ['ui', '--profile', 'alice', '--port', String(cport)], { ...world.env(), ...env() });
     await world.waitFor(proc, /your console for/);
     alice = { url: `http://alice.localhost:${cport}/`, proc };
-    const page = await toConsole(alice.url);
+    consoleDirs.set(alice.url, path.join(world.home, 'alice'));
+    const page = await pageLoads(alice.url);
     assert.equal(page.status, 200);
     const u = new URL(alice.url);
     stream = await new Promise((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port: u.port, path: '/api/stream', headers: { host: u.host, accept: 'text/event-stream' } }, (res) => {
+      const req = http.request({ host: '127.0.0.1', port: u.port, path: '/api/stream', headers: { host: u.host, accept: 'text/event-stream', ...signedIn(alice.url) } }, (res) => {
         res.on('data', () => {});
         resolve(req);
       });
@@ -536,9 +553,11 @@ describe("your Oby's index, in your console: a sealed Sphere with alice, bob and
     assert.equal((await toConsole(alice.url, { method: 'POST', path: '/local/search/around', headers: LOCAL, body: { id: id.opsPlain } })).status, 404, "a private channel she isn't in");
   });
 
-  test('/local/search takes POST only, with the console header, from its own origin', async () => {
+  test("/local/search takes POST only, with the console's secret, from its own origin", async () => {
     const body = { q: 'flamingo' };
-    assert.equal((await toConsole(alice.url, { method: 'POST', path: '/local/search', body })).status, 403, 'no header');
+    assert.equal((await toConsole(alice.url, { method: 'POST', path: '/local/search', body })).status, 401, 'no secret');
+    assert.equal((await toConsole(alice.url, { method: 'POST', path: '/local/search', body, headers: { 'x-obysphere-console': '1' } })).status, 401, "the old header isn't the secret");
+    assert.equal((await toConsole(alice.url, { method: 'POST', path: '/local/search', body, headers: { 'x-obysphere-auth': 'A'.repeat(43) } })).status, 401, 'a wrong secret');
     assert.equal((await toConsole(alice.url, { method: 'POST', path: '/local/search', body, headers: { ...LOCAL, origin: 'http://evil.example' } })).status, 403, 'another origin');
     assert.equal((await toConsole(alice.url, { method: 'POST', path: '/local/search', body, headers: { ...LOCAL, 'sec-fetch-site': 'cross-site' } })).status, 403, 'another site');
     assert.equal((await toConsole(alice.url, { method: 'GET', path: '/local/search?q=flamingo', headers: LOCAL })).status, 405, 'GET, which would put the words in a URL');
@@ -579,6 +598,11 @@ describe("your Oby's index, in your console: a sealed Sphere with alice, bob and
     assert.match(text, /^2 messages match\./);
     const fence = /\n(QUOTED-[0-9A-F]{12})\n([\s\S]*)\n\1$/.exec(text);
     assert.ok(fence, `the results are fenced: ${text}`);
+    // one JSON object per message, as sphere_read gives them (#176): one can't pass for another
+    const rows = fence[2].split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows.length, 2, fence[2]);
+    assert.ok(rows.every((x) => /^m_/.test(x.id) && typeof x.words === 'string' && typeof x.who === 'string'), fence[2]);
+    assert.equal(rows.filter((x) => x.warning).length, 1, 'the forged one, marked');
     assert.match(fence[2], /Lunch at noon\? A flamingo, just between us\./);
     assert.match(fence[2], /signature doesn't verify/);
     mine.close();
@@ -629,13 +653,33 @@ describe("your Oby's index, in your console: a sealed Sphere with alice, bob and
     await until(async () => (await find(last.text)).json.results.some((x) => x.id === last.id), 'what the page read, in the index');
     assert.equal((await find('gannet')).json.total, 0, 'not read yet');
     // the page loads: a catch-up, back to the last message an earlier read reached
-    assert.equal((await toConsole(alice.url)).status, 200);
+    assert.equal((await pageLoads(alice.url)).status, 200);
     const r = (await find('gannet', { wait: true })).json;
     assert.deepEqual(words({ json: r }), ['gannet'], 'the oldest of what was said since the last read');
     assert.equal((await find('"gap filler"', { limit: 1 })).json.total, 259);
     const fillers = (await find('"sealed filler"', { limit: 200 })).json;
     assert.equal(fillers.total, 149, 'the one deleted since the first read reached it: out');
     assert.ok(!fillers.results.some((x) => x.id === id.lastFiller));
+  });
+
+  test("a sealed file: the page's reads and the index keep its key the same way, and the page reads on", async () => {
+    // alice attaches a file through her console, which seals it; the page reads the channel, and the
+    // index takes the message from what it read; then the page reads it again, and opens the file
+    const up = await toConsole(alice.url, { method: 'POST', path: '/api/files', headers: { ...LOCAL, 'content-type': 'text/plain', 'x-file-name': 'cormorant-plan.md' }, body: 'The cormorant plan.\n' });
+    assert.equal(up.status, 200, up.text);
+    const sent = await toConsole(alice.url, { method: 'POST', path: '/api/messages', headers: LOCAL, body: { channel: 'general', text: 'The sealed plan, attached: a cormorant.', files: [{ id: up.json.file.id }] } });
+    assert.equal(sent.status, 200, sent.text);
+    const mid = sent.json.message.id;
+    assert.ok(sent.json.message.sealed, 'sealed');
+    const first = await toConsole(alice.url, { path: '/api/messages?channel=general&limit=20', headers: LOCAL });
+    assert.equal(first.status, 200, first.text);
+    await until(async () => (await find('cormorant')).json.results.some((x) => x.id === mid), 'the message in the index');
+    const read = await toConsole(alice.url, { path: '/api/messages?channel=general&limit=20', headers: LOCAL });
+    assert.equal(read.status, 200, read.text);
+    assert.ok(read.json.messages.some((m) => m.id === mid && m.text === 'The sealed plan, attached: a cormorant.'), 'opened for the page');
+    const file = await toConsole(alice.url, { path: `/api/files/${up.json.file.id}`, headers: LOCAL });
+    assert.equal(file.status, 200, file.text);
+    assert.equal(file.text, 'The cormorant plan.\n');
   });
 
   test('with no console running, obysphere search reads the history itself, and says so', async () => {
@@ -673,7 +717,7 @@ describe("your Oby's index, in your console: a sealed Sphere with alice, bob and
 function pageStream(consoleUrl) {
   const u = new URL(consoleUrl);
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port: u.port, path: '/api/stream', headers: { host: u.host, accept: 'text/event-stream' } }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port: u.port, path: '/api/stream', headers: { host: u.host, accept: 'text/event-stream', ...signedIn(consoleUrl) } }, (res) => {
       res.on('data', () => {});
       resolve(req);
     });
@@ -717,7 +761,8 @@ describe('what leaves the Sphere leaves the index: deletions and cuts, with a pa
     const proc = world.start(`${name}: rep.mjs ui`, 'rep.mjs', ['ui', '--profile', name, '--port', String(port)], { ...world.env(), ...env() });
     await world.waitFor(proc, /your console for/);
     const c = { url: `http://${name}.localhost:${port}/`, proc };
-    assert.equal((await toConsole(c.url)).status, 200); // a page loads: the history is read
+    consoleDirs.set(c.url, path.join(world.home, name));
+    assert.equal((await pageLoads(c.url)).status, 200); // a page loads: the history is read
     return c;
   };
   const consoleStreams = () => proxy.streams().filter((u) => /role=console/.test(u));
@@ -782,7 +827,7 @@ describe('what leaves the Sphere leaves the index: deletions and cuts, with a pa
     await sleep(300);
     assert.equal((await find(alice, 'albatross')).total, 1, 'no stream, no catch-up yet: still in the index');
     const mark = proxy.log.length;
-    assert.equal((await toConsole(alice.url)).status, 200); // a page loads: a catch-up
+    assert.equal((await pageLoads(alice.url)).status, 200); // a page loads: a catch-up
     const r = await find(alice, 'albatross', { wait: true });
     assert.equal(r.total, 0, 'deleted, so not found');
     assert.equal((await find(alice, '"filler note"')).total, 250);
@@ -819,7 +864,7 @@ describe('what leaves the Sphere leaves the index: deletions and cuts, with a pa
     // dan, no page open: his next catch-up
     await sleep(300);
     assert.equal((await find(dan, 'filler')).total, 250, 'no stream, no catch-up yet: still in his index');
-    assert.equal((await toConsole(dan.url)).status, 200); // a page loads: a catch-up
+    assert.equal((await pageLoads(dan.url)).status, 200); // a page loads: a catch-up
     assert.equal((await find(dan, 'filler', { wait: true })).total, 0, 'the cut messages out of his index');
     assert.equal((await find(dan, '"kept note"')).total, 100);
     assert.equal((await find(dan, 'albatross')).total, 0, 'and the one deleted while he had no page open');
@@ -1023,6 +1068,7 @@ async function fakeRelay(world, name) {
   // its console, a page loaded (the history read), and no page stream ever
   const port = await freePort();
   const proc = world.start(`${name}: rep.mjs ui`, 'rep.mjs', ['ui', '--profile', name, '--port', String(port)], { ...world.env(), TMPDIR: world.tmp });
+  consoleDirs.set(`http://${name}.localhost:${port}/`, dir);
   const note = (id, ts, text) => ({ id, ts, channel: 'general', from: writer.id, kind: 'post', to: [], text, files: [], depth: 0, replyTo: null, cause: null, meta: {} });
   return {
     state,
@@ -1031,7 +1077,7 @@ async function fakeRelay(world, name) {
     console: { url: `http://${name}.localhost:${port}/`, proc },
     async start() {
       await world.waitFor(proc, /your console for/);
-      assert.equal((await toConsole(this.console.url)).status, 200);
+      assert.equal((await pageLoads(this.console.url)).status, 200);
     },
     find: (q, extra = {}) => toConsole(`http://${name}.localhost:${port}/`, { method: 'POST', path: '/local/search', headers: LOCAL, body: { q, ...extra } }).then((r) => r.json),
     close: () => new Promise((r) => server.close(r)),
@@ -1071,7 +1117,7 @@ describe('a relay that keeps messages for a set time, and cuts them (fake relays
     assert.deepEqual(ids(await relay.find('heron')), ['m_heron1h', 'm_heron2d']);
     // one day now, heard of only by the next catch-up (a page loads; nothing reads the info)
     relay.state.keepDays = 1;
-    assert.equal((await toConsole(relay.console.url)).status, 200);
+    assert.equal((await pageLoads(relay.console.url)).status, 200);
     r = await relay.find('heron', { wait: true });
     assert.deepEqual(ids(r), ['m_heron1h']);
     assert.ok(Date.parse(r.oldest) > Date.now() - 864e5, `the oldest it holds is within the day: ${r.oldest}`);
@@ -1099,7 +1145,7 @@ describe('a relay that keeps messages for a set time, and cuts them (fake relays
       ev(7, 'delete', 'm_k12'),
       ev(8, 'expire', null), // uploads never sent: no message
     );
-    assert.equal((await toConsole(relay.console.url)).status, 200); // a page loads: a catch-up
+    assert.equal((await pageLoads(relay.console.url)).status, 200); // a page loads: a catch-up
     const r = await relay.find('kestrel', { wait: true });
     assert.deepEqual(ids(r), ['m_k10', 'm_k11', 'm_k13', 'm_k14', 'm_k15', 'm_k16', 'm_k17', 'm_k18', 'm_k19'].sort());
     assert.deepEqual(relay.state.singles, [], 'its own copy of note 9 placed the cut: it asked the relay nothing');
