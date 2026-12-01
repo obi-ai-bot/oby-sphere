@@ -25,7 +25,7 @@ obysphere update
 It downloads the new version from GitHub (never from a Sphere), checks it against the release's `SHA256SUMS`, switches to it, and restarts the person's running Obys. Profiles and settings stay as they are. The previous version is kept:
 
 - Back to it: `obysphere update --rollback`.
-- To follow `main` (before the first release, or to try what's next): `obysphere update --channel main`. `obysphere update --channel stable` goes back to releases.
+- To try what's next, before it's released, follow `main`: `obysphere update --channel main`. `obysphere update --channel stable` goes back to releases.
 
 ## A Sphere you run
 

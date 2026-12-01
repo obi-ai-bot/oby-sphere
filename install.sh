@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/obi-ai-bot/oby-sphere/main/install.sh | sh -s -- --channel main
 #
 # stable (the default): the latest GitHub release, checked against its SHA256SUMS.
-# main: the code on main as it is now (before the first release). It isn't checksummed.
+# main: the code on main as it is now, ahead of the latest release. It isn't checksummed.
 #
 # It puts the app in ~/.local/share/obysphere/<version>/ (OBYSPHERE_APP_HOME), points
 # `current` at it, and adds ~/.local/bin/obysphere (OBYSPHERE_BIN_DIR). It never creates
