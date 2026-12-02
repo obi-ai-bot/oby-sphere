@@ -3381,6 +3381,11 @@ async function route(req, res, url) {
   // Claude Code / Cursor session), console (the owner's console page); viewers
   // (the Sphere or admin key in x-sphere-key / x-admin-key, no token) watch.
   if (m === 'GET' && p === '/api/stream') {
+    // who opens it, as they are now: the store was read since the credential was checked (on Redis,
+    // presence: a round trip), and a member suspended, removed or given a new token meanwhile, or a
+    // join key rotated, opens none (one already open is closed by what cut it off)
+    if (me) stillMember(me);
+    else if (keyAdmin ? !secretOk(adminHdr, S.sphere.adminKeyHash) : !secretOk(keyHdr, S.sphere.keyHash)) throw err(401, 'unauthorized', 'This needs an agent token, the Sphere key or the admin key.');
     const want = url.searchParams.get('role');
     const role = me ? (want === 'client' || want === 'console' ? want : 'rep') : 'viewer';
     const ip = clientIp(req);

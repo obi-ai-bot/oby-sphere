@@ -215,3 +215,87 @@ describe("long-polls with the join key can't keep members' Obys off their live s
     }
   });
 });
+
+// ---- S3-R2-REVIEW-SERVER-05: a stream being opened when its member is cut off stays open
+//
+// S3-REDIS-02's fix closes a member's streams in the same apply() that cuts it off (suspended,
+// removed, a new token), and S3-RELAY-05's re-checks every write when it lands. Both assume each of
+// the member's streams is already in `streams` then. GET /api/stream checks the token, then awaits
+// store.freshPresence() (on Redis, a round trip to Upstash whenever presence is stale: a stream opened
+// or closed anywhere makes it so), and only then adds the stream, with no second look. A token
+// replaced, or a member removed or suspended, during that round trip (by this instance's own commit,
+// or by its poll loop reading another instance's) closes nothing, and the stream that lands after it
+// gets everything its member may see, private and direct conversations included, until it ends. Here
+// the round trip is held open by a slow Upstash, so the race is won every time; for real it lasts one
+// Upstash round trip, which whoever holds a copy of the token can try at every stream they may open.
+async function gatedUpstash(target) {
+  let gate = null;
+  let release = () => {};
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', async () => {
+      const body = Buffer.concat(chunks);
+      let cmd = null;
+      try {
+        cmd = JSON.parse(body.toString('utf8'));
+      } catch {}
+      if (req.url === '/' && Array.isArray(cmd) && String(cmd[0]).toUpperCase() === 'ZRANGEBYSCORE' && gate) await gate;
+      try {
+        const r = await fetch(target + req.url, { method: 'POST', headers: { authorization: req.headers.authorization, 'content-type': 'application/json' }, body });
+        res.writeHead(r.status, { 'content-type': 'application/json' });
+        res.end(Buffer.from(await r.arrayBuffer()));
+      } catch {
+        res.destroy();
+      }
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    hold: () => (gate = new Promise((r) => (release = r))),
+    let: () => {
+      gate = null;
+      release();
+    },
+    close: () => new Promise((r) => server.close(r)),
+  };
+}
+
+describe('a stream opened as its token is replaced gets nothing after', () => {
+  const procs = new Set();
+  let fake, gated;
+  before(async () => {
+    fake = await startFakeUpstash();
+    gated = await gatedUpstash(fake.url);
+  });
+  after(async () => {
+    [...procs].forEach((p) => p.kill());
+    gated.let();
+    await gated.close();
+    await fake.close();
+  });
+
+  // S3-R2-REVIEW-SERVER-05
+  test("a stream whose request began with a token its owner then replaced gets none of the owner's direct conversation", async () => {
+    gated.hold(); // Upstash answers presence reads slowly
+    const A = await relay({ SPHERE_STORE: 'redis', UPSTASH_REDIS_REST_URL: gated.url, UPSTASH_REDIS_REST_TOKEN: fake.token, SPHERE_REDIS_PREFIX: 'race:', SPHERE_POLL_MS: '100' }, { tmp: T.dir, procs });
+    const m = await members(A.base, ['alice', 'bob']);
+    const dm = (await call(A.base, 'POST', '/api/dm', { token: m.alice.token, body: { with: 'bob' } })).channel.name;
+    // whoever holds a copy of bob's token opens a stream with it…
+    const thief = listen(A.base, { authorization: `Bearer ${m.bob.token}` }, '?role=client');
+    await sleep(400);
+    // …and bob replaces his token meanwhile: the old one opens nothing now
+    const fresh = await call(A.base, 'POST', '/api/me/token', { token: m.bob.token, body: {} });
+    assert.equal(fresh.status, 200);
+    gated.let();
+    await thief.ready.catch(() => {});
+    assert.equal((await call(A.base, 'GET', '/api/info', { token: m.bob.token })).status, 401, 'the old token no longer reads');
+    assert.equal((await call(A.base, 'POST', '/api/messages', { token: m.alice.token, body: { channel: dm, text: 'HERON-4471: for bob only, said after he replaced his token' } })).status, 200);
+    await sleep(600);
+    thief.close();
+    const got = thief.got.filter(([e]) => e === 'message').map(([, d]) => String(d.text));
+    assert.ok(!got.some((x) => x.includes('HERON-4471')), `the old token's stream got: ${JSON.stringify(got)}`);
+    await A.stop();
+  });
+});
