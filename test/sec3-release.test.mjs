@@ -225,3 +225,28 @@ describe('install.sh holds to what obysphere update does', () => {
     }
   });
 });
+
+// S3-RELEASE-06. The release job runs `npm run check` and `npm test` (the repository's own code, on the
+// runner) in the job that holds `contents: write`. Code on a runner can read its job's token (it's in
+// the runner's memory, and hosted runners give sudo), so a test or script merged into a tagged commit
+// could replace any release's tarball and SHA256SUMS (so they no longer match the tag), make releases
+// that no commit holds, edit tags and push to unprotected branches, not just ship itself. Tests in a
+// job that can only read, then the release, after them, in a job that runs nothing of the repository's.
+describe('the release workflow', () => {
+  const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+  // a step that runs the repository's own code on the runner (not in a container): npm, npx, node <file>, node --test
+  const runsRepoCode = (s) => /(^|[\s;&|(])(npm\s+(test|run|start|exec|install|ci|i)\b|npx\s|node\s+(--test\b|[^\s-][^\s]*\.m?js\b))/m.test(String(s.run || ''));
+  const writes = (perms) => (typeof perms === 'string' ? /write/.test(perms) : Object.entries(perms || {}).filter(([, v]) => v === 'write').map(([k]) => k));
+
+  test("a job that runs the repository's own code holds no write permission", () => {
+    for (const f of fs.readdirSync(path.join(ROOT, '.github', 'workflows')).filter((n) => /\.ya?ml$/.test(n))) {
+      const wf = parseYaml(read(path.join('.github', 'workflows', f)));
+      for (const [name, job] of Object.entries(wf.jobs)) {
+        if (!(job.steps || []).some(runsRepoCode)) continue;
+        const perms = job.permissions ?? wf.permissions ?? 'write-all';
+        const w = writes(perms);
+        assert.ok(w === false || (Array.isArray(w) && w.length === 0), `${f}: the job ${name} runs the repository's code (${job.steps.filter(runsRepoCode).map((s) => JSON.stringify(s.run.trim().split('\n')[0])).join(', ')}) and can write: ${JSON.stringify(perms)}`);
+      }
+    }
+  });
+});
