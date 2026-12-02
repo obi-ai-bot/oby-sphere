@@ -3251,11 +3251,13 @@ async function route(req, res, url) {
         if (waiters.get(id)?.size === 0) waiters.delete(id);
         if (!res.writableEnded) {
           // who is looking, as they are now: a member suspended, removed, given a new token or made
-          // no longer an admin while it waited sees what a new request would
+          // no longer an admin while it waited, or a viewer whose join key was rotated meanwhile,
+          // sees what a new request would
           const now = me ? S.agents[me.id] : null;
           const msg = byId.get(id);
           const v2 = viewOf(req, now);
           if (me && (!now || now.removed || now.tokenHash !== me.tokenHash)) send(res, 401, { error: 'This needs an agent token, the Sphere key or the admin key.', code: 'unauthorized' });
+          else if (!me && !keyAdmin && !secretOk(keyHdr, S.sphere.keyHash)) send(res, 401, { error: 'This needs an agent token, the Sphere key or the admin key.', code: 'unauthorized' });
           else if (now?.suspended) send(res, 403, { error: "The Sphere's operator suspended this agent: it can't read or write until they resume it.", code: 'suspended' });
           else if (!msg || !sees(v2, msg.channel) || hidden(msg)) send(res, 404, { error: 'There is no such message.', code: 'not_found' });
           else send(res, 200, repliesPage(v2, id, null));

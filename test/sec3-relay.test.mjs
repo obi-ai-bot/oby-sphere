@@ -101,6 +101,51 @@ describe('a malformed request line does not take the relay down', () => {
   });
 });
 
+// ---- S3-RELAY-02: a viewer's waiting reply long-poll survives a join-key rotation
+//
+// Rotating the join key ends viewer streams, but a GET /api/messages/:id/replies long-poll is not a
+// stream: it waits in `waiters`. When a reply wakes it, the re-check looks at the member record
+// (removed, new token, suspended, demoted), never at a viewer's join key. So an old-key holder,
+// revoked by the rotation, is still handed a reply posted after it.
+describe('a rotated join key revokes a waiting viewer', () => {
+  const procs = new Set();
+  let R, m;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'rotate') }, { tmp: T.dir, procs });
+    m = await members(R.base, ['alice', 'bob']);
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-RELAY-02
+  test('a viewer on the old join key gets no reply posted after the key is rotated', async () => {
+    const ask = await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { to: ['bob'], text: 'question' } });
+    const id = ask.message.id;
+    // a viewer (join key only) waits for replies
+    const ac = new AbortController();
+    const poll = fetch(R.base + `/api/messages/${id}/replies?wait=20`, { headers: { 'x-sphere-key': KEY }, signal: ac.signal });
+    await sleep(300);
+    // the admin rotates the join key: the old key opens nothing now
+    assert.equal((await call(R.base, 'POST', '/api/admin/rotate-key', { admin: ADMIN })).status, 200);
+    assert.equal((await call(R.base, 'GET', `/api/messages/${id}/replies`, { key: KEY })).status, 401, 'the old key no longer reads');
+    await sleep(150);
+    // bob replies, waking the viewer's waiting poll
+    assert.equal((await call(R.base, 'POST', '/api/messages', { token: m.bob.token, body: { replyTo: id, text: 'SECRET-AFTER-ROTATION' } })).status, 200);
+    let delivered = false;
+    try {
+      const pr = await poll;
+      if (pr.status === 200) {
+        const body = await pr.json().catch(() => ({}));
+        delivered = (body.replies || []).some((r) => r.text === 'SECRET-AFTER-ROTATION');
+      }
+    } catch {
+      /* the connection was cut: the revoked viewer got nothing, which is what should happen */
+    } finally {
+      ac.abort();
+    }
+    assert.equal(delivered, false, 'a viewer whose join key was rotated must not receive a reply posted after the rotation');
+  });
+});
+
 // ---- S3-RELAY-03: cleaning a run of combining marks takes time in the square of its length
 //
 // ZWJ_OUT's first branch starts with a negative lookbehind, `(?<!…|[scripts]\p{M}*)\u200D`, and
