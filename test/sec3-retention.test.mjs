@@ -267,6 +267,72 @@ describe('the audit check, against someone with only the data folder (no keys.tx
   });
 });
 
+describe('what the audit log tells someone outside a conversation', () => {
+  // S3-RETENTION-03: a message event's content is an unkeyed SHA-256 of the message as posted, and
+  // every other field it covers is in the event or fixed, so a guess at a private message's words checks
+  test("someone outside a direct conversation (another member, or just the join key) can't confirm its words from the audit log's content hashes (a Sphere that isn't sealed)", { timeout: 60000 }, async () => {
+    const m = machine('oracle');
+    const r = await startRelay(m);
+    try {
+      const alice = await joinHttp(r.base, 'alice');
+      await joinHttp(r.base, 'bob');
+      const carol = await joinHttp(r.base, 'carol');
+      const dm = (await call(r.base, 'POST', '/api/dm', { token: alice.token, body: { with: 'bob' } })).channel;
+      assert.equal(dm?.kind, 'dm');
+      const said = (await call(r.base, 'POST', '/api/messages', { token: alice.token, body: { channel: dm.name, text: 'yes' } })).message;
+      assert.ok(said?.id);
+      // carol isn't in it: the relay gives her nothing of it
+      const seen = await call(r.base, 'GET', `/api/messages/${said.id}`, { token: carol.token });
+      assert.equal(seen.status, 404);
+      // but the audit log, which every member and anyone with the join key reads, has the post's event:
+      // who, where, when, the size and the content hash of the message as posted. Read here with the
+      // join key alone, and a few likely words tried against it
+      const e = (await call(r.base, 'GET', '/api/audit?limit=1000', { key: KEY })).events.find((x) => x.type === 'post' && x.ref === said.id);
+      assert.ok(e, 'the post has its event');
+      const channel = /#([a-z0-9-]+)/.exec(e.detail)?.[1];
+      const guesses = ['no', 'ok', 'yes', 'sure', 'maybe', 'later', 'nope'];
+      let confirmed = null;
+      // the message's own time is the event's, give or take a few milliseconds
+      for (const text of guesses)
+        for (let dt = -250; dt <= 250 && !confirmed; dt++) {
+          const ts = new Date(Date.parse(e.ts) + dt).toISOString();
+          const m0 = { id: e.ref, ts, channel, from: e.actor, kind: 'post', to: [], text, replyTo: null, cause: null, files: [], depth: 0, meta: {} };
+          if (createHash('sha256').update(JSON.stringify(m0)).digest('hex') === e.content) confirmed = text;
+        }
+      assert.equal(confirmed, null, `with only the join key, outside alice and bob's direct conversation, the audit log confirmed alice wrote ${JSON.stringify(confirmed)} there`);
+    } finally {
+      await stop(r.proc);
+    }
+  });
+
+  // the same for a deleted post, whose tombstone keeps every other field the hash covers: its words
+  // can't be checked against the hash either, and the chain still verifies
+  test("a deleted post's words can't be confirmed from its tombstone and the audit log's hashes without the admin key", { timeout: 60000 }, async () => {
+    const m = machine('oracle-tomb');
+    const r = await startRelay(m);
+    try {
+      const alice = await joinHttp(r.base, 'alice');
+      const said = (await call(r.base, 'POST', '/api/messages', { token: alice.token, body: { text: 'no' } })).message;
+      assert.ok(said?.id);
+      assert.equal((await call(r.base, 'DELETE', `/api/messages/${said.id}`, { token: alice.token })).status, 200);
+      const t = (await call(r.base, 'GET', `/api/messages/${said.id}`, { key: KEY })).message;
+      assert.ok(t?.deleted && !('text' in t), 'a tombstone');
+      const au = await call(r.base, 'GET', '/api/audit?limit=1000', { key: KEY });
+      const hashes = au.events.filter((x) => x.ref === said.id && x.content).map((x) => x.content);
+      assert.equal(hashes.length, 2, 'the post and its deletion carry its content hash');
+      assert.equal(au.verified, true, 'the chain verifies');
+      let confirmed = null;
+      for (const text of ['no', 'ok', 'yes', 'sure', 'maybe', 'later', 'nope']) {
+        const m0 = { id: t.id, ts: t.ts, channel: t.channel, from: t.from, kind: t.kind, to: t.to, text, replyTo: t.replyTo, cause: t.cause, files: [], depth: t.depth, meta: {} };
+        if (hashes.includes(createHash('sha256').update(JSON.stringify(m0)).digest('hex'))) confirmed = text;
+      }
+      assert.equal(confirmed, null, `with only the join key, the audit log confirmed alice's deleted post said ${JSON.stringify(confirmed)}`);
+    } finally {
+      await stop(r.proc);
+    }
+  });
+});
+
 describe("a deleted message leaves its readers' machines", () => {
   // S3-RETENTION-04: a deletion reaches an Oby only as a live message-delete event; one it missed
   // (offline, or between streams) is never caught up, so its notification keeps the words
