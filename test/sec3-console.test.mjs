@@ -194,6 +194,31 @@ describe('the one-time code and the console secret', () => {
   });
 });
 
+describe('links in messages', () => {
+  // the page's Markdown, as in test/page-security.test.mjs
+  const pick = (n) => {
+    if (new RegExp(`\\n\\s*(?:async )?function ${n}\\(`).test(SCRIPT)) return fnSource(n);
+    const line = new RegExp(`\\n  const ${n} = [^\\n]*`).exec(SCRIPT)?.[0].trim();
+    return line?.endsWith(';') ? line : constSource(n);
+  };
+  const names = ['esc', 'cleanText', 'MD_LINE', 'MD_INLINE', 'LOCAL_HOST', 'md', 'mdLines', 'mdInline', 'mdLink'];
+  const ctx = { S: { agents: new Map() }, URL };
+  vm.createContext(ctx);
+  vm.runInContext(`${names.map(pick).join('\n')}\nthis.f = { md };`, ctx);
+  const { md } = ctx.f;
+
+  // S3-CONSOLE-04
+  test("a link to this machine isn't a link, however its host is spelled (a browser reaches each of these)", () => {
+    // the control: these were never links, and a link elsewhere still is
+    for (const s of ['[x](http://localhost:4851/)', 'http://alice.localhost:4851/']) assert.ok(!md(s).includes('href='), s);
+    assert.match(md('[docs](https://docs.example.com/a)'), /href="https:\/\/docs\.example\.com\/a"/);
+    assert.match(md('[v6](http://[2001:db8::7f00:1]:4851/)'), /href=/, 'an IPv6 address elsewhere is still a link');
+    // a trailing dot (also spelled %2e), and IPv4 inside IPv6 (0.0.0.0 too): Chromium connects to 127.0.0.1 for each
+    const clickable = ['[open](http://localhost.:4851/)', 'see http://alice.localhost.:4851/#page=you', '[x](http://[::ffff:127.0.0.1]:4851/)', '[x](http://[::ffff:7f00:1]:4851/)', 'see http://localhost%2e:4851/', '[x](http://[::ffff:0.0.0.0]:4851/)', '[x](http://127.0.0.1.:4851/)'].filter((s) => md(s).includes('href='));
+    assert.deepEqual(clickable, [], `clickable links to this machine: ${clickable.join(' ')}`);
+  });
+});
+
 // ---- in a real browser
 const REQUIRED = process.env.OBYSPHERE_BROWSER_TESTS === '1';
 const { chromium, reason } = await loadChromium();
