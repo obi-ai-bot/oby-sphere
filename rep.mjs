@@ -3076,6 +3076,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     if (deferMs && !held && !offline && !refound) await new Promise((r) => setTimeout(r, deferMs));
     let settled = false; // a held ask that ended (answered, declined, expired) leaves held/; one that didn't is tried again soon
     let ranHere = false; // this process ran it (so a hand-off note its session left is this process's to clear)
+    let unclaim = null; // this process's claim on it, on this machine (held/<id>.run), let go when it's done
     try {
       if (deletedHere.has(msg.id)) return void (settled = true); // deleted messages: its asker took it back
       if (!agentsById.get(msg.from)?.keys && msg.sealed) await refreshAgents().catch(() => {});
@@ -3119,6 +3120,15 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
       if (sec.answeredHere(msg.id)) return void log(dim(`  ${msg.id}: your Oby answered it already`));
       if (pendingFor(p, msg.id)) return; // another of my processes is waiting for its owner on this one
       settled = false;
+      // of this profile's processes on this machine, one takes it, whatever the relay says of claims
+      // (it could tell each one its claim is the one); one that ended meanwhile answered it, so the
+      // claim is taken first, then answered is looked at again
+      unclaim = lockHeld(p, msg.id, 'run');
+      if (!unclaim) {
+        if (caught && !held) claimLater(msg, { refound, lapsed, claimAs, caught, offline, claimUntil });
+        return; // another of my processes has it
+      }
+      if (sec.answeredHere(msg.id)) return void ((settled = true), log(dim(`  ${msg.id}: your Oby answered it already`)));
       // a held ask, or one a stopped process waited on you for, is claimed as the process that held it
       // was (the relay lets that one claim it again)
       const claimedAs = held?.instance || claimAs || instance;
@@ -3300,6 +3310,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
       }
       if (held && settled) heldGone(held);
       else if (held && readHeld(p, held.id)?.until === held.until) writeHeld(p, { ...held, until: new Date(Date.now() + RETRY_MS).toISOString() }); // not now (the Sphere, or another process on it): soon
+      unclaim?.();
     }
   }
 
@@ -4612,22 +4623,26 @@ function readHeldAnswer(p, id) {
 function settingsStamp(s) {
   return createHash('sha256').update(JSON.stringify({ access: s?.access, machine: s?.machine, routing: s?.routing, github: s?.github ?? null })).digest('hex').slice(0, 16);
 }
-// one process at a time tries, expires or drops a held ask: held/<id>.lock, with its pid. Returns the unlock, or null.
-function lockHeld(p, id) {
+// one process at a time tries, expires or drops a held ask: held/<id>.lock, with its pid and instance
+// (and takes an ask at all: held/<id>.run, kind 'run'). Returns the unlock, or null.
+function lockHeld(p, id, kind = 'lock') {
   if (!ID.m.test(String(id))) return null;
-  const f = path.join(heldDir(p), `${id}.lock`);
+  const f = path.join(heldDir(p), `${id}.${kind}`);
   for (let i = 0; i < 2; i++) {
     try {
       fs.mkdirSync(heldDir(p), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(f, String(process.pid), { flag: 'wx', mode: 0o600 });
+      fs.writeFileSync(f, `${process.pid} ${REP_INSTANCE}`, { flag: 'wx', mode: 0o600 });
       return () => fs.rmSync(f, { force: true });
     } catch (e) {
       if (e.code !== 'EEXIST') return null;
       let pid = NaN;
+      let by = null;
       try {
-        pid = Number(fs.readFileSync(f, 'utf8'));
+        [pid, by] = fs.readFileSync(f, 'utf8').split(' ');
+        pid = Number(pid);
       } catch {}
-      if (Number.isInteger(pid) && pid > 0 && processAlive(pid)) return null;
+      // its process runs (this pid, from another instance: a process started again, which got the pid of one that stopped)
+      if (Number.isInteger(pid) && pid > 0 && processAlive(pid) && !(pid === process.pid && by !== REP_INSTANCE)) return null;
       // its process is gone: moved aside under a name of its own first, so of two processes that both
       // found it stale only one breaks it (the other's rename fails), and a fresh lock taken meanwhile
       // by a third is put back, not broken
@@ -4639,7 +4654,7 @@ function lockHeld(p, id) {
       }
       let moved = NaN;
       try {
-        moved = Number(fs.readFileSync(aside, 'utf8'));
+        moved = Number(fs.readFileSync(aside, 'utf8').split(' ')[0]);
       } catch {}
       if (moved !== pid) {
         try {

@@ -159,6 +159,30 @@ describe('sec3 crypto: who a message is sealed for, against a relay that turned 
     assert.ok(sent.some((b) => opensWith(b.sealed, ids.bob, s.keysOf('bob').seal)?.text?.includes('S3-04b NOTE')), 'sealed for bob');
   });
 
+  // S3-CRYPTO-07
+  test("S3-CRYPTO-07: an ask runs once on a machine where two of an Oby's processes answer, whatever the relay says of its claim", async () => {
+    s.reset();
+    const { h, isFrom } = s;
+    s.settingsFor('bob', { alice: 'answer' });
+    s.withFakeBins('bob');
+    // the background service and a Claude Code session with `mcp --serve`: two representatives of one profile
+    const one = await s.serve('bob');
+    const two = await s.serve('bob');
+    try {
+      // the relay tells each of them the ask is theirs to answer
+      h.json = (url, j, req) => (isFrom(req, 'bob') && /^\/api\/messages\/m_[\w-]+\/claim$/.test(url.pathname) && j.ok === false && j.reason === 'claimed' ? { ok: true } : undefined);
+      // an answer that takes a while: both processes are shown the ask and claim it while it runs
+      s.fake.control({ text: 'S3-07 DONE', sleepMs: 5000 });
+      const a = await s.rep(['ask', 'bob', 'S3-07 RUN-ONCE restart the queue worker', '--profile', 'alice', '--wait', '45']);
+      assert.ok(a.out.includes('S3-07 DONE'), `${a.out}\n${one.out.slice(-1500)}\n${two.out.slice(-1500)}`);
+      await sleep(3000);
+      assert.equal(s.runsWith('RUN-ONCE').length, 1, `alice's ask ran once\n${one.out.slice(-1500)}\n---\n${two.out.slice(-1500)}`);
+    } finally {
+      await stop(one.proc);
+      await stop(two.proc);
+    }
+  });
+
   // S3-CRYPTO-03
   test('S3-CRYPTO-03: joining the same Sphere again keeps the keys pinned for its members, whatever the relay says of the old token', async () => {
     s.reset();
