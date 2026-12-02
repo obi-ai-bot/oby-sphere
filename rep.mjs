@@ -5713,12 +5713,15 @@ function formatReply(r, target, o, agents = []) {
 // Claude Code's own settings, the private places the answering sandbox keeps out (histories,
 // other assistants' sessions, ~/Library) or the system's (/proc, /sys, /dev); and nothing that
 // holds this profile's token or keys. Paths are compared by the file's real path, and on macOS and
-// Windows in any letter case (~/.CLAUDE is ~/.claude there). p: the profile (its never-read names,
-// its folders, its token and keys).
+// Windows in any letter case (~/.CLAUDE is ~/.claude there), and the file and the folders it's in by
+// what they are (idsUp): macOS gives every file other full paths that no realpath folds back
+// (/System/Volumes/Data/…, /.nofollow/…). p: the profile (its never-read names, its folders, its
+// token and keys).
 function readLocalFiles(list, p) {
   const all = [].concat(list || []);
   if (all.length > 10) throw new Error('At most 10 files at a time.');
   const own = guardedFolders();
+  const ids = own.map((d) => [idOf(d.dir), d]).filter(([id]) => id);
   const secrets = p ? ownSecrets(p) : [];
   let set;
   const settings = () => {
@@ -5747,14 +5750,27 @@ function readLocalFiles(list, p) {
       throw new Error(`There's no file at ${full} on this machine.`);
     }
     if (st.isSymbolicLink()) throw new Error(`${shown} is a link: send the file itself, not a link to it.`);
-    // its real path in the letter case the disk keeps (the JavaScript realpath keeps the one given)
-    const real = realOr(full, true);
+    // its real path in the letter case the disk keeps (the JavaScript realpath keeps the one given);
+    // one with none (macOS's /.vol/<volume>/<inode>, /.resolve/…) can't be told apart: not sent
+    let real;
+    try {
+      real = fs.realpathSync.native(full);
+    } catch {
+      try {
+        real = fs.realpathSync(full);
+      } catch {
+        throw new Error(`${shown} has no real path on this machine: never sent.`);
+      }
+    }
     for (const x of [full, real]) {
       if (/^\/(proc|sys|dev)(\/|$)/.test(x)) throw new Error(`${shown} is a system file: never sent.`);
       const where = own.find((d) => insideFolder(x, d.dir) && !(d.private && shared(x, d)));
       if (where) throw new Error(`${shown} is one of ${where.what}: never sent.`);
       if (isSecretPath(x)) throw new Error(`${shown} looks like a secret (a key, a credential or an .env file): Obysphere never sends it.`);
     }
+    const up = idsUp(real);
+    const found = ids.find(([id, d]) => up.includes(id) && !(d.private && shared(real, d)));
+    if (found) throw new Error(`${shown} is one of ${found[1].what}: never sent.`);
     if (!st.isFile()) throw new Error(`${shown} is not a file.`);
     if (p) {
       if (hide === undefined) {
@@ -6720,6 +6736,35 @@ function guardedFolders() {
 function insideFolder(file, dir) {
   const r = path.relative(caseFold(dir), caseFold(file));
   return r === '' || (r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
+}
+// what a file or folder is, whatever its spelling: its device and inode (null when there's none)
+function idOf(f) {
+  try {
+    const s = fs.statSync(f, { bigint: true });
+    return s.ino ? `${s.dev}:${s.ino}` : null;
+  } catch {
+    return null;
+  }
+}
+// what a file is, then each folder it's in, up to /: each `..` as the disk takes it, not as the
+// path spells it (macOS gives every file other full paths that no realpath folds back:
+// /System/Volumes/Data/…, /.nofollow/…, /.vol/<volume>/<inode>/…)
+function idsUp(file) {
+  const out = [];
+  let d = file;
+  for (let i = 0; i < 256; i++) {
+    let s;
+    try {
+      s = fs.statSync(d, { bigint: true });
+    } catch {
+      break;
+    }
+    const id = `${s.dev}:${s.ino}`;
+    if (!s.ino || id === out.at(-1)) break;
+    out.push(id);
+    d = i === 0 && !s.isDirectory() ? path.dirname(d) : d + path.sep + '..';
+  }
+  return out;
 }
 
 // what this profile never sends: its token, its private keys, and the join key its invite link holds
