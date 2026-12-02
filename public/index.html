@@ -6347,12 +6347,14 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       go.disabled = false;
     }
   }
+  // the page loads again: the admin key and everything read with it go (direct conversations, private
+  // channels, the live stream opened with it), and it opens with the join key alone
   function adminSignOut() {
     S.adminKey = null;
     S.admin = false;
     if (ADMIN_PAGES.includes(S.page)) S.page = 'overview';
-    renderAll();
     syncHash();
+    location.reload();
   }
   function wireAdmin() {
     $('#adm-go').onclick = submitAdmin;
