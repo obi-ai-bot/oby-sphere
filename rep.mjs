@@ -9000,7 +9000,7 @@ Reply with only the number of the first kind of task in the list that this messa
     ...(has('--disable-slash-commands') ? ['--disable-slash-commands'] : []),
     '--output-format', 'json',
   ];
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'obysphere-route-'));
+  const cwd = fs.mkdtempSync(path.join(runDir(), 'route-'));
   try {
     const r = await runProcess(p.claudeBin || 'claude', args, { cwd, env: answeringEnv('claude', st.auth), timeoutMs: Number(process.env.OBYSPHERE_CLASSIFY_MS) || 30e3, stdin: prompt });
     if (r.timedOut) return { ok: false, why: 'it took longer than 30 s' };
@@ -9257,7 +9257,7 @@ function claudeHas(p, flag) {
     try {
       const exe = programPath(bin);
       if (!exe) return false;
-      const r = spawnSync(exe, ['--help'], { env: answeringEnv('claude'), encoding: 'utf8', timeout: 20000 });
+      const r = spawnSync(exe, ['--help'], { env: answeringEnv('claude'), cwd: runDir(), encoding: 'utf8', timeout: 20000 });
       const flags = new Set(String(r.stdout || '').match(/--[a-z][a-z0-9-]+/g) || []);
       if (flags.size) claudeFlagCache.set(bin, flags);
       else return false;
@@ -9315,15 +9315,24 @@ async function runtimeStatus(p) {
   return (await localEnvironment(p, { maxAgeMs, light: true })).runtimes;
 }
 
+// where the runtimes' and gh's checks run, and the route classifier and the model list make their
+// folder: one only you may write, in your profiles' folder. Never the temp folder: on Linux it's
+// /tmp, where another user could leave a .claude/, an AGENTS.md or a .git for them to load.
+function runDir() {
+  const d = path.join(HOME, '.run');
+  fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+  return d;
+}
+
 // a command's output, or null when it can't start; never longer than until `deadline`
 function probe(bin, args, { env, deadline, stdin = null, cwd } = {}) {
   return new Promise((resolve) => {
     const ms = Math.max(200, Math.min(15000, deadline - Date.now()));
-    const exe = programPath(bin); // never one in the temp folder it runs in
+    const exe = programPath(bin); // never one in the folder it runs in
     if (!exe) return resolve(null);
     let child;
     try {
-      child = spawn(exe, args, { env, cwd: cwd || os.tmpdir(), stdio: [stdin === null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+      child = spawn(exe, args, { env, cwd: cwd || runDir(), stdio: [stdin === null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     } catch {
       return resolve(null);
     }
@@ -9422,7 +9431,7 @@ async function claudeModels(p, deadline, auth) {
   if (c && Date.now() - c.at < MODELS_CACHE_MS) return c.models;
   const models = await new Promise((resolve) => {
     let child;
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'obysphere-models-'));
+    const cwd = fs.mkdtempSync(path.join(runDir(), 'models-'));
     const done = (v) => {
       clearTimeout(t);
       try {
@@ -11705,10 +11714,10 @@ function ghRun(args, { timeoutMs = 30e3 } = {}) {
     let err = '';
     let size = 0;
     const t = setTimeout(() => child?.kill('SIGKILL'), timeoutMs);
-    const gh = programPath('gh'); // never one in the temp folder it runs in
+    const gh = programPath('gh'); // never one in the folder it runs in
     if (!gh) return finish({ code: null, out: '', err: "gh isn't installed", missing: true });
     try {
-      child = spawn(gh, args, { env: ghEnv(), cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(gh, args, { env: ghEnv(), cwd: runDir(), stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
       return finish({ code: null, out: '', err: e.message, missing: e.code === 'ENOENT' });
     }

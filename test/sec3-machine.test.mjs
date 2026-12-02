@@ -223,3 +223,54 @@ function recordingFakes(dir) {
   for (const [n, s] of Object.entries(files)) fs.writeFileSync(path.join(dir, n), s, { mode: 0o755 });
   return { dir, runs: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []) };
 }
+
+// S3-MACHINE-03. The console asks each runtime whether it's installed and signed in, and gh whether
+// it's signed in (GET /local/environment, /local/github, and before each answer), with the temp
+// folder itself as their working folder. On Linux, os.tmpdir() is /tmp unless TMPDIR says otherwise:
+// a folder every user may write. Claude Code, Codex and Cursor read project files from the folder
+// they run in (.claude/settings.json, .mcp.json, .cursor/, .codex/, AGENTS.md and CLAUDE.md, the
+// last two from every folder above too), so another user's files there reach the owner's runtimes.
+// The route classifier and the model list already run in a fresh folder of their own, but one
+// inside the temp folder, which those files above it reach too.
+test('runtime and gh probes never run in a folder other users may write (the shared /tmp on Linux)', async () => {
+  const { dir: tmp, remove } = tempDir('sec3-probecwd');
+  const procs = new Set();
+  try {
+    const m = machine(tmp);
+    // the temp folder as Linux has it: /tmp, sticky and writable by everyone
+    const shared = path.join(tmp, 'shared-tmp');
+    fs.mkdirSync(shared);
+    fs.chmodSync(shared, 0o1777);
+    const fakes = recordingFakes(path.join(tmp, 'bin'));
+    const env = m.env({ PATH: `${fakes.dir}${path.delimiter}${process.env.PATH}`, TMPDIR: shared, OBYSPHERE_PROBE_CACHE_MS: '0' });
+    const r = await relay({ SPHERE_DATA: path.join(tmp, 'data') }, { tmp, procs });
+    const joined = await rep(['join', `${r.base}/#key=${KEY}`, '--name', 'alice', '--owner', 'Alice Test', '--cwd', m.work], env);
+    assert.equal(joined.code, 0, joined.out);
+    const { freePort } = await import('./relay-hardening-helpers.mjs');
+    const port = await freePort();
+    // started from that folder, as a console in a terminal can be: no check may take its working folder
+    const ui = spawn(process.execPath, [REP, 'ui', '--profile', 'alice', '--port', String(port)], { env, cwd: shared, stdio: ['ignore', 'ignore', 'pipe'] });
+    procs.add(ui);
+    let err = '';
+    ui.stderr.on('data', (d) => (err += d));
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 100 && !err.includes('your console'); i++) await sleep(100);
+    assert.ok(err.includes('your console'), `the console started: ${err}`);
+    const { consoleAuth } = await import('./console-auth-helpers.mjs');
+    const headers = consoleAuth(path.join(m.oby, 'alice'), port);
+    const e = await fetch(`${base}/local/environment`, { headers });
+    assert.equal(e.status, 200);
+    const g = await fetch(`${base}/local/github`, { headers });
+    assert.equal(g.status, 200);
+    const runs = fakes.runs();
+    assert.ok(['claude', 'codex', 'cursor-agent', 'gh'].every((n) => runs.some((x) => x.name === n)), `each was asked: ${runs.map((x) => x.name)}`);
+    const open = runs.filter((x) => (x.mode & 0o002) !== 0).map((x) => `${x.name} ${x.argv.join(' ')}`);
+    assert.deepEqual(open, [], `run in ${shared}, a folder every user may write`);
+    const inside = runs.filter((x) => x.cwd.startsWith(shared + path.sep)).map((x) => `${x.name} ${x.argv.join(' ')}`);
+    assert.deepEqual(inside, [], `run in a folder inside ${shared}, a folder every user may write`);
+  } finally {
+    for (const p of procs) p.kill();
+    await sleep(300);
+    remove();
+  }
+});
