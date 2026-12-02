@@ -5382,13 +5382,15 @@ async function toolAsk(api, p, a, depth, progress, { allowFiles = false } = {}) 
   const passed = new Set(); // replies looked at and not taken: not opened again
   while (Date.now() < deadline) {
     const left = Math.ceil((deadline - Date.now()) / 1000);
+    const asked = Date.now();
     const { replies } = await api.get(`/api/messages/${msg.id}/replies?wait=${Math.min(looked ? 25 : 5, Math.max(1, left))}`);
     const got = replyFor(p, replies, msg, target, here, strict, passed);
     if (got.text) return got.text;
     doubted ||= got.doubt;
     // the relay answers at once while the ask has any reply, so one not taken (or another Oby's)
-    // would have this read it again and again: a pause instead, a real reply is seen after it
-    if ((replies || []).length) await new Promise((r) => setTimeout(r, Math.min(ASK_PASS_MS, Math.max(0, deadline - Date.now()))));
+    // would have this read it again and again; and at once with none when it holds as many long-polls
+    // as it takes (or doesn't hold them): a pause instead, a real reply is seen after it
+    if ((replies || []).length || Date.now() - asked < ASK_PASS_MS) await askPause(asked, replies, deadline);
     // its owner's settings say "Ask me first": they've been told, so don't keep the asker waiting
     if (Date.now() - looked >= 3000) {
       looked = Date.now();
@@ -5405,6 +5407,12 @@ async function toolAsk(api, p, a, depth, progress, { allowFiles = false } = {}) 
 
 // the pause between reads of an ask's replies while the relay holds only ones not taken
 const ASK_PASS_MS = 2000;
+// ASK_PASS_MS after a read that gave replies not taken; after one that came back with none, what's
+// left of ASK_PASS_MS since it began (a long-poll that waited goes on at once); never past the wait
+function askPause(asked, replies, deadline) {
+  const until = Math.min((replies || []).length ? Date.now() + ASK_PASS_MS : asked + ASK_PASS_MS, deadline);
+  return new Promise((r) => setTimeout(r, Math.max(0, until - Date.now())));
+}
 // The answer to your ask (sphere_ask) or use (sphere_use) among its replies: { text } (formatReply),
 // or { doubt } (why a reply that says it's the answer isn't taken: replyDoubt), or {}. Only a
 // reply to that very message, from the Oby asked; strict: the ask was sealed, or this profile seals.
@@ -7485,12 +7493,14 @@ async function toolUse(api, p, a, depth, progress, { pairs = [] } = {}) {
   const passed = new Set(); // replies looked at and not taken: not opened again
   while (Date.now() < deadline) {
     const left = Math.ceil((deadline - Date.now()) / 1000);
+    const asked = Date.now();
     const { replies } = await api.get(`/api/messages/${msg.id}/replies?wait=${Math.min(25, Math.max(1, left))}`);
     const got = replyFor(p, replies, msg, target, here, strict, passed);
     if (got.text) return got.text;
     doubted ||= got.doubt;
-    // as for sphere_ask: the relay answers at once while the use has any reply, so a pause
-    if ((replies || []).length) await new Promise((r) => setTimeout(r, Math.min(ASK_PASS_MS, Math.max(0, deadline - Date.now()))));
+    // as for sphere_ask: the relay answers at once while the use has any reply, or when it holds as
+    // many long-polls as it takes, so a pause
+    if ((replies || []).length || Date.now() - asked < ASK_PASS_MS) await askPause(asked, replies, deadline);
     progress?.(`@${slug(target.name)} is working on ${name} on its owner's machine (${Math.round((Date.now() - t0) / 1000)}s)`);
   }
   return `No result from @${slug(target.name)}'s ${name} after ${waitS}s${inst.kind === 'command' ? ' (a command instrument waits for its owner unless they trust you)' : ''}.${doubted ? ` ${doubtWords(target, doubted)}` : ''} Check later with sphere_check message_id "${msg.id}".`;

@@ -55,6 +55,75 @@ function heldRequest(c, secret, method, route, body) {
   });
 }
 
+describe("an ask waits for its answer without reading the relay in a loop", () => {
+  // S3-R3-SWEEPS-03 (R50's fix, 8c77e91, against S3-R2-REVIEW-SERVER-01's, c60a58b). R50: the relay's
+  // long-poll answers at once while an ask has a reply, so toolAsk pauses 2 s when the relay gave it
+  // replies it didn't take. But since REVIEW-SERVER-01's fix, an honest relay also answers a long-poll
+  // at once, with no replies, once LIMITS.polls (1,024) wait on it: the join key from 64 addresses
+  // (16 each, /64s behind a trusted proxy) or 64 agents it makes hold that many. Then every member's
+  // sphere_ask, sphere_use and rep ask reads the relay as fast as it answers, for its whole wait: the
+  // member's 600 reads a minute go within the minute, and its representative's and console's reads with them.
+  test("an ask's wait reads the relay a few times, not in a loop, while the join key holds every long-poll the relay takes", { timeout: 150000 }, async () => {
+    const was = process.env.SPHERE_TRUST_PROXY;
+    process.env.SPHERE_TRUST_PROXY = '1'; // the relay behind a proxy that says who calls (sealedSphere passes the environment on)
+    let s;
+    try {
+      s = await sealedSphere('sec3r3-spin', { members: ['alice', 'bob'] });
+    } finally {
+      if (was === undefined) delete process.env.SPHERE_TRUST_PROXY;
+      else process.env.SPHERE_TRUST_PROXY = was;
+    }
+    const held = [];
+    const ac = new AbortController();
+    try {
+      // alice's Oby is online (its live stream open), and answers nothing for now
+      const online = await fetch(`${s.base}/api/stream?role=rep`, { headers: { authorization: `Bearer ${s.profile('alice').token}`, accept: 'text/event-stream' }, signal: ac.signal });
+      assert.equal(online.status, 200);
+      const posted = await s.rep(['post', 'R3SPIN good morning', '--profile', 'alice']);
+      assert.equal(posted.code, 0, posted.out);
+      const general = await s.call('GET', '/api/messages?channel=general&limit=50', { tok: s.profile('alice').token });
+      const target = general.messages.findLast((m) => m.from === s.ids.alice);
+      assert.ok(target, 'control: a message in #general');
+      // the join key, from 64 addresses, waits on its replies: 16 long-polls each, all a reader may hold
+      let sent = 0;
+      const poll = (ip) =>
+        new Promise((resolve) => {
+          const q = http.request(`${s.base}/api/messages/${target.id}/replies?wait=55`, { headers: { 'x-sphere-key': KEY, 'x-forwarded-for': ip }, agent: false });
+          q.on('finish', () => sent++);
+          q.on('response', (r) => {
+            r.resume();
+            resolve(r.statusCode);
+          });
+          q.on('error', (e) => resolve(e.code));
+          q.end();
+          held.push(q);
+        });
+      const answered = [];
+      for (let a = 0; a < 64; a++) for (let k = 0; k < 16; k++) poll(`2001:db8:0:${a.toString(16)}::1`).then((st) => answered.push(st));
+      await waitFor(() => sent === 1024, 60000, 'the 1,024 long-polls sent');
+      await waitFor(async () => (await fetch(`${s.base}/healthz`)).ok, 10000, 'the relay, after them');
+      assert.deepEqual(answered, [], 'control: the relay holds every one of them');
+      // a long-poll from yet another address: this relay answers it at once (it holds LIMITS.polls); a
+      // relay with no such limit (origin/main) holds it too
+      const probe = await Promise.race([poll('2001:db8:1::1'), new Promise((r) => setTimeout(() => r('held'), 3000))]);
+      assert.ok(probe === 200 || probe === 'held', `control: a long-poll past them: ${probe}`);
+      // bob asks alice, and waits 10 s: count his reads of the ask's replies
+      let reads = 0;
+      s.h.request = async (req, url, body) => {
+        if (req.method === 'GET' && /^\/api\/messages\/m_[\w-]+\/replies$/.test(url.pathname) && s.isFrom(req, 'bob')) reads++;
+        return s.serveForged(req, url, body);
+      };
+      const asked = await s.rep(['ask', 'alice', 'R3SPIN is the build green?', '--profile', 'bob', '--wait', '10']);
+      assert.ok(reads > 0, `control: bob's ask read its replies\n${asked.out}`);
+      assert.ok(reads <= 12, `bob's ask read its replies ${reads} times in 10 s (an honest wait reads them a few times)\n${asked.out.slice(-400)}`);
+    } finally {
+      ac.abort();
+      for (const q of held) q.destroy();
+      await s.close();
+    }
+  });
+});
+
 describe("the read-only shell reads inside the folders only", () => {
   // S3-R3-SWEEPS-04 (R28's fix, 07fce70 and 93c225f: "git diff stays in the folders", by deny rules on
   // the words the shell leaves as written, because a git diff naming a path outside its repository reads
