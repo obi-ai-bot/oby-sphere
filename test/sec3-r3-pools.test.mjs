@@ -42,6 +42,75 @@ async function probe(port) {
   return got;
 }
 
+// ---- S3-R3-POOLS-02: the relay's idle connections are closed only when a connection comes in,
+// which it no longer takes once it holds 4,096
+//
+// S3-RELAY-06's fix (and S3-R2-REVIEW-SERVER-06's for the ::1 listener) closes the connections idle
+// between requests from a 'connection' listener, once more than 3,840 are open. Node refuses a
+// connection past maxConnections (4,096) before any 'connection' listener runs, and a connection that
+// has sent nothing yet isn't idle. So connections opened first and asked only once the relay holds
+// 4,096 are all answered and idle, kept for keep-alive's 65 s, and nothing closes them: every new
+// connection is reset, an admin's included, for 65 s after the last answer, and again each time the
+// flood is made again. No credential: the answer is /healthz's.
+describe("the relay's idle connections don't keep everyone else out", () => {
+  const procs = new Set();
+  let R;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'idle') }, { tmp: T.dir, procs });
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-R3-POOLS-02 (about 4,200 connections: the test process needs that many file descriptors)
+  test('a fresh connection still gets an answer once every connection the relay holds is answered and idle', { timeout: 120000 }, async () => {
+    const socks = [];
+    const open = (s) => !s.destroyed && !s.closedByRelay;
+    try {
+      // connections, a hundred at a time, until the relay drops one: it then holds as many as it takes.
+      // A connection made after a batch is answered only once the relay took every one before it
+      for (let full = false; !full && socks.length < 6000; ) {
+        const batch = await Promise.all(
+          Array.from(
+            { length: 100 },
+            () =>
+              new Promise((resolve) => {
+                const s = net.connect(R.port, '127.0.0.1');
+                s.on('error', () => {});
+                s.on('close', () => (s.closedByRelay = true));
+                s.once('connect', () => resolve(s));
+                s.once('close', () => resolve(s));
+              }),
+          ),
+        );
+        socks.push(...batch);
+        const seen = await probe(R.port);
+        full = seen !== 'HTTP/1.1 200 OK';
+      }
+      assert.ok(socks.filter(open).length > 3000, `the relay took ${socks.filter(open).length} connections`);
+      // each then asks once and gets its answer; its connection stays open, idle, as keep-alive allows
+      const live = socks.filter(open);
+      await Promise.all(
+        live.map(
+          (s) =>
+            new Promise((resolve) => {
+              let text = '';
+              s.on('data', (d) => {
+                text += d;
+                if (/^HTTP\/1\.1 \d{3}/.test(text)) resolve();
+              });
+              s.on('close', resolve);
+              s.write('GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n');
+            }),
+        ),
+      );
+      const idle = live.filter(open).length;
+      const seen = await probe(R.port);
+      assert.equal(seen, 'HTTP/1.1 200 OK', `a new connection, while ${idle} answered connections idle, got: ${seen}`);
+    } finally {
+      for (const s of socks) s.destroy();
+    }
+  });
+});
+
 // a live stream's events as they come, each with its size on the wire: { got: [[event, data, bytes]],
 // status, close }. Raw, so nothing is lost or merged
 function rawStream(port, headers, query = '') {

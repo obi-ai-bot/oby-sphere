@@ -3106,17 +3106,23 @@ async function channelRoute(req, res, url, me) {
 // handle answers every request itself, and anything it still throws ends that request, never the
 // process. Near maxConnections (counted over every listener), the connections idle between requests
 // are closed on all of them (keep-alive holds one up to 65 s), so sockets opened and left idle can't
-// take every connection; clients open a new one when they need it. Looked at before the new
-// connection is set up, so it's never one of them
+// take every connection; clients open a new one when they need it. Looked at when a connection comes
+// in, before it's set up (so it's never one of them), and when an answer ends, as its connection
+// goes idle: Node refuses connections at maxConnections before any listener runs, so connections
+// opened first and asked once the relay held them all would otherwise stay idle, unseen
 let connections = 0;
 const listeners = [];
+const closeIdle = (s) => {
+  if (connections > s.maxConnections - 256) for (const x of listeners) x.closeIdleConnections();
+};
 function makeServer() {
-  const s = http.createServer((req, res) =>
+  const s = http.createServer((req, res) => {
+    res.once('finish', () => closeIdle(s));
     handle(req, res).catch((e) => {
       console.error(e);
       res.destroy();
-    }),
-  );
+    });
+  });
   s.keepAliveTimeout = 65000;
   s.headersTimeout = 66000;
   s.requestTimeout = 120000;
@@ -3124,7 +3130,7 @@ function makeServer() {
   s.prependListener('connection', (socket) => {
     connections++;
     socket.once('close', () => connections--);
-    if (connections > s.maxConnections - 256) for (const x of listeners) x.closeIdleConnections();
+    closeIdle(s);
   });
   listeners.push(s);
   return s;
