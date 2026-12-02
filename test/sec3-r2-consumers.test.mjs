@@ -231,3 +231,38 @@ describe('a representative that tries again to start', { timeout: 120000 }, () =
   });
 });
 
+// The settings decide which folders an answer may read. A folder that is your home folder, holds it,
+// or holds your Obysphere profiles (your token, keys, your console's secret) is refused: by its path
+// as a string. macOS gives every folder other paths that reach it (/System/Volumes/Data/…, and any
+// letter case on its usual disk), which realpath keeps as given (S3-OLDFIXES-01's class).
+describe('the folders your settings give an answer, by any path to them', { timeout: 120000, skip: process.platform !== 'darwin' && 'macOS paths' }, () => {
+  let s;
+  before(async () => {
+    s = await sealedSphere('sec3-r2-folders', { members: ['carol'] });
+  });
+  after(async () => {
+    await s?.close();
+  });
+
+  // S3-R2-CONSUMERS-04
+  test('settings refuse your home folder and a folder that holds your profiles, however its path is spelled', async (t) => {
+    const carol = await openConsole({ home: s.home, env: s.env() }, 'carol');
+    t.after(() => carol.close());
+    const got = await carol.call('GET', '/local/settings');
+    assert.equal(got.status, 200, got.text);
+    const put = (folder) => carol.call('PUT', '/local/settings', { body: { settings: { ...got.json.settings, machine: { ...got.json.settings.machine, folders: [{ path: folder, write: false }] } } } });
+    // as written, each is refused
+    for (const plain of [s.homeDir, path.dirname(s.home)]) assert.equal((await put(plain)).status, 400, `${plain} is refused as it's written`);
+    const problems = [];
+    for (const [what, folder] of [
+      ['the home folder, by its data-volume path', `/System/Volumes/Data${s.homeDir}`],
+      ['the home folder, in other letters', s.homeDir.toUpperCase()],
+      ['the folder that holds the profiles, by its data-volume path', `/System/Volumes/Data${path.dirname(s.home)}`],
+    ]) {
+      if (!fs.existsSync(folder)) continue; // not this disk's way
+      const r = await put(folder);
+      if (r.status === 200) problems.push(`${what} is taken: ${JSON.stringify(r.json.settings.machine.folders)}`);
+    }
+    assert.deepEqual(problems, []);
+  });
+});

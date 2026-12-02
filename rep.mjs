@@ -8883,18 +8883,23 @@ function validateSettings(input, { disk = true, mcp = false } = {}) {
   };
 }
 
-// why a folder can't be given to an Oby, or null
+// why a folder can't be given to an Oby, or null. By its path, and by what it is (idOf, idsUp: of
+// it and of each folder above it): macOS reaches a folder by other paths too (any letter case on its
+// usual disk, /System/Volumes/Data/…), which realpath keeps as given
 function folderProblem(abs) {
   const home = realOr(os.homedir());
-  if (abs === path.parse(abs).root) return "can't be the whole disk: your Oby could read everything on it";
-  if (abs === home) return "can't be your home folder: your Oby could read everything in it";
-  if (home.startsWith(abs + path.sep)) return `can't be ${abs}: your home folder is inside it`;
+  const at = idOf(abs);
+  const up = idsUp(abs);
+  const is = (x) => abs === x || (!!at && at === idOf(x));
+  // abs is x or inside it; x is inside abs
+  const within = (x) => abs === x || abs.startsWith(x + path.sep) || up.includes(idOf(x));
+  const holds = (x) => x.startsWith(abs + path.sep) || (!!at && !is(x) && idsUp(x).includes(at));
+  if (abs === path.parse(abs).root || is(path.parse(abs).root)) return "can't be the whole disk: your Oby could read everything on it";
+  if (is(home)) return "can't be your home folder: your Oby could read everything in it";
+  if (holds(home)) return `can't be ${abs}: your home folder is inside it`;
   const profiles = realOr(HOME);
-  if (abs === profiles || abs.startsWith(profiles + path.sep) || profiles.startsWith(abs + path.sep)) return `can't hold your Obysphere profiles (${profiles}: your token, keys, settings and waiting asks)`;
-  for (const d of PRIVATE_DIRS) {
-    const x = path.join(home, d);
-    if (abs === x || abs.startsWith(x + path.sep)) return `can't be inside ~/${d}: it holds keys, tokens or credentials`;
-  }
+  if (within(profiles) || holds(profiles)) return `can't hold your Obysphere profiles (${profiles}: your token, keys, settings and waiting asks)`;
+  for (const d of PRIVATE_DIRS) if (within(path.join(home, d))) return `can't be inside ~/${d}: it holds keys, tokens or credentials`;
   if (isSecretPath(abs + path.sep)) return 'looks like a folder of keys or credentials';
   return null;
 }
