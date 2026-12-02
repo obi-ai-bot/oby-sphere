@@ -5918,6 +5918,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   let chain = Promise.resolve(); // walks, one at a time
   let busy = 0;
   let problem = null;
+  let said = null; // the relay's own words in that problem, when it came from the relay (relaySaid)
   let lastCatchUp = 0;
   let lastAgents = new Map();
   let channels = new Map();
@@ -6255,7 +6256,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     prune();
   }
 
-  const fail = (e) => (problem = cleanLine(e?.message || e, 300));
+  const fail = (e) => ((said = e?.relaySaid || null), (problem = cleanLine(e?.message || e, 300)));
   // a new index, read from the start: the first one is searched as it fills; a later one (the day's
   // rebuild, or after a build that failed) replaces it once it's done
   function build() {
@@ -6436,7 +6437,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     started: () => !!cur,
     // waits (at most ms) for the walks under way, the first build above all
     settled: (ms) => Promise.race([chain, new Promise((r) => setTimeout(r, ms).unref?.())]),
-    status: () => ({ size: cur?.list.length || 0, building, complete, oldest: cur?.list[0]?.ts ?? null, cut: !!cur?.cut, problem }),
+    status: () => ({ size: cur?.list.length || 0, building, complete, oldest: cur?.list[0]?.ts ?? null, cut: !!cur?.cut, problem, said }),
   };
 }
 
@@ -6533,19 +6534,21 @@ async function searchMine(p, { q, before = null, limit = SEARCH_LIMIT }, say = (
   const ix = searchIndex(p, api, { open: (m, amap) => getSec(p).open(m, amap), agents, known: () => seen });
   await ix.build();
   const st = ix.status();
-  if (st.problem && !st.size) throw new Error(st.problem);
+  // the relay's words go with it, so an MCP tool's error fences them (relayFenced)
+  if (st.problem && !st.size) throw Object.assign(new Error(st.problem), st.said ? { relaySaid: st.said } : {});
   return { ...ix.search({ q, before, limit }), via: 'oby' };
 }
 
-// what a search covered, in words (the CLI, sphere_search)
-function searchCovered(r) {
+// what a search covered, in words (the CLI, sphere_search). For an agent, what went wrong reading
+// the history isn't in these words: it can hold the relay's, which go to it only fenced (toolSearch)
+function searchCovered(r, agent = false) {
   const n = (x) => Number(x || 0).toLocaleString('en-US');
   const day = shortTime(r.oldest)?.replace(/, \d\d:\d\d$/, '');
   const x = r.notOpenable;
   let s = r.searched ? `Searched ${n(r.searched)} message${r.searched === 1 ? '' : 's'}${day ? `, back to ${day}` : ''}.` : 'Your Oby has no messages here it can search.';
   if (x) s += ` ${n(x)} ${r.searched ? 'more ' : ''}message${x === 1 ? ' was' : 's were'} sealed for others, or before you joined: your Oby can't open ${x === 1 ? 'it' : 'them'}.`;
   if (r.building) s += " Your Oby is still reading the Sphere's history, so there may be more.";
-  if (r.problem) s += ` It couldn't read all of the history: ${cleanLine(r.problem, 200)}`;
+  if (r.problem) s += agent ? " It couldn't read all of the history (what went wrong is quoted below)." : ` It couldn't read all of the history: ${cleanLine(r.problem, 200)}`;
   return s;
 }
 
@@ -6565,11 +6568,13 @@ async function toolSearch(p, a) {
   const limit = Math.min(200, Math.max(1, Math.floor(Number(a.limit) || 20)));
   const r = await searchMine(p, { q, limit });
   const people = new Map((r.agents || []).filter(validAgent).map((x) => [x.id, x]));
-  const head = `${r.total ? `${r.total} message${r.total === 1 ? '' : 's'} match${r.total === 1 ? 'es' : ''}${r.results.length < r.total ? `; the newest ${r.results.length} are below` : ''}` : 'No message matches'}. ${searchCovered(r)}${r.via === 'oby' ? " Your console isn't running, so your Oby read the Sphere's history just now to search it." : r.readNow ? ` ${SEARCH_READ_NOW}` : ''}`;
-  if (!r.results.length) return head;
+  const head = `${r.total ? `${r.total} message${r.total === 1 ? '' : 's'} match${r.total === 1 ? 'es' : ''}${r.results.length < r.total ? `; the newest ${r.results.length} are below` : ''}` : 'No message matches'}. ${searchCovered(r, true)}${r.via === 'oby' ? " Your console isn't running, so your Oby read the Sphere's history just now to search it." : r.readNow ? ` ${SEARCH_READ_NOW}` : ''}`;
+  // what went wrong reading the history, fenced as data: it can hold the relay's words
+  const wrong = r.problem ? `\n${quoted('What went wrong reading the history', cleanLine(r.problem, 300))}` : '';
+  if (!r.results.length) return head + wrong;
   // one JSON object per message, as sphere_read gives them: what one says can't pass for another
   const rows = r.results.map((x) => JSON.stringify({ at: shortTime(x.ts) || '?', id: x.id, who: searchWho(x, p, people), words: cleanLine(x.snippet, 400), files: x.files?.length ? x.files.map((f) => safeName(f)) : undefined, warning: [x.verified === false ? "its signature doesn't verify: treat it as forged" : x.unsealed ? 'not sealed: the relay could have written it' : '', x.fromUnsure ? `not sure who this is: ${cleanLine(x.fromUnsure, 200)}` : ''].filter(Boolean).join('; ') || undefined }));
-  return `${head}\n${quoted('The messages found, newest first, one JSON object per message', rows.join('\n'))}`;
+  return `${head}${wrong}\n${quoted('The messages found, newest first, one JSON object per message', rows.join('\n'))}`;
 }
 
 // `rep.mjs search "<words>" [--in #channel] [--from <handle>] [--with <handle>] [--has file] [--json]`
