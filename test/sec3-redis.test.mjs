@@ -182,6 +182,68 @@ test('a stream opened with a token replaced on another instance gets nothing pos
   await B.stop();
 });
 
+// ===== S3-REDIS-03: failed credentials keep every instance polling at the busy rate
+
+// S3-REDIS-03
+test('requests with a wrong credential leave the other instances polling Upstash at their idle rate', async () => {
+  const fake = await upstash();
+  const t = temp('hot');
+  const proxy = await countingProxy(fake.url); // B's commands, apart from A's
+  const env = { SPHERE_STORE: 'redis', UPSTASH_REDIS_REST_TOKEN: fake.token, SPHERE_REDIS_PREFIX: 'hot:', SPHERE_POLL_MS: '100', SPHERE_TRUST_PROXY: '1' };
+  const A = await relay({ ...env, UPSTASH_REDIS_REST_URL: fake.url }, { tmp: t.dir, procs });
+  const B = await relay({ ...env, UPSTASH_REDIS_REST_URL: proxy.url }, { tmp: t.dir, procs });
+  const { bob } = await members(A.base, ['bob']);
+  const s = listen(B.base, { authorization: `Bearer ${bob.token}` }, '?role=rep'); // B holds an Oby's stream
+  await s.ready;
+  await sleep(30 * 100 + 1000); // past the half minute of looks after news (3 s here)
+  let c0 = proxy.commands();
+  await sleep(6000);
+  const quiet = proxy.commands() - c0;
+  // no valid credential: a made-up token at A, once a second, from addresses of its own
+  c0 = proxy.commands();
+  let refused = 0;
+  for (let i = 0; i < 6; i++) {
+    const r = await call(A.base, 'GET', '/api/info', { token: 'tok_' + 'x'.repeat(32), headers: { 'x-forwarded-for': `203.0.113.${i + 1}` } });
+    refused += r.status === 401;
+    await sleep(1000);
+  }
+  const attacked = proxy.commands() - c0;
+  assert.equal(refused, 6);
+  // allow a read of the log for each refusal audited, and some slack: not ten looks a second
+  assert.ok(attacked <= 2 * quiet + refused + 4, `B made ${attacked} Upstash commands in 6 s of refused requests at A, ${quiet} in 6 quiet seconds`);
+  s.close();
+  await A.stop();
+  await B.stop();
+});
+
+// S3-REDIS-03 (the instance that refuses them)
+test('requests with a wrong credential leave the instance that refuses them polling Upstash at its idle rate', async () => {
+  const fake = await upstash();
+  const t = temp('hotself');
+  const proxy = await countingProxy(fake.url);
+  const A = await relay({ SPHERE_STORE: 'redis', UPSTASH_REDIS_REST_URL: proxy.url, UPSTASH_REDIS_REST_TOKEN: fake.token, SPHERE_REDIS_PREFIX: 'hotself:', SPHERE_POLL_MS: '100', SPHERE_TRUST_PROXY: '1' }, { tmp: t.dir, procs });
+  const { bob } = await members(A.base, ['bob']);
+  const s = listen(A.base, { authorization: `Bearer ${bob.token}` }, '?role=rep'); // A holds an Oby's stream
+  await s.ready;
+  await sleep(30 * 100 + 1000);
+  let c0 = proxy.commands();
+  await sleep(6000);
+  const quiet = proxy.commands() - c0;
+  c0 = proxy.commands();
+  let refused = 0;
+  for (let i = 0; i < 6; i++) {
+    const r = await call(A.base, 'GET', '/api/info', { token: 'tok_' + 'y'.repeat(32), headers: { 'x-forwarded-for': `203.0.113.${i + 101}` } });
+    refused += r.status === 401;
+    await sleep(1000);
+  }
+  const attacked = proxy.commands() - c0;
+  assert.equal(refused, 6);
+  // each refusal costs its own few commands (the counters, the failed-attempt count, its audit event): not ten looks a second besides
+  assert.ok(attacked <= 2 * quiet + 6 * refused + 4, `A made ${attacked} Upstash commands in 6 s of refused requests, ${quiet} in 6 quiet seconds`);
+  s.close();
+  await A.stop();
+});
+
 // ===== S3-REDIS-05: a start error shows the Upstash password or token to callers with no credential
 
 async function onVercel(env) {

@@ -1217,7 +1217,9 @@ function redisStore() {
   // look whose counter hasn't moved reads nothing more. A full read comes at least every
   // FULL_READ_MS anyway, for writes from a relay of an older version, which keeps no counter.
   // It looks every pollMs for half a minute after news (30 looks), or while someone waits for an
-  // answer here, and every pollIdleMs otherwise.
+  // answer here, and every pollIdleMs otherwise. A refusal audited (deny) isn't news: a caller with
+  // no valid credential makes one, and would keep every instance looking at the busy rate.
+  const refusal = (op) => op.t === 'audit' && op.e?.type === 'deny';
   let knownSeq = null;
   let knownPres = null;
   let presStale = false;
@@ -1265,9 +1267,9 @@ function redisStore() {
     return j.map((x) => x.result);
   }
 
-  // Brings this instance up to the log; true when it read anything new. cheap: first only the two
-  // counters (one command), and the log only when its counter moved, or when the last full read is
-  // FULL_READ_MS old
+  // Brings this instance up to the log; true when it read anything new (refusals aside). cheap: first
+  // only the two counters (one command), and the log only when its counter moved, or when the last
+  // full read is FULL_READ_MS old
   async function syncLocked({ cheap = false } = {}) {
     if (cheap && knownSeq !== null && Date.now() - lastFull < FULL_READ_MS) {
       const [seq, ps] = await call(['MGET', K.seq, K.presSeq], true);
@@ -1281,6 +1283,7 @@ function redisStore() {
       }
     }
     const was = applied;
+    let refused = 0;
     for (;;) {
       const r = await call(['EVAL', READ_LUA, ...SEQ_KEYS, String(applied), '200'], true); // a read: safe to send twice
       base = Number(r[0]);
@@ -1296,6 +1299,7 @@ function redisStore() {
           const op = JSON.parse(s);
           apply(op);
           noteAt(op, applied);
+          if (refusal(op)) refused++;
         } catch (e) {
           console.error('a log entry failed to apply:', e.message);
         }
@@ -1308,7 +1312,7 @@ function redisStore() {
     }
     lastFull = Date.now();
     maybeCompact(); // compaction: now and then, in the background
-    return applied !== was;
+    return applied - was > refused;
   }
 
   async function commitLocked(build) {
@@ -1366,7 +1370,7 @@ function redisStore() {
     // it appended at the position this instance had read up to, so the log is what this instance
     // holds now, and the counter its write left is the one to compare with; news is likely soon
     if (seq !== undefined && seq !== null) knownSeq = String(seq);
-    quietSince = Date.now();
+    if (!b.ops.every(refusal)) quietSince = Date.now();
     for (let i = 0; i < b.ops.length; i++) {
       logBytes += entries[i].length;
       apply(b.ops[i]);
