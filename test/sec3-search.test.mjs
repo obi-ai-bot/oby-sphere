@@ -155,6 +155,34 @@ async function smallSphere(t, { count = false } = {}) {
 }
 
 describe("search in a Sphere with alice, bob and carol: what another member's doings leave in it, and take out of it", { timeout: 120000 }, () => {
+  // SECURITY.md: a deleted message leaves "its words in the console's search: at once while a
+  // console page is open, otherwise within five minutes". A page's stream ends now and then (a
+  // laptop that slept, a relay on Vercel at its time limit) and the page opens it again and catches
+  // up; a deletion in between reaches no stream, and while a page has its stream open the console
+  // runs no catch-up of its own.
+  // S3-SEARCH-08
+  test('a message deleted while the page was opening its live stream again leaves the search once the stream is back', async (t) => {
+    const { at, call, post, consoleFor } = await smallSphere(t);
+    const alice = await consoleFor('alice');
+    await alice.pageLoads();
+    let stream = await alice.stream();
+    const puffin = await post('bob', 'general', 'A puffin, said by mistake.');
+    const newest = await post('bob', 'general', 'The newest note the page holds.');
+    await until(async () => (await alice.find('puffin')).total === 1 && (await alice.find('"newest note"')).total === 1, 'both live messages in the index');
+    // the stream ends; bob deletes his message; the page opens its stream again, and catches up as
+    // the page does (connect() and catchUp() in public/index.html)
+    stream.destroy();
+    await sleep(300);
+    await call('DELETE', `/api/messages/${puffin.id}`, { tok: at.bob.token });
+    stream = await alice.stream();
+    t.after(() => stream.destroy());
+    for (const u of ['/api/agents', `/api/messages?limit=500&after=${newest.id}`, '/api/channels', '/api/audit?after=0&limit=500']) assert.equal((await alice.call('GET', u)).status, 200, u);
+    const gone = async () => (await alice.find('puffin')).total === 0;
+    for (const end = Date.now() + 8000; Date.now() < end && !(await gone()); ) await sleep(250);
+    const r = await alice.find('puffin');
+    assert.equal(r.total, 0, `bob deleted it, a page is open with its stream, and the search still finds it: ${JSON.stringify(r.results.map((x) => x.snippet))}`);
+  });
+
   // SECURITY.md: search "covers public channels and the private and direct conversations your Oby is
   // in". With a page open, a channel you're taken out of leaves the index at once (rep.mjs,
   // onChannel); with none, the next catch-up (here: a page loads) should take it out too.

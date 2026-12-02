@@ -1090,6 +1090,7 @@ async function ui() {
   // ===== search (#138): the index your Oby searches, in this process's memory only (see searchIndex)
   const search = searchIndex(p, api, { open: (m, amap) => sec.open(m, amap), agents: agentsMap, known: () => agentsById, onFiles: keepKeys, onGone: (ids) => ids.forEach(forgetKeys) });
   let pageStreams = 0; // console pages with their live stream open: they keep the index up to date
+  let streamGap = false; // the last of them ended: what came since reached no stream, until a catch-up
   setInterval(() => pageStreams || search.idle(), SEARCH_CATCHUP_MS).unref();
   setInterval(() => search.rebuild(), SEARCH_REBUILD_MS).unref();
   // a new profile/Sphere pair at this origin: the browser clears what an earlier one left
@@ -1335,8 +1336,15 @@ async function ui() {
         res.writeHead(r.status, { ...out, 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
         const dec = new TextDecoder();
         let buf = '';
-        pageStreams++;
-        res.on('close', () => pageStreams--);
+        // a page's stream opening when none was: a deletion, a cut or a channel or policy change in
+        // between reached no stream, and while one is open no catch-up runs, so the index catches up now
+        if (pageStreams++ === 0 && streamGap) {
+          streamGap = false;
+          search.catchUp()?.catch?.(() => {});
+        }
+        res.on('close', () => {
+          if (--pageStreams === 0) streamGap = true;
+        });
         try {
           for await (const chunk of r.body) {
             if (res.destroyed || ac.signal.aborted) break; // the browser left: so does this stream
@@ -5747,8 +5755,9 @@ function readLocalFiles(list, p) {
 // Sphere's messages in its memory, never on disk: built when a console page first loads, by reading
 // the history back a page at a time (GET /api/messages?before=), each message opened as the page's
 // are (its signature checked against the sender's pinned keys). It's kept up to date from the
-// page's live stream and from what the page reads, by a catch-up at each page load and every few
-// minutes while no page is open, and it's rebuilt once a day. It holds the newest 20,000 messages:
+// page's live stream and from what the page reads, by a catch-up at each page load, when a page's
+// stream comes back after none was open, and every few minutes while no page is open, and it's
+// rebuilt once a day. It holds the newest 20,000 messages:
 // for each, who, where and when, and the words of those it could open. The rest are counted, never
 // searched. A search reads only the index: the relay sees no request, and never learns your words,
 // or that you searched. Like the page, it covers the public channels and the private and direct
