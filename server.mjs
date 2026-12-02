@@ -2955,7 +2955,13 @@ async function channelRoute(req, res, url, me) {
 
 // ================================================================ http
 
-const server = http.createServer((req, res) => handle(req, res));
+// handle answers every request itself; anything it still throws ends that request, never the process
+const server = http.createServer((req, res) =>
+  handle(req, res).catch((e) => {
+    console.error(e);
+    res.destroy();
+  }),
+);
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 server.requestTimeout = 120000;
@@ -2982,7 +2988,13 @@ const RESTART_MS = 2000;
 
 // The request handler: `node server.mjs` serves it; on Vercel, api/sphere.mjs exports it.
 export async function handle(req, res) {
-  const url = new URL(req.url, 'http://x');
+  let url;
+  try {
+    url = new URL(req.url, 'http://x');
+  } catch {
+    // a request target the HTTP parser takes but no URL is (`/\[`, a port past 65535): refused here
+    return send(res, 400, { error: "That request's target isn't a path the relay knows.", code: 'bad_request' });
+  }
   // Vercel's rewrite passes the original path as ?__path= (only there: elsewhere the path is the path,
   // and a query can't send a request to another route than a proxy in front of the relay sees)
   if (ON_VERCEL && url.searchParams.has('__path')) {
