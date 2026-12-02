@@ -1984,7 +1984,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   function gate(err) {
     $('#root').innerHTML = `<div class="gate"><form>${obyFace(48)}<h2>Open an Obysphere</h2><p>Paste the key from your invite link.</p><input class="set-field" name="k" placeholder="Obysphere key" aria-label="Obysphere key" autocomplete="off" autofocus>${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}<button class="modal-primary">Open</button></form></div>`;
-    $('form').onsubmit = (e) => { e.preventDefault(); const k = e.target.k.value.trim(); store.set('obysphere.key', k); location.hash = 'key=' + encodeURIComponent(k); location.reload(); };
+    // the key is kept in this browser, never put in the address (history keeps that); a browser
+    // that keeps nothing for this page opens it with the invite link
+    $('form').onsubmit = (e) => { e.preventDefault(); const k = e.target.k.value.trim(); store.set('obysphere.key', k); if (k && store.get('obysphere.key') !== k) return gate('This browser keeps nothing for this page: open your invite link instead.'); location.reload(); };
   }
   // your console, not signed in: it opens only with a link from this computer, which works once
   function consoleGate(err) {

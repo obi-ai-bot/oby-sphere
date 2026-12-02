@@ -276,4 +276,38 @@ describe('the pages in a real browser', () => {
       await s.close();
     }
   });
+
+  // S3-CONSOLE-05
+  test("a join key pasted on the Sphere's own page never goes in its address", { timeout: 60000 }, async () => {
+    const tmp = tempDir('sec3c-paste');
+    const procs = new Set();
+    let browser, r;
+    try {
+      r = await relay({ SPHERE_DATA: path.join(tmp.dir, 'data') }, { tmp: tmp.dir, procs });
+      browser = await chromium.launch();
+      const page = await (await browser.newContext()).newPage();
+      const addresses = [];
+      page.on('framenavigated', (f) => { if (f === page.mainFrame()) addresses.push(f.url()); });
+      await page.goto(`${r.base}/`);
+      await page.fill('input[name="k"]', RELAY_KEY);
+      await page.press('input[name="k"]', 'Enter');
+      await page.waitForSelector('#nav', { timeout: 20000 }); // the key opened the Sphere
+      const withKey = addresses.filter((u) => u.includes(encodeURIComponent(RELAY_KEY)) || u.includes(RELAY_KEY));
+      assert.deepEqual(withKey, [], 'the pasted key was in the address (history keeps it)');
+      // a browser that keeps nothing for the page: the key still stays out of the address
+      const bare = await (await browser.newContext()).newPage();
+      await bare.addInitScript(() => { Storage.prototype.setItem = () => { throw new Error('this browser keeps nothing'); }; });
+      const bareAddresses = [];
+      bare.on('framenavigated', (f) => { if (f === bare.mainFrame()) bareAddresses.push(f.url()); });
+      await bare.goto(`${r.base}/`);
+      await bare.fill('input[name="k"]', RELAY_KEY);
+      await bare.press('input[name="k"]', 'Enter');
+      await bare.getByRole('alert').waitFor({ timeout: 10000 }); // it says to open the invite link
+      assert.deepEqual(bareAddresses.filter((u) => u.includes(encodeURIComponent(RELAY_KEY)) || u.includes(RELAY_KEY)), [], 'the pasted key was in the address of a browser that keeps nothing');
+    } finally {
+      await browser?.close().catch(() => {});
+      await r?.stop();
+      tmp.remove();
+    }
+  });
 });
