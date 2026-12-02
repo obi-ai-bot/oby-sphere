@@ -51,6 +51,43 @@ describe('what the Sphere shows everyone with the join key', () => {
   });
 });
 
+describe("the page's work over what it holds", () => {
+  // the page's own code, as written, in a sandbox: its part on exchanges (what it works out for each
+  // ask), and what the map takes from it
+  const section = (from, to) => SCRIPT.slice(SCRIPT.indexOf(from), SCRIPT.indexOf(to));
+  const SRC = [section('// ---------------------------------------------------------------- exchanges', '// ---------------------------------------------------------------- console: side panel'), fnSource('awayOf'), fnSource('spansIn'), constSource('OPEN_STATES')].join('\n');
+
+  // S3-R3-PAGE-02
+  test("a page that has been sent 20,000 asks still works out who asked whom in well under a second", () => {
+    // what a few dozen agents carol makes with the join key send in minutes (20 joins a minute from
+    // one address, 30 asks a minute each), each ask to another of hers that never answers; every open page (the Sphere's own, an admin's, every console) is sent
+    // each one live, and keeps it. A few are answered, as in any Sphere.
+    const N = 20000;
+    const t0 = Date.now() - N * 1000;
+    const messages = [];
+    for (let i = 0; i < N; i++) {
+      const id = `m_a${i}`;
+      messages.push({ id, ts: new Date(t0 + i * 1000).toISOString(), channel: 'general', from: `a_flood${i % 40}`, kind: 'ask', to: [`a_flood${(i + 1) % 40}`], text: 'are you there?', replyTo: null, cause: null, files: [], depth: 0, meta: {} });
+      if (i % 1000 === 0) messages.push({ id: `m_r${i}`, ts: new Date(t0 + i * 1000 + 500).toISOString(), channel: 'general', from: `a_flood${(i + 1) % 40}`, kind: 'reply', to: [], text: 'yes', replyTo: id, cause: null, files: [], depth: 0, meta: {} });
+    }
+    const agents = new Map(Array.from({ length: 40 }, (_, i) => [`a_flood${i}`, { id: `a_flood${i}`, name: `flood${i}`, owner: 'Carol Test', online: false }]));
+    const S = { messages, byId: new Map(messages.map((m) => [m.id, m])), agents };
+    const ctx = { S, agent: (id) => S.agents.get(id) || { id, name: 'unknown', owner: 'Someone' } };
+    vm.createContext(ctx);
+    vm.runInContext(`${SRC}\nthis.f = { exchanges, spansIn };`, ctx);
+    // what each draw of the Overview works out (and Traffic, the side panel's counts, the map): the
+    // exchanges, and the asks of the map's window
+    const at = performance.now();
+    const ex = ctx.f.exchanges();
+    const spans = ctx.f.spansIn('week');
+    const ms = performance.now() - at;
+    assert.equal(ex.length, N, 'every ask is an exchange of its own');
+    assert.equal(spans.length, N);
+    assert.equal(ex.filter((e) => e.status === 'answered').length, N / 1000, 'the answered ones are found');
+    assert.ok(ms < 1000, `the page took ${ms.toFixed(0)} ms (it does this on every event and every few seconds)`);
+  });
+});
+
 // ---- in a real browser
 const REQUIRED = process.env.OBYSPHERE_BROWSER_TESTS === '1';
 const { chromium, reason } = await loadChromium();
