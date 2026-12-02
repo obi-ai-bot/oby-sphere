@@ -5979,8 +5979,14 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
 
   async function loadChannels() {
     const { channels: list } = await api.get('/api/channels');
+    const was = { me, channels };
     channels = new Map((Array.isArray(list) ? list : []).filter((c) => c && okName(c.name)).map((c) => [c.name, channelOf(c)]));
+    // a private or direct conversation it knew that the relay no longer lists for you: you're not in
+    // it now (taken out, or you left it from another tool), so it isn't searched, and the read of the
+    // history takes it out (walk). One it knew you weren't in, and are now: read, as onChannel does
+    for (const [n, c] of was.channels) if (!channels.has(n) && c.kind !== 'public') channels.set(n, { ...c, members: [] });
     channelsAt = Date.now();
+    for (const n of channels.keys()) if (was.channels.has(n) && !searchVisible(n, was) && searchVisible(n, ctx())) reread(n);
   }
   // a message in a channel not heard of yet: a new one, whose kind decides whether it's yours (until
   // the relay lists it, it's taken for a public one, or a direct one for others). Asked at once the
@@ -6112,12 +6118,15 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   // The history read back from the newest, a page at a time, into `into`: to the start or the cap,
   // or with `stopAtKnown` until a page holds a message an earlier read reached (not one the page
   // read, or the live stream brought: there may be more before it that nothing read yet). `channel`:
-  // that one only, read again whole (a channel you were just added to: its messages were read
-  // before, and left out). Pages are stepped back by the oldest id in each, a tombstone (#139)
-  // too, so a page of deleted messages doesn't end the read.
+  // that one only (a channel you were just added to: its messages were read before, and left out),
+  // back until a page holds a message the index holds of it (kept while you were out, until a
+  // read of the whole history). Pages are stepped back by the oldest id in each, a tombstone (#139)
+  // too, so a page of deleted messages doesn't end the read. A read of the whole history first
+  // takes out what's in a channel you're no longer in.
   async function walk(into, { stopAtKnown = false, channel = null } = {}) {
     let amap = await agentsFor([], true);
     await loadChannels();
+    if (!channel) forget((e) => !searchVisible(e.channel, ctx()));
     let before = null;
     let limit = SEARCH_PAGE;
     let reads = 0;
@@ -6154,10 +6163,11 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
           continue;
         }
         if (!channel && into.seen.has(id) && !m.deleted) continue; // the page read it, or the stream brought it: in already (or left out)
+        if (channel && into.byId.has(id)) met = true;
         add(into, m, amap);
       }
       const oldest = raw.find((m) => ID.m.test(String(m?.id)));
-      if (!novel || !oldest || (stopAtKnown && met) || raw.length < limit) break;
+      if (!novel || !oldest || ((stopAtKnown || channel) && met) || raw.length < limit) break;
       before = oldest.id;
     }
     // read through, unbroken: what it reached marks where the next catch-up may stop (a read that
@@ -6326,16 +6336,27 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     const amap = await agentsFor(ms.filter(validMessage)).catch(() => people());
     for (const ix of [cur, next]) if (ix) for (const m of ms) add(ix, m, amap);
   }
-  // a channel changed: one you left goes from the index; one you were added to is read (a private
-  // channel the relay never listed for you, too: a new direct conversation has nothing to read yet)
+  // a channel changed: one you left isn't searched from now on (search and around show only what
+  // you can see), and goes from the index at the next read of the whole history; one you were added
+  // to is read (a private channel the relay never listed for you, too: a new direct conversation has
+  // nothing to read yet), back to what the index kept of it, so a member who takes you out and adds
+  // you again and again costs you a page each time, not the channel's whole history
   function onChannel(c) {
     if (!c || !okName(c.name)) return;
     const was = channels.has(c.name) ? searchVisible(c.name, ctx()) : null;
     channels.set(c.name, channelOf(c));
     channelsAt = Date.now();
-    if (!searchVisible(c.name, ctx())) {
-      for (const ix of [cur, next]) if (ix) for (const e of ix.list.filter((x) => x.channel === c.name)) drop(ix, e.id);
-    } else if (cur && (was === false || (was === null && c.kind === 'private'))) queue(() => walk(cur, { channel: c.name }).catch(fail));
+    if (searchVisible(c.name, ctx()) && (was === false || (was === null && c.kind === 'private'))) reread(c.name);
+  }
+  // a channel read into the index, at most one read of it waiting at a time
+  const rereads = new Set();
+  function reread(name) {
+    if (!cur || rereads.has(name)) return;
+    rereads.add(name);
+    queue(() => {
+      rereads.delete(name);
+      return walk(cur, { channel: name }).catch(fail);
+    });
   }
   // an event from the page's live stream, as the relay sent it
   function live(ev, data) {

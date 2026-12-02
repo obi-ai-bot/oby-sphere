@@ -155,6 +155,57 @@ async function smallSphere(t, { count = false } = {}) {
 }
 
 describe("search in a Sphere with alice, bob and carol: what another member's doings leave in it, and take out of it", { timeout: 120000 }, () => {
+  // SECURITY.md: search "covers public channels and the private and direct conversations your Oby is
+  // in". With a page open, a channel you're taken out of leaves the index at once (rep.mjs,
+  // onChannel); with none, the next catch-up (here: a page loads) should take it out too.
+  // S3-SEARCH-09
+  test('a private channel alice was taken out of while no page was open leaves her search at the next catch-up', async (t) => {
+    const { at, call, post, consoleFor } = await smallSphere(t);
+    await call('POST', '/api/channels', { tok: at.bob.token, body: { name: 'backroom', private: true, members: [at.alice.id] } });
+    const osprey = await post('bob', 'backroom', 'An osprey plan, for the backroom only.');
+    const alice = await consoleFor('alice');
+    await alice.pageLoads();
+    assert.deepEqual((await alice.find('osprey', { wait: true })).results.map((x) => x.id), [osprey.id], 'she is in it: found');
+    await call('POST', '/api/channels/backroom/members', { tok: at.bob.token, body: { remove: [at.alice.id] } });
+    assert.ok(!(await call('GET', '/api/channels', { tok: at.alice.token })).channels.some((c) => c.name === 'backroom'), 'the relay no longer lists it for her');
+    await alice.pageLoads(); // a page loads: a catch-up
+    const r = await alice.find('osprey', { wait: true });
+    assert.equal(r.total, 0, `she is no longer in #backroom, and her search still finds what was said there: ${JSON.stringify(r.results.map((x) => [x.channel, x.snippet]))}`);
+    assert.equal((await alice.around(osprey.id)).status, 404, 'nor is its conversation shown from the index');
+  });
+
+  // Each member's reads of the relay are limited (600 a minute per agent, SECURITY.md), for its
+  // console and its representative together. With a page open, a channel alice is added to is read
+  // again whole into her index (rep.mjs, onChannel), and one she's taken out of leaves it: so each
+  // time bob takes her out of his private channel and adds her again (two writes of his), her
+  // console reads its whole history again, at her cost. What it costs her must not grow with the
+  // number of times he does it.
+  // S3-SEARCH-06
+  test("bob adding alice to his private channel and taking her out again, ten times, doesn't make her console read its history ten times", async (t) => {
+    const { at, call, post, consoleFor, reads } = await smallSphere(t, { count: true });
+    await call('POST', '/api/channels', { tok: at.bob.token, body: { name: 'backroom', private: true, members: [at.alice.id] } });
+    for (let i = 0; i < 600; i++) await post('bob', 'backroom', `A backroom note ${i}.`);
+    const alice = await consoleFor('alice');
+    await alice.pageLoads();
+    const stream = await alice.stream(); // a page is open, with its live stream
+    t.after(() => stream.destroy());
+    assert.equal((await alice.find('backroom note', { wait: true })).total, 600, 'all in her search');
+    const ofBackroom = (r) => r.method === 'GET' && r.url.pathname === '/api/messages' && r.url.searchParams.get('channel') === 'backroom';
+    const before = reads('alice', ofBackroom);
+    for (let i = 0; i < 10; i++) {
+      await call('POST', '/api/channels/backroom/members', { tok: at.bob.token, body: { remove: [at.alice.id] } });
+      await sleep(150);
+      await call('POST', '/api/channels/backroom/members', { tok: at.bob.token, body: { add: [at.alice.id] } });
+      await sleep(150);
+    }
+    await until(async () => (await alice.find('backroom note', { wait: true })).total === 600, 'her search to hold the channel again');
+    const pages = Math.ceil(650 / 200); // one read of its history, in pages of 200 (its notes, and the relay's lines about who's in it)
+    const spent = reads('alice', ofBackroom) - before;
+    // at most one read of its history, and a page more each time she's added back: what bob's two
+    // writes cost her must not grow with the size of the channel
+    assert.ok(spent <= pages + 10, `ten times in and out cost alice's console ${spent} reads of #backroom's history (one read of it is ${pages} pages)`);
+  });
+
   // The index holds "the newest 20,000 messages" (SETTINGS.md, Search), and a member "can't push
   // everyone else's history out" of what a Sphere keeps (SECURITY.md, No flooding). The index also
   // stops at 20 million characters, and counts each message's words folded for matching: a
