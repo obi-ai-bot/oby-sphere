@@ -332,3 +332,38 @@ describe('a stream opened as its token is replaced gets nothing after', () => {
     await A.stop();
   });
 });
+
+// ---- S3-R2-REVIEW-SERVER-07: on Vercel, an encoded slash in __path still reaches /api/me/token
+//
+// S3-RELAY-08's fix takes __path after its one decoding (searchParams) and allows only [\w./-] with
+// no `.` or `..` segment. The finding's model is that Vercel copies the request's path into __path as
+// it came (`/api/x/%252e%252e/me/token`), so the relay's decoding is a second one the console never
+// made. That same decoding turns `%2F` into `/`, which the allow-list takes: the console reads
+// `/api/me%2Ftoken` as an /api/ path of its own, not /api/me/token (WHATWG URLs never decode %2F),
+// and forwards it; a relay on Vercel answers it as /api/me/token and hands the
+// page a live token. The fix's allow-list is checked after the decoding it means to make harmless.
+describe('on Vercel, __path reaches only the route the console reads', () => {
+  const procs = new Set();
+  let R, m;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'vercel'), VERCEL: '1', SPHERE_STORE: 'fs', SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
+    m = await members(R.base, ['alice']);
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-R2-REVIEW-SERVER-07
+  test('an encoded slash in __path does not reach /api/me/token', async () => {
+    for (const spelled of ['/api/me%2Ftoken', '/api/me%2ftoken']) {
+      // what the console reads, and checks against /api/me/token before it forwards: an /api/ path
+      // it passes on (rep.mjs: startsWith('/api/')), and not that route
+      const seen = new URL(spelled, 'http://127.0.0.1').pathname;
+      assert.ok(seen.startsWith('/api/'));
+      assert.notEqual(seen.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, ''), '/api/me/token');
+      const r = await fetch(R.base + '/api/sphere?__path=' + spelled, { method: 'POST', headers: { authorization: `Bearer ${m.alice.token}`, 'content-type': 'application/json' }, body: '{}' });
+      const body = await r.json().catch(() => ({}));
+      assert.ok(!body.token, `a path spelled ${spelled} was answered as /api/me/token (${r.status})`);
+      if (body.token) m.alice.token = body.token;
+    }
+    assert.equal((await fetch(R.base + '/api/sphere?__path=/api/info', { headers: { authorization: `Bearer ${m.alice.token}` } })).status, 200, 'the relay still routes its own paths');
+  });
+});

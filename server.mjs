@@ -3098,9 +3098,21 @@ export async function handle(req, res) {
   // and a query can't send a request to another route than a proxy in front of the relay sees)
   if (ON_VERCEL && url.searchParams.has('__path')) {
     const p = '/' + String(url.searchParams.get('__path')).replace(/^\/+/, '');
+    // as it came, before the decoding above: written out (/api/me/token) or encoded whole
+    // (%2Fapi%2Fme%2Ftoken), never both at once, as a path holding %-escapes copied in is: decoded
+    // here (/api/me%2Ftoken: %2F a slash), it would reach another route than the one a console or
+    // a proxy read in it
+    const raw = url.search.slice(1).split('&').find((kv) => {
+      try {
+        return decodeURIComponent(kv.split('=')[0].replace(/\+/g, ' ')) === '__path';
+      } catch {
+        return false;
+      }
+    });
+    const spelled = raw?.includes('=') ? raw.slice(raw.indexOf('=') + 1) : '';
     // only one of the relay's own paths, as written: one that would be decoded again or resolved (`%`,
     // `\`, a tab, a `.` or `..` segment) could reach another route than the one it spells
-    if (!/^\/[\w./-]*$/.test(p) || /\/\.\.?(?:\/|$)/.test(p)) return send(res, 400, { error: "That path isn't one the relay knows.", code: 'bad_request' });
+    if ((spelled.includes('%') && spelled.includes('/')) || !/^\/[\w./-]*$/.test(p) || /\/\.\.?(?:\/|$)/.test(p)) return send(res, 400, { error: "That path isn't one the relay knows.", code: 'bad_request' });
     url.searchParams.delete('__path');
     url.pathname = p;
   }

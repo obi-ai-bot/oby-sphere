@@ -1190,6 +1190,9 @@ async function ui() {
       // it in your profile (the relay's answer would hand the page a live token, and leave your
       // profile, your background Oby and this console with the dead one). Nor a join's.
       url.searchParams.delete('__path'); // a Vercel relay reads its route from it
+      // the relay's paths need no %-escapes, and one a relay may decode (on Vercel, %2F is a slash
+      // there) could reach another route than the one read here: none passes
+      if (url.pathname.includes('%')) return sendJson(res, 400, { error: "That path isn't one the Sphere knows.", code: 'bad_request' });
       const route = url.pathname.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '');
       if (route === '/api/me/token' || route === '/api/join') return sendJson(res, 403, { error: route === '/api/join' ? 'Your console joins nothing: it is your Oby already.' : `A new token for your Oby goes through this console's Settings (POST /local/token), or ${meCmd()} token rotate, so your profile keeps it.`, code: 'forbidden' });
       url.searchParams.delete('key');
