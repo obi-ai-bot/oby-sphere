@@ -5892,7 +5892,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   let channelsAt = 0;
   let cursor = null; // the audit log (#139): the seq of the last event this index read (null: not known yet)
   let line = null; // { ts, incl }: a cut (#139) removed every message before this time (and at it, when incl)
-  const gone = new Set(); // deleted on the Sphere (#139): never indexed again
+  const gone = new Set(); // deleted on the Sphere, or cut with one member's own oldest (#139): never indexed again
   const cutsSeen = new Set(); // the refs of the cuts (#139) taken out already
   const asked = new Set(); // channels it asked the relay about once, on hearing of them
   const fresh = () => ({ list: [], byId: new Map(), seen: new Set(), walked: new Set(), chars: 0, cut: false });
@@ -6099,7 +6099,8 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   // ---- what the history can't show (#139). A read of the history sees a deleted message as its
   // tombstone only if it reaches that far back, and never sees what a cut removed. The audit log
   // says both: a `delete` event names the message deleted; an `expire` event (a cut) names the
-  // newest message it removed, and every message before it in the relay's log went too. So each
+  // newest message it removed, and every message before it in the relay's log went too, or, for a
+  // cut of one member's own oldest (its target, with content), every one of that member's. So each
   // build and catch-up also reads the audit log on from the last event this index read, and the
   // live stream's audit events are taken at once. The relay isn't trusted: an event only ever takes
   // messages out, and only when it checks (a whole-number seq, a ref that is a message id).
@@ -6147,7 +6148,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       remember(gone, ref);
       for (const ix of [cur, next]) drop(ix, ref);
     } else if (e.type === 'expire' && !cutsSeen.has(ref)) {
-      await cutTo(ref);
+      await cutTo(ref, typeof e.content === 'string' && ID.a.test(String(e.target)) ? e.target : null);
       remember(cutsSeen, ref);
     }
   }
@@ -6159,11 +6160,15 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   // oldest, so whatever is older than a message the relay keeps is kept too, and whatever is older
   // than one it doesn't is gone). A message that isn't there, or an answer that doesn't hold it,
   // counts as gone: what the relay says can take a message out, never keep one the cut removed.
-  async function cutTo(ref) {
+  // A cut of one member's own oldest (`who`) is the same among that member's messages only: theirs
+  // leave, never to be kept again, and the line for everyone's doesn't move.
+  async function cutTo(ref, who = null) {
+    const mine = (e) => !who || e.from === who;
     const known = cur?.byId.get(ref) || next?.byId.get(ref);
+    if (known && who) return cutOf((e) => mine(e) && e.ts <= known.ts);
     if (known) return cutBefore({ ts: known.ts, incl: true });
     const ix = cur?.list.length ? cur : next;
-    const list = ix ? ix.list.slice() : [];
+    const list = ix ? ix.list.filter(mine) : [];
     if (!list.length || (await kept(list[0].id))) return;
     let lo = 1;
     let hi = list.length;
@@ -6173,8 +6178,13 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       else lo = mid + 1;
     }
     const out = new Set(list.slice(0, lo).map((e) => e.id));
+    if (who) return cutOf((e) => out.has(e.id));
     forget((e) => out.has(e.id));
     cutBefore(lo < list.length ? { ts: list[lo].ts, incl: false } : { ts: list[list.length - 1].ts, incl: true });
+  }
+  function cutOf(pick) {
+    for (const ix of [cur, next]) for (const e of ix?.list ?? []) if (pick(e)) remember(gone, e.id);
+    forget(pick);
   }
   // does the relay still keep this message? 404: no; an answer it can't give: an error, tried again later
   async function kept(id) {

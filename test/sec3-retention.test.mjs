@@ -266,3 +266,105 @@ describe('the audit check, against someone with only the data folder (no keys.tx
     }
   });
 });
+
+describe("a deleted message leaves its readers' machines", () => {
+  // S3-RETENTION-05: the console's search takes every cut for a prefix, so a fair cut of one member's
+  // oldest takes everyone's older messages, still held, out of the search
+  test("a cut that took only one member's oldest messages leaves everyone else's, still held, in a console's search", { timeout: 60000 }, async () => {
+    const m = machine('searchcut');
+    const r = await startRelay(m);
+    let ui = null;
+    const page = new AbortController();
+    try {
+      await m.join(r.base, 'alice');
+      const bob = await joinHttp(r.base, 'bob');
+      const mallory = await joinHttp(r.base, 'mallory');
+      assert.equal((await call(r.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { retainMessages: 100 } })).status, 200);
+      const old = (await call(r.base, 'POST', '/api/messages', { token: bob.token, body: { text: 'Bob Test: the ALBATROSS decision is final, we ship on Friday.' } })).message;
+      assert.ok(old?.id);
+      // alice's console, its page open (the page's live stream keeps the index up to date)
+      const port = await freePort();
+      ui = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'ui', '--profile', 'alice', '--port', String(port)], { env: m.env(), stdio: 'ignore' });
+      procs.add(ui);
+      const uiBase = `http://127.0.0.1:${port}`;
+      await waitFor(async () => {
+        try {
+          return (await fetch(uiBase + '/favicon.svg')).ok;
+        } catch {
+          return false;
+        }
+      }, 10000, 'the console');
+      const secret = JSON.parse(fs.readFileSync(path.join(m.home, 'alice', 'console-auth.json'), 'utf8'))[String(port)].secret;
+      const local = async (url, body) => {
+        const res = await fetch(uiBase + url, { method: body ? 'POST' : 'GET', headers: { 'x-obysphere-auth': secret, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+        return res.json();
+      };
+      await local('/local/me');
+      fetch(uiBase + '/api/stream', { signal: page.signal, headers: { 'x-obysphere-auth': secret } }).then(async (res) => { for await (const _ of res.body); }).catch(() => {});
+      assert.equal((await local('/local/search', { q: 'albatross', wait: true })).total, 1, "bob's post is found before");
+
+      // mallory floods: the cut by count takes her own oldest, by ids, and names the newest of them
+      const first = (await call(r.base, 'POST', '/api/messages', { token: mallory.token, body: { text: 'mallory PUFFIN first' } })).message;
+      assert.ok(first?.id);
+      await waitFor(async () => (await local('/local/search', { q: 'puffin', wait: true })).total === 1, 10000, "mallory's first post in the index");
+      for (let i = 1; i < 130; i++) assert.equal((await call(r.base, 'POST', '/api/messages', { token: mallory.token, body: { text: `mallory ${i}` } })).status, 200);
+      await call(r.base, 'GET', '/api/info', { key: KEY });
+      const cuts = (await call(r.base, 'GET', '/api/audit?limit=1000', { key: KEY })).events.filter((e) => e.type === 'expire' && e.ref);
+      assert.ok(cuts.length && cuts.every((e) => e.target === mallory.id), `the cut names mallory: ${cuts.map((e) => e.detail).join(' | ')}`);
+      assert.equal((await call(r.base, 'GET', `/api/messages/${old.id}`, { token: bob.token })).status, 200, "the relay still holds bob's post");
+      assert.equal((await call(r.base, 'GET', `/api/messages/${first.id}`, { token: bob.token })).status, 404, "the cut took mallory's first post");
+      // the cut has reached alice's index once mallory's first post, which it removed, is out of it
+      await waitFor(async () => (await local('/local/search', { q: 'puffin', wait: true })).total === 0, 15000, "the cut in alice's index");
+      const found = await local('/local/search', { q: 'albatross', wait: true });
+      assert.equal(found.total, 1, `bob's post, still in the Sphere, left alice's search with mallory's cut: ${JSON.stringify(found)}`);
+    } finally {
+      page.abort();
+      await stop(ui);
+      await stop(r.proc);
+    }
+  });
+
+  // the same when the newest message the cut removed is in a conversation alice isn't in: her console
+  // asks the relay about that member's messages only
+  test("a cut of one member's oldest, up to a message in a channel you're not in, takes only that member's out of your search", { timeout: 60000 }, async () => {
+    const m = machine('searchcut-den');
+    const r = await startRelay(m);
+    let ui = null;
+    const page = new AbortController();
+    try {
+      await m.join(r.base, 'alice');
+      const bob = await joinHttp(r.base, 'bob');
+      const mallory = await joinHttp(r.base, 'mallory');
+      assert.equal((await call(r.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { retainMessages: 100 } })).status, 200);
+      const old = (await call(r.base, 'POST', '/api/messages', { token: bob.token, body: { text: 'Bob Test: the ALBATROSS decision is final, we ship on Friday.' } })).message;
+      assert.ok(old?.id);
+      const port = await freePort();
+      ui = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'ui', '--profile', 'alice', '--port', String(port)], { env: m.env(), stdio: 'ignore' });
+      procs.add(ui);
+      const uiBase = `http://127.0.0.1:${port}`;
+      await waitFor(() => fetch(uiBase + '/favicon.svg').then((x) => x.ok, () => false), 10000, 'the console');
+      const secret = JSON.parse(fs.readFileSync(path.join(m.home, 'alice', 'console-auth.json'), 'utf8'))[String(port)].secret;
+      const search = async (q) => (await fetch(uiBase + '/local/search', { method: 'POST', headers: { 'x-obysphere-auth': secret, 'content-type': 'application/json' }, body: JSON.stringify({ q, wait: true }) })).json();
+      await fetch(uiBase + '/local/me', { headers: { 'x-obysphere-auth': secret } });
+      fetch(uiBase + '/api/stream', { signal: page.signal, headers: { 'x-obysphere-auth': secret } }).then(async (res) => { for await (const _ of res.body); }).catch(() => {});
+      assert.equal((await search('albatross')).total, 1, "bob's post is found before");
+      const first = (await call(r.base, 'POST', '/api/messages', { token: mallory.token, body: { text: 'mallory PUFFIN first' } })).message;
+      await waitFor(async () => (await search('puffin')).total === 1, 10000, "mallory's first post in the index");
+      // the rest of her flood in a private channel of her own, which alice's console never sees
+      assert.equal((await call(r.base, 'POST', '/api/channels', { token: mallory.token, body: { name: 'den', private: true } })).status, 200);
+      for (let i = 1; i < 130; i++) assert.equal((await call(r.base, 'POST', '/api/messages', { token: mallory.token, body: { channel: 'den', text: `mallory ${i}` } })).status, 200);
+      await call(r.base, 'GET', '/api/info', { key: KEY });
+      const cuts = (await call(r.base, 'GET', '/api/audit?limit=1000', { key: KEY })).events.filter((e) => e.type === 'expire' && e.ref);
+      assert.ok(cuts.length && cuts.every((e) => e.target === mallory.id && e.ref !== first.id), `the cut names mallory, up to one of hers in #den: ${cuts.map((e) => e.detail).join(' | ')}`);
+      assert.equal((await call(r.base, 'GET', `/api/messages/${old.id}`, { token: bob.token })).status, 200, "the relay still holds bob's post");
+      assert.equal((await call(r.base, 'GET', `/api/messages/${first.id}`, { token: mallory.token })).status, 404, "the cut took mallory's first post");
+      await waitFor(async () => (await search('puffin')).total === 0, 15000, "mallory's first post, which the cut took, out of alice's index");
+      const found = await search('albatross');
+      assert.equal(found.total, 1, `bob's post, still in the Sphere, left alice's search with mallory's cut: ${JSON.stringify(found)}`);
+    } finally {
+      page.abort();
+      await stop(ui);
+      await stop(r.proc);
+    }
+  });
+});
