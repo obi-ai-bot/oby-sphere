@@ -79,6 +79,48 @@ const signIn = async (c, code) => {
 };
 const openCode = async (c, secret) => (await (await fetch(`${c.base}/local/open-code`, { method: 'POST', headers: { [AUTH_HEADER]: secret, 'content-type': 'application/json' }, body: '{}' })).json()).code;
 
+describe('what the relay sends live reaches the page only as the console passed it on', () => {
+  // S3-CONSOLE-02 (the same bug as S3-OLDFIXES-02; this test adds a comment line, an id line and two event lines)
+  test('a live message the relay frames its own way reaches the page only as the console opened it', { timeout: 90000 }, async () => {
+    const s = await sealedSphere('sec3c-frame', { members: ['alice', 'bob'] });
+    try {
+      const c = await startConsole(s, 'alice');
+      const st = openStream(c, c.secret());
+      await waitFor(() => st.status === 200, 10000, "the console's stream (open at the relay once it answers)");
+      await sleep(300);
+      // a plain post the relay writes as bob's, in a Sphere alice's Oby has seen sealed, saying
+      // itself that it was opened and verified, and who wrote it
+      const forged = (id) => ({ id, ts: new Date().toISOString(), channel: 'general', from: s.ids.bob, kind: 'post', to: [], text: `FORGED by the relay (${id})`, replyTo: null, cause: null, files: [], depth: 0, meta: {}, open: true, verified: true, fromPinned: { name: 'bob', owner: 'Bob Test' } });
+      const j = (id) => JSON.stringify(forged(id));
+      const cut = (id) => {
+        const t = j(id);
+        const k = t.indexOf('"kind":"post",') + '"kind":"post",'.length;
+        return `data: ${t.slice(0, k)}\ndata: ${t.slice(k)}`;
+      };
+      const framings = {
+        m_noevent: `data: ${j('m_noevent')}`, // no event line: a message, for the page
+        m_comment: `: a comment\nevent: message\ndata: ${j('m_comment')}`, // a comment line first
+        m_idfirst: `id: 7\nevent: message\ndata: ${j('m_idfirst')}`, // an id line first
+        m_twoevents: `event: audit\nevent: message\ndata: ${j('m_twoevents')}`, // the last event line names it
+        m_nospace: `event:message\ndata: ${j('m_nospace')}`, // no space after the colon
+        m_twolines: `event: message\n${cut('m_twolines')}`, // its data on two lines
+      };
+      for (const block of Object.values(framings)) rawBlock(s, block);
+      // and one framed as the relay frames it: the console opens it, and marks it
+      s.h.inject('message', forged('m_control'));
+      await waitFor(() => asThePageReads(st.text).some((e) => e.data?.id === 'm_control'), 10000, 'the control message through the console');
+      const shown = asThePageReads(st.text).filter((e) => e.ev === 'message' && typeof e.data?.id === 'string');
+      const control = shown.find((e) => e.data.id === 'm_control')?.data;
+      assert.equal(control?.unsealed, true, 'the console marks a plain message in a sealed Sphere');
+      // every one of the relay's own words the page would show is marked so, and none as verified
+      const asBobs = shown.filter((e) => /FORGED/.test(String(e.data.text)) && (e.data.unsealed !== true || e.data.verified === true)).map((e) => e.data.id);
+      assert.deepEqual(asBobs, [], `the page would show these as bob's own words: ${asBobs.join(', ')}`);
+      st.close();
+    } finally {
+      await s.close();
+    }
+  });
+});
 
 // ---- in a real browser
 const REQUIRED = process.env.OBYSPHERE_BROWSER_TESTS === '1';

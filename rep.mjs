@@ -1372,13 +1372,26 @@ async function ui() {
     }
   };
 
-  // a live event: messages opened when they're for you; the rest as it came
+  // a live event: messages opened when they're for you; the rest as it came. Read as the page reads
+  // it (public/index.html, connect: `message` unless an event line says otherwise, its data lines
+  // joined), and passed on only as this console writes it, so the relay can't frame a block that
+  // the page takes as a message and this console didn't open; what it can't read is dropped
   async function openBlock(block) {
-    const ev = /^event: (\S+)/.exec(block)?.[1];
-    const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
-    if (!ev || !dataLine) return block;
+    let ev = 'message';
+    let json = '';
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event: ')) ev = line.slice(7);
+      else if (line.startsWith('data: ')) json += line.slice(6);
+    }
+    if (!json) return ':'; // a ping, a comment: nothing the page reads
+    if (!/^[a-z][a-z-]{0,39}$/.test(ev)) return ': an event that is not one';
+    let data;
     try {
-      const data = JSON.parse(dataLine.slice(6));
+      data = JSON.parse(json);
+    } catch {
+      return ': an event that is not one';
+    }
+    try {
       if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, data);
       search.live(ev, data); // search: a new message, a deletion (#139), a channel you joined or left
       if (ev === 'policy') notePolicy(data.policy, p);
@@ -1388,8 +1401,8 @@ async function ui() {
         const d = forgetMessage(p, data);
         if (d) forgetKeys(d.id);
       }
-      if (ev === 'message' && data && typeof data === 'object') {
-        const [o] = await openAll([data]);
+      if (ev === 'message') {
+        const [o] = data && typeof data === 'object' ? await openAll([data]) : [];
         return o ? `event: message\ndata: ${JSON.stringify(o)}` : ': a message that is not one';
       }
       // a change to a message: its timing and waiting only, checked; anything else is dropped
@@ -1398,9 +1411,9 @@ async function ui() {
         return u ? `event: message-update\ndata: ${JSON.stringify(u)}` : ': a message-update that is not one';
       }
     } catch {
-      if (ev === 'message-update') return ': a message-update that is not one';
+      if (ev === 'message' || ev === 'message-update') return `: a ${ev} that is not one`;
     }
-    return block;
+    return `event: ${ev}\ndata: ${JSON.stringify(data)}`;
   }
 
   // both loopbacks: browsers try ::1 first for <profile>.localhost, so a program that held
