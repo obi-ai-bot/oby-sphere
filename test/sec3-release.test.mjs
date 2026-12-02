@@ -167,4 +167,61 @@ describe('install.sh holds to what obysphere update does', () => {
         gh.hook = null;
       }
     });
+
+  // S3-RELEASE-03. SECURITY.md (Installing and updating, Only from GitHub): "Every download and
+  // redirect is HTTPS to GitHub's own hosts". obysphere update checks each hop's host (checkedUrl,
+  // second audit, finding 2); install.sh's --proto-redir '=https' kept only the scheme, so curl -L
+  // followed a redirect to any https host. GitHub's own redirect, on to where it keeps a release's
+  // files (in tests, the test server), is still followed; a curl config that follows redirects by
+  // itself (`location` in ~/.curlrc) doesn't get around the check.
+  test("install.sh follows a redirect only to GitHub's hosts (in tests, the test server), as obysphere update does", { skip: WIN && 'sh' }, async () => {
+    const h = tmp('redirect');
+    gh.release = release('9.9.1', app91);
+    const port = new URL(gh.api).port;
+    // like GitHub: on to where the files are kept, here the test server itself
+    gh.hook = (u, req, res) => {
+      if (u.pathname.startsWith('/dl/releases/download/')) return res.writeHead(302, { location: `http://127.0.0.1:${port}/assets${u.pathname}` }).end(), true;
+      if (u.pathname.startsWith('/assets/dl/releases/download/v9.9.1/')) return res.writeHead(200).end(gh.release.assets[path.basename(u.pathname)]), true;
+      return false;
+    };
+    try {
+      const home = path.join(h, 'home');
+      fs.mkdirSync(home);
+      const ok = await run('sh', [INSTALL], shEnv(home), { timeoutMs: 30e3 });
+      assert.equal(ok.code, 0, ok.out);
+      assert.equal(current(home), '9.9.1');
+    } finally {
+      gh.hook = null;
+    }
+    // elsewhere: an https address that is neither GitHub nor the test server (an IPv4-mapped address of
+    // this machine, as install-hardening's redirect test uses), here a plain socket that notes who came
+    const came = [];
+    const elsewhere = net.createServer((s) => {
+      came.push(s.remotePort);
+      s.on('error', () => {});
+      s.once('data', () => s.destroy());
+      setTimeout(() => s.destroy(), 200);
+    });
+    await new Promise((r) => elsewhere.listen(0, '127.0.0.1', r));
+    closers.push(() => elsewhere.close());
+    const where = `https://[::ffff:7f00:1]:${elsewhere.address().port}`;
+    gh.hook = (u, req, res) => {
+      if (u.pathname.startsWith('/dl/releases/download/')) return res.writeHead(302, { location: `${where}/elsewhere${u.pathname}` }).end(), true;
+      return false;
+    };
+    try {
+      for (const curlrc of [false, true]) {
+        const home = path.join(h, curlrc ? 'home-curlrc' : 'home-elsewhere');
+        fs.mkdirSync(home);
+        if (curlrc) fs.writeFileSync(path.join(home, '.curlrc'), 'location\n');
+        const r = await run('sh', [INSTALL], shEnv(home), { timeoutMs: 30e3 });
+        assert.notEqual(r.code, 0, r.out);
+        assert.deepEqual(came, [], `install.sh followed the redirect to ${where}${curlrc ? ' (with location in ~/.curlrc)' : ''}: ${r.out}`);
+        assert.match(r.stderr, /refusing to download from https:\/\/\[::ffff:7f00:1\]:\d+: the app comes from GitHub only/);
+        assert.equal(current(home), null, 'nothing installed');
+      }
+    } finally {
+      gh.hook = null;
+    }
+  });
 });
