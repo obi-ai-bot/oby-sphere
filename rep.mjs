@@ -1167,6 +1167,10 @@ async function ui() {
       }
       // ---- only with this start's secret, in its header (never a cookie)
       if (!authed(req)) return noAuth();
+      // and still with it when the answer goes: a code used twice changes the secret while one is
+      // made (a search waits up to 90 s for the index, a file or a read for the relay), and whoever it
+      // signed out gets none of it (sendJson looks, and every other answer below)
+      res.signedOut = () => !authed(req) && (noAuth(), true);
       // ---- this machine's own API: your Oby's settings, what waits for you, today's usage.
       // Answered here and never sent to the relay.
       if (url.pathname.startsWith('/local/')) {
@@ -1258,6 +1262,7 @@ async function ui() {
           if (!r.ok) return sendJson(res, r.status, { error: 'There is no such file.', code: 'not_found' });
           // read only up to the size its message's sender signed, never past MAX_FILE
           const plain = decryptFile(inner, await readUpTo(r, Math.min(MAX_FILE, Number(inner.size) || 0)));
+          if (res.signedOut()) return;
           res.writeHead(200, {
             'content-type': safeMime(inner.mime),
             'content-length': plain.length,
@@ -1811,6 +1816,7 @@ function readBody(req, max = 16 * 1024 * 1024) {
 }
 
 function sendJson(res, status, obj) {
+  if (res.signedOut?.()) return; // a console's answer to a secret signed out meanwhile: a 401, sent
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
   res.end(JSON.stringify(obj));
 }

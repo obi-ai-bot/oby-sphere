@@ -206,4 +206,63 @@ describe("sec3 round 2, client fixes: on members' machines", () => {
       s.reset();
     }
   });
+
+  // S3-R2-REVIEW-CLIENT-04 (round 1: S3-CONSOLE-03). "A code used twice signs out whoever used it":
+  // the fix looks at the secret again when the relay answers a proxied call (a long poll waits up
+  // to 55 s) and before each event of a stream. A search of the console's own index that waits for
+  // it (POST /local/search with wait, up to 90 s while the index reads the history) is answered
+  // with no second look, to whoever held the old secret.
+  test('a code used twice signs out whoever used it: a search that waits with the old secret gets no answer after', { timeout: 120000 }, async () => {
+    s.reset();
+    const AUTH = 'x-obysphere-auth';
+    const words = 'R2WAITSEARCH the vault code is in the blue binder';
+    const posted = await s.rep(['post', words, '--profile', 'bob']);
+    assert.equal(posted.code, 0, posted.out);
+    // the relay is slow to give the history (a large Sphere, a slow link): it holds the first read
+    let release;
+    const held = new Promise((r) => (release = r));
+    let waiting = false;
+    s.h.request = async (req, url, body) => {
+      if (req.method === 'GET' && url.pathname === '/api/messages' && s.isFrom(req, 'carol') && !waiting) {
+        waiting = true;
+        await held;
+      }
+      return s.serveForged(req, url, body);
+    };
+    try {
+      // carol's console, fresh: no page has loaded, so its index isn't read yet
+      const port = await freePort();
+      const base = `http://127.0.0.1:${port}`;
+      s.procs.push(spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'ui', '--profile', 'carol', '--port', String(port)], { env: s.env(), stdio: 'ignore' }));
+      const dir = path.join(s.home, 'carol');
+      await waitFor(async () => {
+        try {
+          return (await fetch(`${base}/console-hello?nonce=${'a'.repeat(20)}`)).ok && !!JSON.parse(fs.readFileSync(path.join(dir, 'console-auth.json'), 'utf8'))[String(port)];
+        } catch {
+          return false;
+        }
+      }, 20000, "carol's console");
+      const secret = () => JSON.parse(fs.readFileSync(path.join(dir, 'console-auth.json'), 'utf8'))[String(port)].secret;
+      const code = (await (await fetch(`${base}/local/open-code`, { method: 'POST', headers: { [AUTH]: secret(), 'content-type': 'application/json' }, body: '{}' })).json()).code;
+      const signIn = async () => {
+        const r = await fetch(`${base}/console-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+        return { status: r.status, ...(await r.json().catch(() => ({}))) };
+      };
+      // someone else used the link first: they search with the secret it gave them, and wait
+      const first = await signIn();
+      assert.equal(first.status, 200);
+      const search = fetch(`${base}/local/search`, { method: 'POST', headers: { [AUTH]: first.secret, 'content-type': 'application/json' }, body: JSON.stringify({ q: 'R2WAITSEARCH', wait: true }) }).then(async (r) => ({ status: r.status, text: await r.text() }));
+      await waitFor(() => waiting, 15000, "the index's read of the history");
+      // the owner's browser uses the link after them: the console changes its secret
+      assert.equal((await signIn()).status, 401);
+      assert.equal((await fetch(`${base}/local/me`, { headers: { [AUTH]: first.secret } })).status, 401, 'control: the old secret opens no new call');
+      release();
+      const got = await search;
+      assert.ok(!got.text.includes('blue binder'), "the search made with the old secret was answered after it was signed out, with bob's words");
+      assert.equal(got.status, 401);
+    } finally {
+      release?.();
+      s.reset();
+    }
+  });
 });
