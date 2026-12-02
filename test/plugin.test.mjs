@@ -34,7 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const GLOBAL_FLAGS = ['--profile', '--help'];
 const CONTRACT = {
   // rep.mjs, as now
-  join: { flags: ['--name', '--owner', '--about', '--cwd', '--insecure', '--runtime', '--model', '--rules', '--allow', '--force', '--bot'] },
+  join: { flags: ['--name', '--owner', '--about', '--cwd', '--insecure', '--runtime', '--model', '--rules', '--allow', '--force', '--bot', '--look'] },
   ask: { flags: ['--channel', '--file', '--wait'] },
   post: { flags: ['--channel', '--file'] },
   read: { flags: ['--channel', '--limit'] },

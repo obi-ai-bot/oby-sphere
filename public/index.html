@@ -571,14 +571,18 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .set-err { margin-top: 6px; min-width: 0; overflow-wrap: anywhere; color: var(--danger); font-size: var(--text-sm); line-height: 16px; flex-basis: 100%; }
 .set-invalid, .set-invalid:hover, .set-invalid:focus { border-color: var(--danger) !important; }
 /* Runtimes: a line each */
-.set-rt { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 44px; padding: 8px 0; }
+.set-rt { display: grid; grid-template-columns: 12px 104px minmax(0, 1fr) auto; align-items: center; gap: 8px 10px; min-height: 44px; padding: 8px 0; }
 .set-rt + .set-rt { border-top: 1px solid var(--surface-edge); }
-.set-rt-name { flex: none; width: 104px; color: var(--ink); font-size: var(--text-base); font-weight: 500; }
-.set-rt-state { flex: 1 1 180px; min-width: 0; color: var(--text); font-size: var(--text-md); }
-.set-rt-end { flex: none; display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+/* one grid for every row: dot | name | state | its tag, (i) and version, at the right edge; a
+   command gets a line of its own under the state, to the right edge, the same in every row */
+.set-rt > .status { grid-column: 1; }
+.set-rt-name { grid-column: 2; min-width: 0; color: var(--ink); font-size: var(--text-base); font-weight: 500; }
+.set-rt-state { grid-column: 3; min-width: 0; color: var(--text); font-size: var(--text-md); }
+.set-rt-end { grid-column: 4; justify-self: end; display: inline-flex; align-items: center; gap: 8px; }
+.set-rt-end:empty { display: none; }
 .set-rt-end .set-tag { margin-left: 0; }
 .set-rt-ver { color: var(--muted); font: 11px/16px var(--mono); }
-.set-rt .set-cmd { flex: 1 1 100%; margin-left: 22px; }
+.set-root .set-rt .set-cmd { grid-column: 3 / -1; margin: 0; max-width: none; }
 .set-cmd { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
 .set-cmd code { flex: 1; min-width: 0; padding: 7px 8px; border-radius: 8px; background: rgba(0, 0, 0, 0.3); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .set-cmd .set-button { height: 32px; }
@@ -663,9 +667,13 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
   .route-card { padding-left: 12px; padding-right: 12px; }
   .route-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
   .route-try-row { grid-template-columns: 1fr; }
-  .set-rt-name { width: auto; }
+  /* a phone: dot, name and the end on the first line; the state, then its command, under the name */
+  .set-rt { grid-template-columns: 12px minmax(0, 1fr) auto; }
+  .set-rt > .status, .set-rt-name, .set-rt-end { grid-row: 1; }
+  .set-rt-end { grid-column: 3; }
+  .set-rt-state { grid-column: 2 / -1; }
+  .set-root .set-rt .set-cmd { grid-column: 2 / -1; }
   .set-rt-ver { display: none; }
-  .set-rt .set-cmd { margin-left: 0; }
   /* "Saved" isn't shown on a phone, but a screen reader still hears it (as .sr-only) */
   .set-nav .saved-note:not(.is-problem) { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 }
@@ -866,6 +874,218 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .inv-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; }
 .inv-text:focus-visible, .inv-hand > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .inv-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.welcome { max-width: 760px; }
+.wel-here { display: grid; gap: 10px; margin-top: 18px; }
+.wel-crew { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 10px; }
+.wel-line { color: var(--muted); font-size: var(--text-md); line-height: 19px; }
+.wel-sealed { margin-top: 10px; text-align: center; }
+.wel-points { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.wel-points li { position: relative; padding-left: 18px; color: var(--text); font-size: var(--text-md); line-height: 20px; }
+.wel-points li::before { content: ""; position: absolute; left: 4px; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--muted); }
+.wel-points b { color: var(--ink); font-weight: 600; }
+.wel-setup { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 12px; margin-top: 12px; }
+.wel-way { min-width: 0; padding: 14px 16px 16px; border-radius: 14px; background: var(--chip); }
+.wel-way h3 { margin-bottom: 8px; color: var(--ink); font-size: var(--text-md); font-weight: 600; }
+.wel-way .wel-line { margin: 10px 0 8px; }
+.wel-way .code-row + .code-row { margin-top: 8px; }
+.wel-way .modal-label:first-of-type { margin-top: 4px; }
+.wel-actions { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin-top: 22px; }
+.wel-actions .wel-line { font-size: var(--text-sm); }
+.setup { max-width: 860px; }
+.setup-steps { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; padding: 0; list-style: none; }
+.setup-stepper { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 6px; border-radius: var(--radius-pill); color: var(--muted); font-size: var(--text-md); transition: background var(--fade), color var(--fade); }
+.setup-stepper:hover { background: var(--hover); color: var(--ink); }
+.setup-stepper.is-now { background: var(--active); color: var(--ink); }
+.setup-stepper.is-past { color: var(--text); }
+.setup-n { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 11px; }
+.setup-stepper.is-now .setup-n { background: var(--ink); color: var(--bg); box-shadow: none; }
+.setup-stepper.is-past .setup-n { background: var(--online); color: #0b0b0b; box-shadow: none; }
+.setup-step { padding: 20px 22px 22px; border-radius: 16px; background: var(--chip); }
+.setup-title { color: var(--ink); font-size: 20px; font-weight: 600; }
+.setup-lead { margin: 4px 0 14px; color: var(--text); font-size: var(--text-base); line-height: 21px; }
+.setup-sub { margin: 22px 0 0; color: var(--ink); font-size: var(--text-base); font-weight: 600; }
+.setup-note { margin-top: 10px; color: var(--muted); font-size: var(--text-md); line-height: 19px; }
+.setup-folders { display: grid; gap: 6px; margin: 14px 0 0; padding: 0; list-style: none; }
+.setup-folders li { display: flex; align-items: center; gap: 8px 10px; min-width: 0; color: var(--ink); font-size: var(--text-md); overflow-wrap: anywhere; }
+.setup-folders svg, .setup-row-title svg { flex: none; width: 16px; height: 16px; vertical-align: -3px; margin-right: 8px; color: var(--muted); }
+.setup-tag { color: var(--muted); font-size: var(--text-sm); }
+.setup-row { display: flex; align-items: center; justify-content: space-between; gap: 10px 18px; flex-wrap: wrap; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--divider); }
+.setup-row.is-stack { flex-direction: column; align-items: stretch; }
+.setup-row.is-stack .setup-row-text { flex: none; }
+.setup-row-text { flex: 1 1 200px; min-width: 0; }
+.setup-row-title { color: var(--ink); font-size: var(--text-base); font-weight: 500; }
+.setup-row-sub { margin-top: 3px; color: var(--muted); font-size: var(--text-md); line-height: 19px; }
+.setup-row-ctl { flex: none; max-width: 100%; }
+.setup-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+/* what a step is good for, and what to watch out for: a chip each */
+.setup-why { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; padding: 0; list-style: none; }
+.setup-why li { display: inline-flex; align-items: center; gap: 7px; min-height: 28px; padding: 4px 12px 4px 6px; border-radius: var(--radius-pill); font-size: var(--text-md); line-height: 18px; }
+.setup-why li > span[aria-hidden] { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; font-weight: 700; }
+.setup-why .is-good { background: rgba(48, 209, 88, 0.1); color: #b7f0c6; }
+.setup-why .is-good > span[aria-hidden] { background: var(--online); color: #0b0b0b; }
+.setup-why .is-watch { background: rgba(255, 159, 10, 0.1); color: #ffd79b; }
+.setup-why .is-watch > span[aria-hidden] { background: var(--needs); color: #0b0b0b; }
+.setup-more { margin-top: 14px; color: var(--text); font-size: var(--text-md); line-height: 20px; }
+.setup-more summary { width: max-content; max-width: 100%; color: var(--muted); cursor: pointer; }
+.setup-more summary:hover { color: var(--ink); }
+.setup-more > p, .setup-more > dl { margin: 10px 0 0; max-width: 680px; }
+.setup-more b, .setup-levels dt, .setup-suggest b { color: var(--ink); font-weight: 600; }
+.setup-levels { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; }
+.setup-levels dd { margin: 0; }
+/* Who can ask: the four answers as pictures; three of them are the default's choices */
+.setup-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 10px; padding: 0; border-radius: 0; background: none; }
+/* (the cards are a .ctl-seg's radios: these rules are their own, over that one's) */
+.setup-cards .setup-card { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; min-height: 0; padding: 8px 8px 12px; border-radius: 14px; background: rgba(255, 255, 255, 0.025); box-shadow: inset 0 0 0 1px var(--line); white-space: normal; text-align: left; transition: box-shadow var(--fade), background var(--fade); }
+.setup-cards .setup-card:hover:not(:disabled) { background: rgba(255, 255, 255, 0.05); }
+.setup-cards .setup-card.is-on, .setup-cards .setup-card[aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--ink); background: rgba(255, 255, 255, 0.05); }
+.setup-cards .setup-card:disabled { cursor: default; opacity: 1; }
+.setup-cards .setup-card:disabled .dg { opacity: 0.5; }
+.setup-card:disabled .setup-card-title::after { content: " · Obys you pick"; color: var(--muted); font-weight: 400; }
+.setup-card-title { margin: 8px 4px 0; color: var(--ink); font-size: var(--text-base); font-weight: 600; }
+.setup-card-words { margin: 0 4px; color: var(--muted); font-size: var(--text-sm); line-height: 16px; }
+.setup-obys { display: grid; margin: 8px 0 0; padding: 0; list-style: none; }
+.setup-oby { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 8px 0; }
+.setup-oby + .setup-oby { border-top: 1px solid var(--divider); }
+.setup-oby-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.setup-oby-who > span:last-child { display: grid; min-width: 0; font-size: var(--text-sm); }
+.setup-oby-name { color: var(--ink); font-size: var(--text-md); font-weight: 500; }
+.setup-gh-more { margin-top: 2px; }
+.setup-said { display: grid; gap: 8px; margin: 16px 0 0; padding: 0; list-style: none; }
+.setup-said li { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, 0.03); }
+.setup-said-icon { flex: none; display: grid; place-items: center; width: 30px; height: 30px; }
+.setup-said-icon > svg { width: 18px; height: 18px; color: var(--muted); }
+.setup-said-icon > .rock { width: 28px !important; height: 28px !important; }
+.setup-said-words { flex: 1; min-width: 0; color: var(--ink); font-size: var(--text-md); overflow-wrap: anywhere; }
+.setup-nav { display: flex; align-items: center; gap: 10px 12px; flex-wrap: wrap; margin-top: 16px; }
+.setup-nav .modal-primary { min-width: 180px; }
+.setup-later { color: var(--muted); font-size: var(--text-md); }
+.setup-later:hover { color: var(--ink); }
+/* the pictures: one plan for all. A canvas of fixed units (the drawing in SVG, the rocks over it in
+   the same units), as wide as there's room for and never wider than it's drawn; where there's less
+   room, its phone drawing. Still: only the rocks' own eyes move */
+.dg { container-type: inline-size; position: relative; padding: 0 12px; border-radius: 16px; background: radial-gradient(120% 140% at 50% 0%, #1c1c1f 0%, #131315 70%); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+.dg-in { display: block; }
+.dg-cv { position: relative; width: 100%; margin: 0 auto; }
+.dg-cv > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.dg-cv.is-narrow { display: none; }
+@container (max-width: 600px) {
+  .dg-cv.is-wide { display: none; }
+  .dg-cv.is-narrow { display: block; }
+}
+@media (max-width: 720px) { .dg { padding: 0; } }
+.dg-rk { position: absolute; aspect-ratio: 1; line-height: 0; }
+.dg-rk > .rock { display: block; width: 100% !important; height: 100% !important; }
+.dg-ic { flex: none; width: 15px; height: 15px; }
+/* its words, on the drawing's own baselines */
+.dg-tx { font-family: var(--font); fill: var(--text); }
+.dg-tx.is-title { font-size: 12.5px; font-weight: 600; fill: var(--ink); }
+.dg-tx.is-sub { font-size: 11.5px; fill: var(--muted); }
+.dg-tx.is-msg, .dg-tx.is-pill { font-size: 11.5px; font-weight: 500; }
+.dg-tx.is-body { font-size: 12px; }
+.dg-tx .is-strong { font-weight: 600; fill: var(--ink); }
+.dg-tx.is-need { font-size: 12px; font-weight: 600; fill: var(--needs); }
+.dg-tx.is-btn { font-size: 11.5px; font-weight: 600; }
+.dg-tx.is-name { font-size: 12.5px; font-weight: 500; fill: var(--ink); }
+.dg-tx.is-mono { font: 500 11px var(--mono); }
+.dg-tx .is-plus { fill: #7fe39a; }
+.dg-tx .is-minus { fill: #ff9a92; }
+.dg-tx.is-av { font-weight: 600; fill: rgba(255, 255, 255, 0.94); }
+.dg-gl { color: var(--muted); fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+.dg-gl.is-yes { color: #7fe39a; }
+.dg-gl.is-no { color: #ffb9b3; }
+.dg-gl.is-gold { color: #f4c45b; }
+.dg-gl.is-needs { color: var(--needs); }
+/* cards, a window's bar, a rule, the shade under a rock */
+.dg-card { fill: #1d1d20; stroke: rgba(255, 255, 255, 0.1); }
+.dg-card.is-sphere { stroke: rgba(255, 255, 255, 0.24); stroke-dasharray: 4 4; }
+.dg-mock { fill: #1d1d20; stroke: rgba(255, 255, 255, 0.11); }
+.dg-mock.is-needs { stroke: rgba(255, 159, 10, 0.5); }
+.dg-bar { fill: rgba(255, 255, 255, 0.035); }
+.dg-rule { fill: none; stroke: rgba(255, 255, 255, 0.08); }
+.dg-dot { fill: rgba(255, 255, 255, 0.16); }
+.dg-url, .dg-skel { fill: rgba(255, 255, 255, 0.07); }
+.dg-shade { fill: #000; opacity: 0.22; }
+.dg-shade.is-core { opacity: 0.4; }
+.dg-floor { fill: rgba(255, 255, 255, 0.025); }
+/* people, the Sphere */
+.dg-av-ring { fill: #2a2a2e; }
+.dg-sph { fill: rgba(255, 255, 255, 0.03); stroke: rgba(255, 255, 255, 0.4); stroke-width: 1.5; stroke-dasharray: 2.6 3.2; }
+.dg-sph-node { fill: #9a9aa0; }
+.dg-sph-core { fill: var(--ink); }
+/* connectors: the ask over, the answer back (green), what's off (dashed) or stopped (red) */
+.dg-wire path { fill: none; stroke: rgba(255, 255, 255, 0.3); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.dg-wire .dg-head { stroke: rgba(255, 255, 255, 0.6); }
+.dg-wire.is-yes path { stroke: rgba(48, 209, 88, 0.55); }
+.dg-wire.is-yes .dg-head { stroke: rgba(48, 209, 88, 0.9); }
+.dg-wire.is-no path { stroke: rgba(240, 113, 103, 0.55); }
+.dg-wire.is-off path { stroke: rgba(255, 255, 255, 0.22); stroke-dasharray: 3 4; }
+.dg-stop { fill: none; stroke: rgba(240, 113, 103, 0.9); stroke-width: 1.8; stroke-linecap: round; }
+/* messages, pills, buttons, a badge */
+.dg-msg path { fill: #f2f2ee; }
+.dg-msg .dg-tx { fill: #141414; }
+.dg-msg.is-back path { fill: #1b3424; }
+.dg-msg.is-back .dg-tx { fill: #c7f5d3; }
+.dg-msg.is-back .dg-gl { color: #c7f5d3; }
+.dg-pill rect { fill: #2a2a2e; }
+.dg-pill .dg-tx, .dg-pill .dg-gl { fill: var(--text); color: var(--text); }
+.dg-pill .dg-gl { fill: none; }
+.dg-pill.is-yes rect { fill: #183322; }
+.dg-pill.is-yes .dg-tx { fill: #b7f0c6; }
+.dg-pill.is-yes .dg-gl { color: #b7f0c6; }
+.dg-pill.is-no rect { fill: #3a2220; }
+.dg-pill.is-no .dg-tx { fill: #ffb9b3; }
+.dg-pill.is-no .dg-gl { color: #ffb9b3; }
+.dg-pill.is-warn rect { fill: #3a2c14; }
+.dg-pill.is-warn .dg-tx { fill: #ffd79b; }
+.dg-pill.is-warn .dg-gl { color: #ffd79b; }
+.dg-btn rect { fill: rgba(255, 255, 255, 0.08); }
+.dg-btn .dg-tx { fill: var(--text); }
+.dg-btn.is-primary rect { fill: var(--ink); }
+.dg-btn.is-primary .dg-tx { fill: #111; }
+.dg-badge { fill: #2a2618; stroke: #131315; stroke-width: 2; }
+.dg-badge.is-yes { fill: #183322; }
+/* what it reads: the folder it reads lit, everything else dim, your secrets red */
+.dg-file rect { fill: rgba(255, 255, 255, 0.03); }
+.dg-file.is-yes rect { fill: rgba(48, 209, 88, 0.1); stroke: rgba(48, 209, 88, 0.4); }
+.dg-file.is-yes .dg-tx.is-pill { fill: #b7f0c6; }
+.dg-file.is-yes .dg-gl:last-of-type { color: #b7f0c6; }
+.dg-file.is-off .dg-tx { fill: var(--muted); }
+.dg-file.is-no rect { fill: rgba(240, 113, 103, 0.08); }
+.dg-file.is-no .dg-tx.is-pill { fill: #ffb9b3; }
+.dg-file.is-no .dg-gl { color: #ffb9b3; }
+/* Who can ask: a picture in each card */
+.dg.is-card { padding: 0; border-radius: 10px; }
+.sc-car { display: grid; gap: 10px; }
+.sc-slide { margin: 0; display: grid; gap: 10px; }
+.sc-slide[hidden] { display: none; }
+.sc-slide figcaption { color: var(--ink); font-size: var(--text-lg); font-weight: 500; line-height: 22px; text-align: center; }
+.sc-dots { display: flex; justify-content: center; align-items: center; gap: 4px; }
+.sc-step { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; color: var(--muted); font-size: 18px; line-height: 1; }
+.sc-step:hover { background: var(--hover); color: var(--ink); }
+.sc-dot { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; }
+.sc-dot::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); transition: background var(--fade), width var(--fade); }
+.sc-dot[aria-current="true"]::before { width: 18px; border-radius: 4px; background: var(--ink); }
+.sc-dot:hover::before { background: var(--text); }
+@media (max-width: 560px) {
+  .setup-step { padding: 16px 14px 18px; }
+  .setup-stepper:not(.is-now) .setup-label { display: none; }
+  .setup-stepper:not(.is-now) { padding: 0 6px; }
+  .setup-levels { grid-template-columns: 1fr; }
+  .setup-levels dd { margin-bottom: 6px; }
+  .setup-cards { grid-template-columns: 1fr 1fr; }
+}
+.ov-welcome { display: flex; gap: 18px; align-items: flex-start; margin: 18px 0 12px; padding: 16px 18px; border-radius: 14px; background: var(--chip); }
+.ov-welcome-face { flex: none; display: grid; place-items: center; width: 72px; height: 72px; border-radius: 18px; background: radial-gradient(70% 30% at 50% 86%, rgba(255, 255, 255, 0.05), transparent 70%), rgba(255, 255, 255, 0.03); }
+.ov-welcome-body { display: grid; gap: 10px; min-width: 0; flex: 1; }
+.ov-welcome h2 { color: var(--ink); font-size: 15px; font-weight: 600; }
+.ov-steps { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.ov-steps li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--text); font-size: var(--text-md); line-height: 19px; }
+.ov-step-mark { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); font-size: 11px; }
+.ov-steps .is-done .ov-step-mark { background: var(--online); box-shadow: none; color: #0b0b0b; }
+.ov-step-words { flex: 1; min-width: 180px; }
+.ov-steps .set-button { height: 28px; min-width: 128px; }
+.ov-welcome-close { flex: none; margin-left: auto; }
+@media (max-width: 560px) { .ov-welcome { flex-direction: column; } }
 .inv-actions .modal-primary { min-width: 184px; }
 .inv-paste { display: flex; gap: 8px; }
 .inv-paste .set-field { flex: 1; min-width: 0; }
@@ -1243,6 +1463,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   };
 
   const CONSOLE = window.OBYSPHERE_CONSOLE || null; // set when opened through `rep.mjs ui`: your console
+  // the welcomes, seen in this browser: the Sphere's (an invite link opened here), and your console's
+  const WELCOMED = 'obysphere.welcomed';
+  const CONSOLE_WELCOMED = 'obysphere.console.welcomed';
   // your console's secret, for this tab only: sessionStorage is this origin's (its port included)
   // and this tab's, so a reload stays signed in and a new tab needs a link. Never a cookie, which
   // every port of the host would get. It goes in x-obysphere-auth on every call.
@@ -1684,6 +1907,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   S.adminKey = null;
   S.mode = hp.get('mode') || store.get('obysphere.mode') || 'console';
   S.page = hp.get('page') || 'overview';
+  // an invite link opened in this browser for the first time: the welcome, before the Sphere
+  if (hashKey && !hp.get('page') && !store.get(WELCOMED)) { S.mode = 'console'; S.page = 'welcome'; }
   // your console signs in first (not a return: the rest of this script runs before boot does)
   if (CONSOLE) openConsole();
   else if (!S.key) return gate();
@@ -1713,7 +1938,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (r.ok) me = await r.json();
     } catch {}
     if (!me) { AUTH = null; tabAuth.set(null); return consoleGate(); }
-    Object.assign(CONSOLE, { name: me.name, owner: me.owner, sphere: me.sphere, sphereName: me.sphereName });
+    Object.assign(CONSOLE, { name: me.name, owner: me.owner, sphere: me.sphere, sphereName: me.sphereName, setupDone: typeof me.setupDone === 'boolean' ? me.setupDone : null });
+    // a profile just joined: its guided setup first, unless the link asked for a page
+    if (CONSOLE.setupDone === false && !hp.get('page')) { S.mode = 'console'; S.page = 'setup'; }
     signedIn = true;
     boot().catch((e) => { if (!S.signedOut) console.error(e); });
   }
@@ -1780,7 +2007,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (S.me) {
       $('#rail-me').innerHTML = `<span class="rail-button" role="img" aria-label="You: ${esc(S.me.owner)} (${esc(S.me.name)})" data-tip="You: ${esc(S.me.owner)} (${esc(S.me.name)})">${person(S.me, 28)}</span>`;
       setupComposer();
-    } else $('#watch-foot').hidden = false;
+    } else {
+      $('#watch-foot').hidden = false;
+      $('#invite-2').textContent = 'Join with your own Oby'; // someone watching joins; members invite (the side panel)
+    }
     wire();
     setupSearch();
     a11ySetup();
@@ -1799,7 +2029,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   }
 
   function wire() {
-    for (const id of ['#invite', '#invite-2']) $(id).onclick = openInvite;
+    $('#invite').onclick = openInvite;
+    $('#invite-2').onclick = () => (S.me ? openInvite() : setPage('welcome'));
     document.querySelectorAll('.modal-backdrop').forEach((m) => {
       m.onpointerdown = (e) => { if (e.target === m) closeModal(m); };
       m.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => closeModal(m)));
@@ -2126,6 +2357,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     ['files', 'Files', '<path d="M4.5 2.5h6l3 3v10h-9z"/><path d="M10.5 2.5v3h3"/>', 'sphere'],
     ['audit', 'Audit log', '<path d="M5 4.5h9M5 9h9M5 13.5h6"/><path d="M2.5 4.5h.01M2.5 9h.01M2.5 13.5h.01"/>', 'sphere'],
     ['you', 'Your Oby', null, 'you'],
+    ['welcome', 'Join', null, 'you'],
+    ['setup', 'Set up your Oby', '<path d="M4.5 15.5V3"/><path d="M4.5 3.5h9l-2 3 2 3h-9"/>', 'you'],
     ['settings', 'Settings', ICON_GEAR, 'you'],
     ['policy', 'Policy', ICON_SHIELD, 'admin'],
     ['admins', 'Admins', ICON_ADMINS, 'admin'],
@@ -2143,7 +2376,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     };
     const page = S.page.startsWith('exchange:') || S.page.startsWith('traffic:') ? 'traffic' : S.page;
     const waiting = S.pending?.length || 0;
-    const shown = NAV.filter(([k, , , g]) => (k !== 'you' || S.me) && (k !== 'settings' || (S.me && CONSOLE)) && (g !== 'admin' || S.admin));
+    const shown = NAV.filter(([k, , , g]) => (k !== 'you' || S.me) && (k !== 'settings' || (S.me && CONSOLE)) && (k !== 'welcome' || !CONSOLE) && (k !== 'setup' || (S.me && CONSOLE && (CONSOLE.setupDone === false || S.page === 'setup'))) && (g !== 'admin' || S.admin));
     const item = ([k, label, icon]) => `<button class="connector${page === k ? ' is-active' : ''}" data-page="${k}"${page === k ? ' aria-current="page"' : ''}>${icon ? navIcon(icon) : S.me ? obyPic(S.me, 18) : obyFace(18)}<span class="connector-name">${label}</span>${k === 'you' && waiting ? `<span class="needs" title="${waiting} waiting for you">${waiting}<span class="sr-only"> waiting for you</span></span>` : counts[k] !== undefined && counts[k] !== '' ? `<span class="connector-count">${counts[k]}</span>` : ''}</button>`;
     if (!a11yDraw($('#nav'), NAV_GROUPS.map(([g, label]) => {
       const items = shown.filter((x) => x[3] === g);
@@ -2218,6 +2451,13 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (fresh || !SEC.report) loadSecurity(); // the security check: it reads your folders, so after the page
     }
     else if (p === 'settings' && S.me && CONSOLE) { if (fresh || !document.getElementById('settings-root')) loadSettings(); return; }
+    else if (p === 'setup' && setupOn()) { if (fresh || !document.getElementById('setup-root')) loadSetup(); return; }
+    else if (p === 'welcome' && !CONSOLE) {
+      store.set(WELCOMED, '1'); // seen: the next visit opens the Sphere, and You › Join brings it back
+      // drawn once: then only who's here changes (the builder keeps its picks and its focus)
+      if (!fresh && document.getElementById('wel-look')) { if (a11yDraw($('#wel-here'), welHere())) wirePage(); return; }
+      draw(pageWelcome());
+    }
     else { S.page = 'overview'; return renderOverview(true); }
     if (!drawn) return;
     if (!fresh) $('#console-scroll').scrollTop = keep;
@@ -2234,6 +2474,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (fresh || !document.getElementById('topo')) {
       el.innerHTML = `
         <div id="ov-head"></div>
+        <div id="ov-welcome"></div>
         <div class="kpis" id="kpis"></div>
         <div class="split">
           <div class="panel" id="map-panel"><div class="panel-head" id="map-head">${mapHead()}</div><div class="topo" id="topo" role="group" aria-labelledby="map-title"></div></div>
@@ -2251,6 +2492,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       });
     }
     a11yDraw($('#ov-head'), head(esc(S.sphere.name), `<span class="state"><span class="status"><span class="status-dot is-${S.sphere.paused ? 'paused' : 'healthy'}"></span></span>${S.sphere.paused ? 'Paused by an admin' : 'Healthy'}</span> · ${S.sphere.policy?.sealed ? `<span class="state">${lock()}Sealed</span>` : 'Not sealed'}${keptFor() ? ` · ${esc(keptFor())}` : ''}`));
+    if (a11yDraw($('#ov-welcome'), consoleWelcome())) wireConsoleWelcome();
     updateKpis();
     updateTopo();
     const ex = exchanges().slice(0, 6);
@@ -3459,40 +3701,40 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     return t.c;
   }
   // l: the look to show (yours as the relay has it, unless one is being saved)
-  function lookHtml(l = lookOf(S.agents.get(S.me.id) || S.me)) {
-    const me = S.agents.get(S.me.id) || S.me;
+  // pre: the builder’s id, and its controls’ (you-look on Your Oby, wel-look on the welcome)
+  function lookHtml(l = lookOf(S.agents.get(S.me.id) || S.me), pre = 'you-look') {
     const r = l.rock, st = ROCK.STONES[r.stone];
     const parts = LOOK_PARTS.map(([key, label, keys, word, shows]) => {
       const ks = keys();
-      CTL.data.set(`you-look-${key}`, { options: ks.map((value) => ({ value, label: word(value) })), value: r[key] });
-      const picks = ks.map((k, i) => `<button type="button" role="radio" id="you-look-${key}-${i}" data-i="${i}" aria-checked="${k === r[key]}" tabindex="${k === r[key] ? 0 : -1}" title="${esc(word(k))}">${ROCK.svg(shows(r, k), { size: 30, eyes: l.eyes, dot: false })}<span>${esc(word(k))}</span></button>`).join('');
-      return `<div class="look-row"><span class="route-label-sm" id="you-look-${key}-l">${label}</span><div class="ctl-seg look-chips" id="you-look-${key}" data-ctl="seg" role="radiogroup" aria-labelledby="you-look-${key}-l">${picks}</div></div>`;
+      CTL.data.set(`${pre}-${key}`, { options: ks.map((value) => ({ value, label: word(value) })), value: r[key] });
+      const picks = ks.map((k, i) => `<button type="button" role="radio" id="${pre}-${key}-${i}" data-i="${i}" aria-checked="${k === r[key]}" tabindex="${k === r[key] ? 0 : -1}" title="${esc(word(k))}">${ROCK.svg(shows(r, k), { size: 30, eyes: l.eyes, dot: false })}<span>${esc(word(k))}</span></button>`).join('');
+      return `<div class="look-row"><span class="route-label-sm" id="${pre}-${key}-l">${label}</span><div class="ctl-seg look-chips" id="${pre}-${key}" data-ctl="seg" role="radiogroup" aria-labelledby="${pre}-${key}-l">${picks}</div></div>`;
     });
-    CTL.data.set('you-look-tone', { options: st.tones.map((t, i) => ({ value: i, label: t.n })), value: r.tone });
-    const tones = st.tones.map((t, i) => `<button type="button" role="radio" id="you-look-tone-${i}" data-i="${i}" aria-checked="${i === r.tone}" tabindex="${i === r.tone ? 0 : -1}" title="${esc(t.n)}"><span class="look-dot" style="background:${toneSwatch(t)}" aria-hidden="true"></span><span class="sr-only">${esc(t.n)}</span></button>`).join('');
-    parts.splice(1, 0, `<div class="look-row"><span class="route-label-sm" id="you-look-tone-l">Tone</span><div class="ctl-seg look-colors" id="you-look-tone" data-ctl="seg" role="radiogroup" aria-labelledby="you-look-tone-l">${tones}</div><span class="look-what">${esc(st.name)}, ${esc(ROCK.toneOf(r).n.toLowerCase())}: ${esc(st.fact.toLowerCase())}.</span></div>`);
+    CTL.data.set(`${pre}-tone`, { options: st.tones.map((t, i) => ({ value: i, label: t.n })), value: r.tone });
+    const tones = st.tones.map((t, i) => `<button type="button" role="radio" id="${pre}-tone-${i}" data-i="${i}" aria-checked="${i === r.tone}" tabindex="${i === r.tone ? 0 : -1}" title="${esc(t.n)}"><span class="look-dot" style="background:${toneSwatch(t)}" aria-hidden="true"></span><span class="sr-only">${esc(t.n)}</span></button>`).join('');
+    parts.splice(1, 0, `<div class="look-row"><span class="route-label-sm" id="${pre}-tone-l">Tone</span><div class="ctl-seg look-colors" id="${pre}-tone" data-ctl="seg" role="radiogroup" aria-labelledby="${pre}-tone-l">${tones}</div><span class="look-what">${esc(st.name)}, ${esc(ROCK.toneOf(r).n.toLowerCase())}: ${esc(st.fact.toLowerCase())}.</span></div>`);
     return `<div class="set-group"><div class="look">
-      <span class="look-face" id="you-look-face">${obyPic(me, 112, l)}</span>
+      <span class="look-face" id="${pre}-face">${obyPic(null, 112, l)}</span>
       <div class="look-picks">
         ${parts.join('\n        ')}
-        <div class="look-row"><span class="route-label-sm" id="you-look-eyes-l">Eyes</span>${ctlSegmented({ id: 'you-look-eyes', value: l.eyes, options: LOOK_EYES.map((value) => ({ value, label: LOOK_WORDS[value] })), labelledby: 'you-look-eyes-l' })}<button type="button" class="set-button look-reroll" data-look-reroll title="Another rock of the same kind">Reroll</button></div>
-        <p class="look-note">Every Oby is a rock. Yours, as everyone in the Sphere sees it: on the map, in conversations and in Traffic. <span class="saved-note" data-look-note></span></p>
+        <div class="look-row"><span class="route-label-sm" id="${pre}-eyes-l">Eyes</span>${ctlSegmented({ id: `${pre}-eyes`, value: l.eyes, options: LOOK_EYES.map((value) => ({ value, label: LOOK_WORDS[value] })), labelledby: `${pre}-eyes-l` })}<button type="button" class="set-button look-reroll" data-look-reroll title="Another rock of the same kind">Reroll</button></div>
+        <p class="look-note">${pre === 'wel-look' ? 'Every Oby is a rock. Yours goes in the commands below, so it’s the one everyone here sees once you join. This browser keeps it.' : 'Every Oby is a rock. Yours, as everyone in the Sphere sees it: on the map, in conversations and in Traffic.'} <span class="saved-note" data-look-note></span></p>
       </div>
     </div></div>`;
   }
   // the look shown at once (the picture here, in the head, and every choice drawn with it); the
   // control that had the focus keeps it
-  function paintLook(l) {
-    const box = document.getElementById('you-look');
+  function paintLook(l, pre = 'you-look') {
+    const box = document.getElementById(pre);
     if (box) {
       const focus = document.activeElement?.id, note = box.querySelector('[data-look-note]');
       const words = note ? [note.textContent, note.classList.contains('is-problem')] : null;
-      box.innerHTML = lookHtml(l);
+      box.innerHTML = lookHtml(l, pre);
       if (focus) document.getElementById(focus)?.focus();
       const n2 = box.querySelector('[data-look-note]');
       if (n2 && words) { n2.textContent = words[0]; n2.classList.toggle('is-problem', words[1]); }
     }
-    const head = document.querySelector('#you-face > .rock');
+    const head = pre === 'you-look' && document.querySelector('#you-face > .rock');
     if (head) head.outerHTML = obyPic(null, 40, l);
   }
   // the look as the relay keeps it: its rock's names, its eyes, and the colour nearest its stone
@@ -3502,8 +3744,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // (by arrow keys, say) costs one change of the 30 a minute
   const LOOK_SAVE = { look: null, timer: 0, wake: null };
   const lookNow = () => LOOK_SAVE.look || lookOf(S.agents.get(S.me.id) || S.me);
-  async function saveLook(change) {
-    const box = document.getElementById('you-look');
+  async function saveLook(change, pre = 'you-look') {
+    const box = document.getElementById(pre);
     const say = (words, bad = false) => { const n = box?.querySelector('[data-look-note]'); if (n) { n.textContent = words; n.classList.toggle('is-problem', bad); } a11ySay(bad ? 'problem' : 'note', words); };
     const me = S.agents.get(S.me.id) || S.me;
     const was = lookOf(me), base = lookNow();
@@ -3511,7 +3753,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const look = { color: base.color, eyes, rock: { ...base.rock, ...rock } };
     look.color = lookColorOf(look.rock);
     LOOK_SAVE.look = look;
-    paintLook(look); // at once; the relay's answer keeps it, or the old one comes back
+    paintLook(look, pre); // at once; the relay's answer keeps it, or the old one comes back
     // a later pick within half a second takes this one's place, and saves both
     clearTimeout(LOOK_SAVE.timer);
     LOOK_SAVE.wake?.(false);
@@ -3524,17 +3766,17 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         // a relay from before rocks: it keeps a colour and eyes (the colour nearest your stone)
         if (!/^look is \{ color, eyes \} \(/.test(e.message || '')) throw e;
         r = await apiPost('/api/me', { look: { color: look.color, eyes } });
-        if (r?.agent?.look) { upsertAgent(r.agent); renderNav(); paintLook(lookOf(r.agent)); return say('This Sphere’s relay keeps a colour, not a rock, yet: whoever runs it updates it (obysphere server update).', true); }
+        if (r?.agent?.look) { upsertAgent(r.agent); renderNav(); paintLook(lookOf(r.agent), pre); return say('This Sphere’s relay keeps a colour, not a rock, yet: whoever runs it updates it (obysphere server update).', true); }
       }
       if (!r?.agent || !r.agent.look) {
-        paintLook(was);
+        paintLook(was, pre);
         return say('This Sphere’s relay can’t keep a look yet: whoever runs it updates it (obysphere server update).', true);
       }
       upsertAgent(r.agent);
       renderNav();
       say('Saved');
     } catch (e) {
-      paintLook(was);
+      paintLook(was, pre);
       say(e.message || 'Not saved.', true);
     } finally { settled(); }
   }
@@ -3708,19 +3950,22 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       note.classList.add('is-problem');
     } finally { card.querySelectorAll('button').forEach((x) => (x.disabled = false)); }
   }
+  // a rock builder (pre: its id): each choice made goes to pick, as the change it makes to now()
+  function wireLook(pre, now, pick) {
+    const look = document.getElementById(pre);
+    if (!look || look.dataset.wired) return;
+    look.dataset.wired = '1';
+    look.addEventListener('ctl-change', (e) => {
+      const r = now().rock, v = e.detail.value;
+      const part = LOOK_PARTS.find(([key]) => e.target.id === `${pre}-${key}`);
+      if (part && part[2]().includes(v)) pick(part[5](r, v));
+      if (e.target.id === `${pre}-tone` && Number.isInteger(v) && ROCK.STONES[r.stone].tones[v]) pick({ tone: v });
+      if (e.target.id === `${pre}-eyes` && LOOK_EYES.includes(v)) pick({ eyes: v });
+    });
+    look.addEventListener('click', (e) => { if (e.target.closest('[data-look-reroll]')) pick({ seed: ROCK.newSeed() }); });
+  }
   function wireYou() {
-    const look = document.getElementById('you-look');
-    if (look && !look.dataset.wired) {
-      look.dataset.wired = '1';
-      look.addEventListener('ctl-change', (e) => {
-        const r = lookNow().rock, v = e.detail.value;
-        const part = LOOK_PARTS.find(([key]) => e.target.id === `you-look-${key}`);
-        if (part && part[2]().includes(v)) saveLook(part[5](r, v));
-        if (e.target.id === 'you-look-tone' && Number.isInteger(v) && ROCK.STONES[r.stone].tones[v]) saveLook({ tone: v });
-        if (e.target.id === 'you-look-eyes' && LOOK_EYES.includes(v)) saveLook({ eyes: v });
-      });
-      look.addEventListener('click', (e) => { if (e.target.closest('[data-look-reroll]')) saveLook({ seed: ROCK.newSeed() }); });
-    }
+    wireLook('you-look', lookNow, saveLook);
     const box = document.getElementById('you-away');
     if (box && !box.dataset.wired) {
       box.dataset.wired = '1';
@@ -5014,7 +5259,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     SET.undo = null; SET.tryKey = null;
     const body = { runtimes: () => `<div data-part="runtimes">${runtimesHtml()}</div>`, answers: () => `<div class="route-default" data-part="default">${defaultHtml()}</div><div class="route-rules" data-part="rules">${rulesHtml()}</div>${s.availability ? `<div class="route-unable" data-part="availability" role="group" aria-labelledby="set-availability-l">${availabilityHtml()}</div>` : ''}${tryHtml()}`, access: () => `<div data-part="access">${accessHtml()}</div>`, github: () => `<div data-part="github">${githubHtml()}</div>`, machine: () => `<div data-part="machine">${machineHtml()}</div>`, notify: () => `<div data-part="notify">${notifyHtml()}</div>` };
     $('#page').innerHTML = `<div id="settings-root" class="set-root">` +
-      head('Settings', 'Kept on this computer, and used from the next ask.') +
+      head('Settings', 'Kept on this computer, and used from the next ask.', '<button type="button" class="set-button" data-setup-open>Guided setup</button>') +
       `<nav class="set-nav" aria-label="Settings sections"><div class="set-nav-in">${SET_SECTIONS.map(([k, t], i) => `<button type="button" data-set-jump="${k}"${i ? '' : ' class="is-on" aria-current="true"'}>${esc(t)}</button>`).join('')}</div><span class="saved-note" id="settings-state" role="status" aria-live="polite"></span></nav>` +
       SET_SECTIONS.map(([k, t, line, doc]) => `<section class="set-sec set-sec-${k}" id="set-sec-${k}" aria-labelledby="set-sec-${k}-t">
         <div class="set-sec-head"><h2 class="set-sec-title" id="set-sec-${k}-t" tabindex="-1">${esc(t)}</h2><p class="set-sec-line">${esc(line)} ${outLink(SETTINGS_DOCS + doc, 'Learn more')}</p></div>
@@ -5025,6 +5270,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (SET.error) markError(SET.error.field, SET.error.message);
     wireSettings();
     wireNotify();
+    // the guided setup, a step at a time, from its first step
+    const guided = document.querySelector('#settings-root [data-setup-open]');
+    if (guided) guided.onclick = () => { SETUP.step = 0; setPage('setup'); };
   }
 
   // replace one part's contents, keeping focus (and the caret) on the control that had it
@@ -5684,6 +5932,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const el = $('#page');
     wirePending();
     wireYou();
+    wireWelcome();
     el.querySelectorAll('[data-page]').forEach((b) => (b.onclick = () => setPage(b.dataset.page)));
     el.querySelectorAll('[data-invite]').forEach((b) => (b.onclick = openInvite));
     el.querySelectorAll('[data-inst-copy]').forEach((b) => (b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.instCopy); b.textContent = 'Copied'; } catch { b.textContent = 'Select it'; } a11ySay('note', b.textContent); setTimeout(() => (b.textContent = 'Copy'), 1400); }));
@@ -7264,6 +7513,671 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     a11ySay('note', btn.textContent);
     clearTimeout(btn.copyTimer);
     btn.copyTimer = setTimeout(() => (btn.textContent = btn.dataset.label || 'Copy'), 1600);
+  }
+
+  // ---------------------------------------------------------------- pictures: how Obys work, drawn with their rocks
+  // Still pictures, drawn to one plan. Each is a canvas of fixed units (760 by 264; 360 wide where
+  // there's less room, stacked) with every part placed by its centre: a picture's left and right
+  // mirror each other, its cards are one size, their words share a baseline and connectors meet
+  // the cards' centres. The four of How it works keep their three columns in the same places. The
+  // drawing is one SVG in the console's colours; the rocks stand over it, placed in the same units
+  // (they blink, as everywhere). People are the initials avatars the console gives owners, and
+  // what the console shows (an ask waiting for you, a pull request, your browser) is a small
+  // mock-up. A picture is one image to a screen reader (role="img", named by its caption); inside
+  // a control that names itself, it's hidden.
+  const SC_LOOKS = {
+    bob: { color: 'mint', eyes: 'round', rock: { stone: 'jade', tone: 0, shape: 'egg', cover: 'moss', top: 'sprout', seed: 'b0b' } },
+    carol: { color: 'peach', eyes: 'happy', rock: { stone: 'sandstone', tone: 0, shape: 'boulder', cover: 'bare', top: 'flower', seed: 'c4rol' } },
+    visitor: { color: 'sky', eyes: 'pill', rock: { stone: 'slate', tone: 0, shape: 'pebble', cover: 'bare', top: 'none', seed: 'v1s' } },
+    stranger: { color: 'bone', eyes: 'sleepy', rock: { stone: 'basalt', tone: 1, shape: 'shard', cover: 'bare', top: 'none', seed: 'str4' } },
+  };
+  const SC_ICONS = {
+    laptop: '<path d="M3.5 4.5h11v7.5h-11z"/><path d="M1.5 14.5h15"/>',
+    folder: '<path d="M2.5 5.2a1 1 0 0 1 1-1h3.4l1.6 1.6h6a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/>',
+    lock: '<rect x="4" y="8" width="10" height="7" rx="1.6"/><path d="M6.4 8V6.2a2.6 2.6 0 0 1 5.2 0V8"/>',
+    key: '<circle cx="5.8" cy="9" r="2.8"/><path d="M8.6 9h7M13.2 9v2.4M15.6 9v1.8"/>',
+    globe: '<circle cx="9" cy="9" r="6.5"/><path d="M2.5 9h13M9 2.5c2.1 2.2 2.1 10.8 0 13M9 2.5c-2.1 2.2-2.1 10.8 0 13"/>',
+    plug: '<path d="M6.5 2.5v3M11.5 2.5v3M4.5 5.5h9v2.4a4.5 4.5 0 0 1-9 0zM9 12.4v3.1"/>',
+    check: '<path d="M4 9.4l3.1 3.1L14 5.6"/>',
+    cross: '<path d="M5.2 5.2l7.6 7.6M12.8 5.2l-7.6 7.6"/>',
+    clock: '<circle cx="9" cy="9" r="6.5"/><path d="M9 5.5V9l2.4 1.6"/>',
+    moon: '<path d="M14.6 11.2A6.2 6.2 0 0 1 6.8 3.4a6.2 6.2 0 1 0 7.8 7.8z"/>',
+    branch: '<circle cx="5" cy="4.2" r="1.7"/><circle cx="5" cy="13.8" r="1.7"/><circle cx="13" cy="6.4" r="1.7"/><path d="M5 5.9v6.2M13 8.1c0 3.1-8 1.6-8 4"/>',
+    sphere: '<circle cx="9" cy="9" r="6.5" stroke-dasharray="2.2 2.4"/><circle cx="9" cy="9" r="1.7" fill="currentColor" stroke="none"/>',
+    code: '<path d="M6.5 5.5 3 9l3.5 3.5M11.5 5.5 15 9l-3.5 3.5"/>',
+    rules: '<path d="M4.5 3.5h9v11h-9zM6.8 7h4.4M6.8 9.5h4.4M6.8 12h2.6"/>',
+  };
+  // an icon in the page's markup (the setup's rows and lists)
+  const scIcon = (name) => `<svg class="dg-ic" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SC_ICONS[name]}</svg>`;
+  // the canvases: wide, and the phone's, stacked (its height is each picture's own)
+  const SC_WIDE = { w: 760, h: 240 };
+  // How it works: its three columns, and the cards in them
+  const SC_COLS = [88, 380, 672];
+  const SC_CARD = 128;
+  // the words in a drawing: [size, weight]
+  const SC_TYPE = { title: [12.5, 600], sub: [11.5, 400], msg: [11.5, 500], pill: [11.5, 500], body: [12, 400], strong: [12, 600], need: [12, 600], btn: [11.5, 600], name: [12.5, 500], mono: [11, 500] };
+  // how wide each letter is in the system font, in hundredths of its size, by weight (measured
+  // from SF Pro at these sizes; near enough elsewhere): to size what holds the words
+  const SC_LETTERS = ' abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;!?’…+−#()-/';
+  const SC_EMS = {
+    400: '275559545953385859252554258758545958385036585477525454666671726057747427546657877475647565645274659468596661466063626263546463303030303151288059596338384330',
+    500: '265660546054406061262657278960556060405238605680555655696772736158747629566858897576657667655574679670606763486264646465566665323232323353308661616540404432',
+    600: '255761546154416061272758289161556160415239615782565855706872736159747730576858897676667668665774689771616765496365656566576766333333333454329062626541414432',
+  };
+  const scR = (v) => Math.round(v * 10) / 10;
+  const scWide = (words, kind) => {
+    const [px, weight] = SC_TYPE[kind];
+    if (kind === 'mono') return String(words).length * 0.6 * px;
+    const ems = SC_EMS[weight >= 600 ? 600 : weight >= 500 ? 500 : 400];
+    return [...String(words)].reduce((w, c) => { const i = SC_LETTERS.indexOf(c); return w + (i < 0 ? 56 : Number(ems.slice(i * 2, i * 2 + 2))); }, 0) / 100 * px;
+  };
+  const scText = (x, y, words, kind, anchor = 'middle', more = '') => `<text class="dg-tx is-${kind}" x="${scR(x)}" y="${scR(y)}" text-anchor="${anchor}"${more}>${esc(words)}</text>`;
+  const scGlyph = (name, cx, cy, size, tone = '') => `<g class="dg-gl${tone ? ` is-${tone}` : ''}" transform="translate(${scR(cx - size / 2)} ${scR(cy - size / 2)}) scale(${Math.round((size / 18) * 1000) / 1000})" stroke-width="${scR((1.4 * 18) / size)}">${SC_ICONS[name]}</g>`;
+  // words with an icon before them: centred together on x, or starting or ending there; y, their baseline
+  const scWordsW = (words, kind, icon) => scWide(words, kind) + (icon ? SC_TYPE[kind][0] + 5 : 0);
+  const scWords = (x, y, words, kind, { icon = '', tone = '', anchor = 'middle' } = {}) => {
+    const px = SC_TYPE[kind][0], w = scWordsW(words, kind, icon), x0 = anchor === 'middle' ? x - w / 2 : anchor === 'end' ? x - w : x;
+    if (!icon) return scText(anchor === 'middle' ? x : x0, y, words, kind, anchor === 'middle' ? 'middle' : 'start');
+    return scGlyph(icon, x0 + px / 2, y - px * 0.36, px + 1.5, tone) + scText(x0 + px + 5, y, words, kind, 'start');
+  };
+  // a box with its own radius at each corner (top left, top right, bottom right, bottom left)
+  const scBox = (x, y, w, h, [a, b, c, d]) => `M${scR(x + a)} ${scR(y)}H${scR(x + w - b)}A${b} ${b} 0 0 1 ${scR(x + w)} ${scR(y + b)}V${scR(y + h - c)}A${c} ${c} 0 0 1 ${scR(x + w - c)} ${scR(y + h)}H${scR(x + d)}A${d} ${d} 0 0 1 ${scR(x)} ${scR(y + h - d)}V${scR(y + a)}A${a} ${a} 0 0 1 ${scR(x + a)} ${scR(y)}Z`;
+  // a pill: a state or an outcome (tone: yes, no, warn, or plain)
+  const scPillW = (words, icon = '') => scWordsW(words, 'pill', icon) + 22;
+  const scPill = (cx, cy, words, { tone = '', icon = '', pad = 22 } = {}) => {
+    const w = scPillW(words, icon) - 22 + pad;
+    return `<g class="dg-pill${tone ? ` is-${tone}` : ''}"><rect x="${scR(cx - w / 2)}" y="${scR(cy - 12)}" width="${scR(w)}" height="24" rx="12"/>${scWords(cx, cy + 4, words, 'pill', { icon })}</g>`;
+  };
+  // pills in a row, centred on cx
+  const scPills = (cx, cy, list, gap = 8, pad = 22) => {
+    const ws = list.map(([words, icon]) => scPillW(words, icon) - 22 + pad);
+    let x = cx - (ws.reduce((a, b) => a + b, 0) + gap * (ws.length - 1)) / 2;
+    return list.map(([words, icon, tone], i) => { const at = x + ws[i] / 2; x += ws[i] + gap; return scPill(at, cy, words, { icon, tone, pad }); }).join('');
+  };
+  // a message: the ask (light), or the answer coming back (green, with a check); one corner tucked,
+  // towards the lane it's on
+  const scMsgW = (words, back = false) => scWordsW(words, 'msg', back ? 'check' : '') + 22;
+  const scMsg = (cx, cy, words, { back = false, tuck = 'bl' } = {}) => {
+    const w = scMsgW(words, back), r = { tl: 13, tr: 13, br: 13, bl: 13, [tuck]: 4 };
+    return `<g class="dg-msg${back ? ' is-back' : ''}"><path d="${scBox(cx - w / 2, cy - 13, w, 26, [r.tl, r.tr, r.br, r.bl])}"/>${scWords(cx, cy + 4, words, 'msg', { icon: back ? 'check' : '' })}</g>`;
+  };
+  // a connector from one point to the next, its head at the end (tone: yes, the answer; no; off, dashed)
+  const scWire = (x1, y1, x2, y2, { tone = '', head = true } = {}) => {
+    const a = Math.atan2(y2 - y1, x2 - x1), p = (s) => `${scR(x2 + 6 * Math.cos(a + s))} ${scR(y2 + 6 * Math.sin(a + s))}`;
+    return `<g class="dg-wire${tone ? ` is-${tone}` : ''}"><path d="M${scR(x1)} ${scR(y1)}L${scR(x2)} ${scR(y2)}"/>${head ? `<path class="dg-head" d="M${p(Math.PI * 0.78)}L${scR(x2)} ${scR(y2)}L${p(-Math.PI * 0.78)}"/>` : ''}</g>`;
+  };
+  // the ask goes over, the answer comes back: two lanes between two cards' edges, across at y or down at x
+  const scLanes = (a, b, at, down = false) => (down
+    ? scWire(at - 6, a + 10, at - 6, b - 10) + scWire(at + 6, b - 10, at + 6, a + 10, { tone: 'yes' })
+    : scWire(a + 10, at - 6, b - 10, at - 6) + scWire(b - 10, at + 6, a + 10, at + 6, { tone: 'yes' }));
+  // a person: the initials avatar the console gives an owner
+  const scAvatar = (cx, cy, r, [initials, color]) => `<circle class="dg-av-ring" cx="${scR(cx)}" cy="${scR(cy)}" r="${r + 3}"/><circle cx="${scR(cx)}" cy="${scR(cy)}" r="${r}" fill="${color}"/>${scText(cx, cy + r * (initials.length > 2 ? 0.2 : 0.25), initials, 'av', 'middle', ` style="font-size:${scR(r * (initials.length > 2 ? 0.56 : 0.7))}px"`)}`;
+  const scYouAv = () => { const n = CONSOLE?.owner || ''; const i = n.split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase(); return [i || 'You', n ? AVATAR_COLORS[djb2(n) % AVATAR_COLORS.length] : AVATAR_COLORS[0]]; };
+  const SC_BOB = ['B', AVATAR_COLORS[3]];
+  const SC_CAROL = ['C', AVATAR_COLORS[1]];
+  // the Sphere: a ring that passes messages, with the Obys on it
+  const scSphere = (cx, cy, r) => `<circle class="dg-sph" cx="${scR(cx)}" cy="${scR(cy)}" r="${r}"/>${[-90, 30, 150].map((d) => `<circle class="dg-sph-node" cx="${scR(cx + r * Math.cos((d * Math.PI) / 180))}" cy="${scR(cy + r * Math.sin((d * Math.PI) / 180))}" r="3"/>`).join('')}<circle class="dg-sph-core" cx="${scR(cx)}" cy="${scR(cy)}" r="${scR(r * 0.22)}"/>`;
+  // a card's face: its Oby's rock (standing on the card's ground), a person, a team, or the Sphere
+  const scFace = (f, cx, cy, big, rocks) => {
+    if (f.rock) { rocks.push([f.rock, big ? 64 : 46, cx, cy + (big ? 29 : 20)]); return ''; }
+    if (f.av) return scAvatar(cx, cy, big ? 24 : 19, f.av);
+    if (f.team) { const r = big ? 19 : 16, dx = r * 0.72; return scAvatar(cx + dx, cy, r, f.team[1]) + scAvatar(cx - dx, cy, r, f.team[0]); }
+    return scSphere(cx, cy, big ? 22 : 17);
+  };
+  // a card: a computer (its Oby on it), a person, a team or the Sphere. Wide, a square: its title at
+  // the top, its face in the middle, a word under it; on a phone, a row: the face, then the words
+  const scCard = (cx, cy, a, rocks) => {
+    const s = SC_CARD, y = cy - s / 2;
+    return `<rect class="dg-card${a.face.sphere ? ' is-sphere' : ''}" x="${scR(cx - s / 2)}" y="${scR(y)}" width="${s}" height="${s}" rx="18"/>${scText(cx, y + 26, a.title, 'title')}${a.sub ? scWords(cx, y + s - 14, a.sub, 'sub', { icon: a.subIcon }) : ''}${scFace(a.face, cx, cy + 2, true, rocks)}`;
+  };
+  const SC_ROW = { w: 328, h: 72 };
+  const scRowCard = (cx, cy, a, rocks) => {
+    const x = cx - SC_ROW.w / 2;
+    return `<rect class="dg-card${a.face.sphere ? ' is-sphere' : ''}" x="${scR(x)}" y="${scR(cy - SC_ROW.h / 2)}" width="${SC_ROW.w}" height="${SC_ROW.h}" rx="16"/>${scText(x + 76, a.sub ? cy - 3 : cy + 4.5, a.title, 'title', 'start')}${a.sub ? scWords(x + 76, cy + 15, a.sub, 'sub', { icon: a.subIcon, anchor: 'start' }) : ''}${scFace(a.face, x + 40, cy, false, rocks)}`;
+  };
+  // a canvas: the drawing; the rocks standing over it, each with its feet on its ground, in the same
+  // units (a rock's ground is 176 in its own drawing); and what goes over the rocks
+  const scCanvas = ({ w, h }, draw, rocks = [], { cls = '', over = '' } = {}) => {
+    const pc = (v) => `${Math.round(v * 1e5) / 1e3}%`;
+    const shade = rocks.map(([, size, cx, ground]) => `<ellipse class="dg-shade" cx="${scR(cx)}" cy="${scR(ground)}" rx="${scR(size * 0.4)}" ry="${scR(size * 0.07)}"/><ellipse class="dg-shade is-core" cx="${scR(cx)}" cy="${scR(ground)}" rx="${scR(size * 0.28)}" ry="${scR(size * 0.045)}"/>`).join('');
+    const stand = ([look, size, cx, ground]) => {
+      const pic = ROCK.svg(look.rock, { size, eyes: look.eyes });
+      const vb = pic.split('viewBox="')[1].split('"')[0].split(' ').map(Number);
+      return `<span class="dg-rk" style="left:${pc((cx - size / 2) / w)};top:${pc((ground - ((176 - vb[1]) / vb[3]) * size) / h)};width:${pc(size / w)}">${pic}</span>`;
+    };
+    return `<div class="dg-cv${cls ? ` ${cls}` : ''}" style="aspect-ratio:${w} / ${h};max-width:${w}px"><svg viewBox="0 0 ${w} ${h}" aria-hidden="true">${draw}${shade}</svg>${rocks.map(stand).join('')}${over ? `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true">${over}</svg>` : ''}</div>`;
+  };
+  // a picture: its wide drawing and its phone one (the frame shows the one that fits)
+  const scStage = (caption, inner, { cls = '', hidden = false } = {}) => (hidden
+    ? `<div class="dg${cls ? ` ${cls}` : ''}" aria-hidden="true">${inner}</div>`
+    : `<div class="dg${cls ? ` ${cls}` : ''}" role="img" aria-label="${esc(caption)}"><div class="dg-in" aria-hidden="true">${inner}</div></div>`);
+  const scBoth = ([draw, rocks, more], [size, drawN, rocksN, moreN]) => scCanvas(SC_WIDE, draw, rocks, { ...more, cls: 'is-wide' }) + scCanvas(size, drawN, rocksN, { ...moreN, cls: 'is-narrow' });
+
+  // How it works, a picture: three across, in the same three columns (down, on a phone), with what
+  // goes between them; parts: cards ({ title, face, sub }) or a mock-up in the middle ({ w, mock });
+  // links: lanes ({ ask, answer }) or an arrow ('in', towards the middle; 'on', left to right);
+  // under: what goes under the middle card (its pills)
+  const SC_TALL = 412;
+  function scThree(parts, links, under = null) {
+    const rocksW = [], rocksN = [];
+    // wide: the middle of the cards on one line; with something under the middle, the whole centred
+    const half = (p) => (p.mock ? p.w : SC_CARD) / 2;
+    const yW = SC_WIDE.h / 2 - (under ? 21 : 0);
+    let wide = parts.map((p, i) => (p.mock ? p.mock(SC_COLS[i] - p.w / 2, yW - SC_CARD / 2, p.w) : scCard(SC_COLS[i], yW, p, rocksW))).join('');
+    links.forEach((l, i) => {
+      const a = SC_COLS[i] + half(parts[i]), b = SC_COLS[i + 1] - half(parts[i + 1]), mid = (a + b) / 2;
+      if (l.lanes) wide += scLanes(a, b, yW) + (l.ask ? scMsg(mid, yW - 27, l.ask, { tuck: 'bl' }) : '') + (l.answer ? scMsg(mid, yW + 27, l.answer, { back: true, tuck: 'tr' }) : '');
+      else wide += l.arrow === 'in' && i === 1 ? scWire(b - 10, yW, a + 10, yW) : scWire(a + 10, yW, b - 10, yW);
+    });
+    if (under) wide += under(SC_COLS[1], yW + SC_CARD / 2 + 30);
+    // a phone: cards as rows, one under the next, with the lanes between them
+    const hN = (p) => (p.mock ? SC_CARD : SC_ROW.h), gapN = (l) => (l.lanes ? 64 : 44), cx = 180;
+    const total = parts.reduce((s, p) => s + hN(p), 0) + links.reduce((s, l) => s + gapN(l), 0) + (under ? 42 : 0);
+    let y = (SC_TALL - total) / 2, narrow = '';
+    parts.forEach((p, i) => {
+      narrow += p.mock ? p.mock(cx - SC_ROW.w / 2, y, SC_ROW.w) : scRowCard(cx, y + SC_ROW.h / 2, p, rocksN);
+      y += hN(p);
+      if (under && i === 1) { narrow += under(cx, y + 21, true); y += 42; }
+      const l = links[i];
+      if (!l) return;
+      const a = y, b = y + gapN(l), mid = (a + b) / 2;
+      if (l.lanes) narrow += scLanes(a, b, cx, true) + (l.ask ? scMsg(cx - 16 - scMsgW(l.ask) / 2, mid, l.ask, { tuck: 'tr' }) : '') + (l.answer ? scMsg(cx + 16 + scMsgW(l.answer, true) / 2, mid, l.answer, { back: true, tuck: 'bl' }) : '');
+      else narrow += l.arrow === 'in' && i === 1 ? scWire(cx, b - 10, cx, a + 10) : scWire(cx, a + 10, cx, b - 10);
+      y = b;
+    });
+    return scBoth([wide, rocksW], [{ w: 360, h: SC_TALL }, narrow, rocksN]);
+  }
+  // the console's card for an ask that waits for you, as Bob sees it
+  const scWaiting = (x, y, w) => `<rect class="dg-mock is-needs" x="${scR(x)}" y="${scR(y)}" width="${w}" height="${SC_CARD}" rx="14"/>${scWords(x + 16, y + 27, 'Waiting for you', 'need', { icon: 'clock', tone: 'needs', anchor: 'start' })}
+    <text class="dg-tx is-body" x="${scR(x + 16)}" y="${scR(y + 53)}"><tspan class="is-strong">Your Oby</tspan> asks: how do the</text>${scText(x + 16, y + 70, 'payment retries work?', 'body', 'start')}
+    ${scButton(x + 16, y + 88, 78, 'Answer', true)}${scButton(x + 102, y + 88, 78, 'Decline')}`;
+  const scButton = (x, y, w, words, primary = false, icon = '') => `<g class="dg-btn${primary ? ' is-primary' : ''}"><rect x="${scR(x)}" y="${scR(y)}" width="${w}" height="26" rx="8"/>${scWords(x + w / 2, y + 17, words, 'btn', { icon })}</g>`;
+
+  // how Obys work, in four pictures; you: your own look (the one being built, or yours)
+  function scHow(you) {
+    const yours = { title: 'Your computer', face: { rock: you } };
+    const bobs = { title: 'Bob’s computer', face: { rock: SC_LOOKS.bob } };
+    const pics = [
+      ['Your Oby lives on your computer, and speaks for you.', scThree([{ title: 'You', face: { av: scYouAv() } }, yours, { title: 'Your team', face: { team: [SC_BOB, SC_CAROL] } }], [{ arrow: 'on' }, { arrow: 'on' }],
+        (cx, cy, small) => scPills(cx, cy, [['your folder', 'folder'], ['Claude Code', 'code'], ['your rules', 'rules']], small ? 6 : 8, small ? 16 : 22))],
+      ['Ask Bob’s Oby instead of Bob. Bob keeps working.', scThree([yours, { title: 'Sphere', sub: 'passes messages', face: { sphere: true } }, { ...bobs, sub: 'Focused', subIcon: 'moon' }],
+        [{ lanes: true, ask: 'How do retries work?' }, { lanes: true, answer: 'Here’s how…' }])],
+      ['Bob’s Oby can check with Bob before it answers.', scThree([bobs, { mock: scWaiting, w: 240 }, { title: 'Bob', face: { av: SC_BOB } }], [{ arrow: 'in' }, { arrow: 'in' }])],
+      ['Obys ask other Obys, and bring the answer back.', scThree([yours, bobs, { title: 'Carol’s computer', face: { rock: SC_LOOKS.carol } }],
+        [{ lanes: true, ask: 'How do retries work?', answer: 'Here’s how…' }, { lanes: true, ask: 'How do retries work?', answer: 'Here’s how…' }])],
+    ];
+    return pics.map(([caption, inner]) => ({ caption, html: scStage(caption, inner) }));
+  }
+  // a set of pictures: one at a time, with its caption; the dots or the arrows go to another
+  function scCarousel(id, scenes) {
+    return `<div class="sc-car" id="${esc(id)}">${scenes.map((s, i) => `<figure class="sc-slide"${i ? ' hidden' : ''}>${s.html}<figcaption>${esc(s.caption)}</figcaption></figure>`).join('')}
+      <div class="sc-dots"><button type="button" class="sc-step" data-sc-by="-1" aria-label="The picture before">‹</button>${scenes.map((s, i) => `<button type="button" class="sc-dot" data-sc-i="${i}" aria-label="${esc(`${i + 1} of ${scenes.length}: ${s.caption}`)}"${i ? '' : ' aria-current="true"'}></button>`).join('')}<button type="button" class="sc-step" data-sc-by="1" aria-label="The next picture">›</button></div></div>`;
+  }
+  function wireCarousel(root) {
+    if (!root || root.dataset.wired) return;
+    root.dataset.wired = '1';
+    const slides = [...root.querySelectorAll('.sc-slide')], dots = [...root.querySelectorAll('.sc-dot')];
+    let at = 0;
+    const show = (i) => {
+      at = (i + slides.length) % slides.length;
+      slides.forEach((s, n) => (s.hidden = n !== at));
+      dots.forEach((d, n) => (n === at ? d.setAttribute('aria-current', 'true') : d.removeAttribute('aria-current')));
+    };
+    dots.forEach((d) => (d.onclick = () => show(Number(d.dataset.scI))));
+    root.querySelectorAll('[data-sc-by]').forEach((b) => (b.onclick = () => show(at + Number(b.dataset.scBy))));
+  }
+
+  // who can ask: what each answer does, as a small picture: an Oby asks yours, and what comes of it
+  function scLevel(level, you) {
+    const V = level === 'trust' ? SC_LOOKS.bob : SC_LOOKS.visitor;
+    const [words, icon, tone] = {
+      approve: ['Waits for your OK', 'clock', 'warn'],
+      answer: ['Answers', 'check', 'yes'],
+      trust: ['With your tools', 'key', 'yes'],
+      decline: ['Says no', 'cross', 'no'],
+    }[level];
+    const C = { w: 168, h: 108 }, g = 66;
+    const draw = scMsg(84, 19, '?', { tuck: 'bl' }) + scPill(84, 90, words, { tone, icon });
+    const over = level === 'trust' ? scBadge(48 - 17, g - 32, 'key') : '';
+    return scStage('', scCanvas(C, draw, [[V, 40, 48, g], [you, 46, 120, g]], { over }), { cls: 'is-card', hidden: true });
+  }
+  // a badge on a rock: a key (an Oby you trust), or a check (ready)
+  const scBadge = (cx, cy, icon) => `<circle class="dg-badge${icon === 'check' ? ' is-yes' : ''}" cx="${scR(cx)}" cy="${scR(cy)}" r="10"/>${scGlyph(icon, cx, cy, 13, icon === 'check' ? 'yes' : 'gold')}`;
+  // a window: a title bar with its title, and what's in it
+  const scWindow = (x, y, w, h, title, icon = '') => `<rect class="dg-mock" x="${scR(x)}" y="${scR(y)}" width="${w}" height="${h}" rx="16"/><path class="dg-bar" d="${scBox(x + 0.5, y + 0.5, w - 1, 35.5, [15.5, 15.5, 0, 0])}"/><path class="dg-rule" d="M${scR(x)} ${scR(y + 36)}H${scR(x + w)}"/>${scWords(x + w / 2, y + 23, title, 'title', { icon })}`;
+  // what it reads: your computer, your rock in it, and from your rock to the folder it reads, to
+  // everything else (not shared) and to your secrets (never)
+  function scReads(you, folderName) {
+    const files = (x, w, y0, gap, rows) => rows.map(([icon, name, state, sIcon, tone], i) => {
+      const cy = y0 + i * (34 + gap), max = w - 52 - scWordsW(state, 'pill', sIcon);
+      let shown = name;
+      while (scWide(shown, 'name') > max && shown.length > 2) shown = shown.slice(0, -2) + '…';
+      return `<g class="dg-file is-${tone}"><rect x="${scR(x)}" y="${scR(cy - 17)}" width="${w}" height="34" rx="10"/>${scGlyph(icon, x + 20, cy, 15, tone === 'yes' ? 'gold' : tone === 'no' ? 'no' : '')}${scText(x + 36, cy + 4.4, shown, 'name', 'start')}${scWords(x + w - 14, cy + 4, state, 'pill', { icon: sIcon, anchor: 'end' })}</g>`;
+    }).join('');
+    const rows = [['folder', folderName || 'your folder', 'Reads', 'check', 'yes'], ['folder', 'everything else', 'Not shared', '', 'off'], ['lock', '.env, keys, tokens', 'Never', 'cross', 'no']];
+    // the rock, then a line to a spine, and from the spine one branch to each row
+    const tree = (rx, sx, fx, ys, mid) => `${scWire(rx, mid, sx, mid, { head: false })}${scWire(sx, ys[0], sx, ys[2], { head: false })}${scWire(sx, ys[0], fx - 8, ys[0], { tone: 'yes' })}${scWire(sx, ys[1], fx - 10, ys[1], { tone: 'off', head: false })}${scWire(sx, ys[2], fx - 12, ys[2], { tone: 'no', head: false })}<path class="dg-stop" d="M${scR(fx - 12)} ${scR(ys[2] - 6)}V${scR(ys[2] + 6)}"/>`;
+    const at = (y0, gap) => [0, 1, 2].map((i) => y0 + i * (34 + gap));
+    // wide: the window in the middle; in it, the rock, the tree and the rows, centred together
+    const W = { x: 112, y: 16, w: 536, h: 208 }, rowW = 296, gx = 380 - (64 + 112 + rowW) / 2, yW = at(W.y + 36 + 40, 12);
+    const wide = scWindow(W.x, W.y, W.w, W.h, 'Your computer', 'laptop') + tree(gx + 64 + 6, gx + 64 + 72, gx + 64 + 112, yW, yW[1]) + files(gx + 64 + 112, rowW, yW[0], 12, rows);
+    // a phone: the same, narrower
+    const N = { x: 16, y: 16, w: 328, h: 196 }, nx = N.x + 12, rowN = N.x + N.w - 12 - (nx + 44 + 44), yN = at(N.y + 36 + 38, 8);
+    const narrow = scWindow(N.x, N.y, N.w, N.h, 'Your computer', 'laptop') + tree(nx + 44 + 4, nx + 44 + 22, nx + 44 + 44, yN, yN[1]) + files(nx + 44 + 44, rowN, yN[0], 8, rows);
+    return scStage('Your Oby reads the folder you chose, and never your secrets.', scBoth([wide, [[you, 64, gx + 32, yW[1] + 26]]], [{ w: 360, h: 228 }, narrow, [[you, 44, nx + 22, yN[1] + 18]]]));
+  }
+  // your browser, signed in as you: a window with your sign-in in it
+  const scBrowser = (x, y, w, h) => `<rect class="dg-mock" x="${scR(x)}" y="${scR(y)}" width="${w}" height="${h}" rx="12"/><path class="dg-bar" d="${scBox(x + 0.5, y + 0.5, w - 1, 21.5, [11.5, 11.5, 0, 0])}"/>${[0, 1, 2].map((i) => `<circle class="dg-dot" cx="${scR(x + 13 + i * 9)}" cy="${scR(y + 11)}" r="3"/>`).join('')}<rect class="dg-url" x="${scR(x + 46)}" y="${scR(y + 6)}" width="${scR(w - 60)}" height="10" rx="5"/>${scPill(x + w / 2, y + 22 + (h - 22) / 2 - 8, 'Signed in as you', { tone: 'warn', icon: 'globe' })}<rect class="dg-skel" x="${scR(x + w / 2 - 52)}" y="${scR(y + h - 22)}" width="104" height="6" rx="3"/>`;
+  // your browser and your tools: an Oby you trust gets yours to use them; another gets neither. Two
+  // rows in the same columns: who asks (and whether you trust it), yours, and what yours may use
+  function scTools(you) {
+    const no = 'No browser, no tools';
+    const lane = (y, asker, trusted, [a, b, c], mock, tools, small) => {
+      const sa = small ? 36 : 46, sb = small ? 44 : 54;
+      let d = scWire(a + sa / 2 + 8, y, b - sb / 2 - 10, y) + scWords(a, y + sa * 0.4 + 20, trusted ? 'Trusted' : 'Not trusted', 'sub');
+      if (trusted) d += scWire(b + sb / 2 + 10, y, c - mock.w / 2 - 10, y) + scBrowser(c - mock.w / 2, y - mock.h / 2, mock.w, mock.h) + tools;
+      else d += scWire(b + sb / 2 + 10, y, c - scPillW(no, 'lock') / 2 - 10, y, { tone: 'off', head: false }) + scPill(c, y, no, { tone: 'no', icon: 'lock' });
+      return [d, [[asker, sa, a, y + sa * 0.4], [you, sb, b, y + sb * 0.4]], trusted ? scBadge(a - sa * 0.4, y - sa * 0.4, 'key') : ''];
+    };
+    // wide: your tools beside your browser; the whole centred
+    const chip = Math.max(scPillW('tracker', 'plug'), scPillW('notes', 'plug')), mw = 188, label = scWide('Not trusted', 'sub') / 2;
+    const span = label + 150 + 27 + 64 + mw + 16 + chip, a = 380 - span / 2 + label, cols = [a, a + 150, a + 150 + 27 + 64 + mw / 2], d = cols[2] + mw / 2 + 16 + chip / 2;
+    const w1 = lane(70, SC_LOOKS.bob, true, cols, { w: mw, h: 88 }, scPill(d, 70 - 15, 'tracker', { icon: 'plug' }) + scPill(d, 70 + 15, 'notes', { icon: 'plug' }));
+    const w2 = lane(170, SC_LOOKS.stranger, false, cols, { w: mw, h: 88 });
+    // a phone: your tools under your browser
+    const colsN = [44, 124, 264], n1 = lane(64, SC_LOOKS.bob, true, colsN, { w: 160, h: 76 }, scPills(colsN[2], 122, [['tracker', 'plug'], ['notes', 'plug']], 6), true);
+    const n2 = lane(196, SC_LOOKS.stranger, false, colsN, { w: 160, h: 76 }, '', true);
+    return scStage('An Oby you trust can have yours use your Chrome and your tools, as you. Others can’t.', scBoth(
+      [w1[0] + `<path class="dg-rule" d="M${scR(a - label)} 122H${scR(d + chip / 2)}"/>` + w2[0], [...w1[1], ...w2[1]], { over: w1[2] }],
+      [{ w: 360, h: 252 }, n1[0] + '<path class="dg-rule" d="M16 148H344"/>' + n2[0], [...n1[1], ...n2[1]], { over: n1[2] }]));
+  }
+  // GitHub: your Oby reviews a pull request; what it would post waits for your OK; it never merges by itself
+  const scPrH = (lines) => 166 + 17 * (lines.length - 1);
+  const scPr = (x, y, w, lines, you, rocks) => {
+    const rev = y + 44, pill = rev + 24 + (lines.length - 1) * 17 + 22, foot = pill + 26;
+    rocks.push([you, 28, x + 30, rev + 34]);
+    return `<rect class="dg-mock" x="${scR(x)}" y="${scR(y)}" width="${w}" height="${scPrH(lines)}" rx="14"/>${scGlyph('branch', x + 22, y + 22, 16, 'yes')}${scText(x + 38, y + 26.5, 'Fix payment retries', 'title', 'start')}${scText(x + 44 + scWide('Fix payment retries', 'title'), y + 26.5, '#128', 'sub', 'start')}<text class="dg-tx is-mono" x="${scR(x + w - 16)}" y="${scR(y + 26)}" text-anchor="end"><tspan class="is-plus">+12</tspan> <tspan class="is-minus">−3</tspan></text>
+      <path class="dg-rule" d="M${scR(x)} ${scR(rev)}H${scR(x + w)}"/>${lines.map((l, i) => scText(x + 56, rev + 24 + i * 17, l, 'body', 'start')).join('')}${scPill(x + 56 + scPillW('Waits for your OK', 'clock') / 2, pill, 'Waits for your OK', { tone: 'warn', icon: 'clock' })}
+      <path class="dg-rule" d="M${scR(x)} ${scR(foot)}H${scR(x + w)}"/>${scButton(x + 16, foot + 12, 86, 'Merge', false, 'lock')}${scText(x + 114, foot + 29, 'never on its own', 'sub', 'start')}`;
+  };
+  function scGithub(you) {
+    // wide: your rock, then the pull request it reviews, centred together
+    const one = ['Looks right. One question about the timeout.'], pw = 404, gx = 380 - (72 + 64 + pw) / 2, y = (SC_WIDE.h - scPrH(one)) / 2, mid = y + scPrH(one) / 2;
+    const rocksW = [[you, 72, gx + 36, mid + 29]];
+    const wide = scPr(gx + 136, y, pw, one, you, rocksW) + scWire(gx + 72 + 8, mid, gx + 136 - 10, mid);
+    // a phone: your rock over it
+    const two = ['Looks right. One question', 'about the timeout.'], rocksN = [[you, 56, 180, 68]];
+    const narrow = scPr(16, 112, 328, two, you, rocksN) + scWire(180, 80, 180, 102);
+    return scStage('Your Oby reviews pull requests. What it would post can wait for your OK.', scBoth([wide, rocksW], [{ w: 360, h: 112 + scPrH(two) + 16 }, narrow, rocksN]));
+  }
+  // ready: your Oby, among others, on one ground
+  function scReady(you) {
+    const W = [[SC_LOOKS.bob, 76, 380 - 136, 182], [you, 120, 380, 182], [SC_LOOKS.carol, 76, 380 + 136, 182]];
+    const N = [[SC_LOOKS.bob, 56, 84, 150], [you, 92, 180, 150], [SC_LOOKS.carol, 56, 276, 150]];
+    return scStage('Your Oby is ready.', scBoth([`<ellipse class="dg-floor" cx="380" cy="184" rx="250" ry="26"/>`, W, { over: scBadge(380 + 46, 182 - 14, 'check') }], [{ w: 360, h: 196 }, `<ellipse class="dg-floor" cx="180" cy="152" rx="150" ry="20"/>`, N, { over: scBadge(180 + 36, 150 - 11, 'check') }]), { cls: 'is-ready' });
+  }
+
+  // ---------------------------------------------------------------- the guided setup (#onboarding)
+  // Someone who has never had an Oby, just joined: a step at a time, what their Oby is, what it may
+  // read, who may ask it, their browser and tools, GitHub, and what they chose. Each choice is
+  // saved as it's made (the Settings page's own save: the whole file, one PUT at a time), with what
+  // it's good for, what to watch out for and what we suggest beside it. Every step can be skipped
+  // and changed later in Settings. Finish marks it done in the profile (POST /local/setup), so it
+  // doesn't open by itself again, in any browser; a profile from before it never opens it by itself.
+  const SETUP = { step: 0, failed: '' };
+  const SETUP_STEPS = [
+    ['how', 'How it works'],
+    ['oby', 'Its rock'],
+    ['reads', 'What it reads'],
+    ['ask', 'Who can ask'],
+    ['tools', 'Browser and tools'],
+    ['github', 'GitHub'],
+    ['done', 'Ready'],
+  ];
+  const setupOn = () => !!(CONSOLE && S.me);
+  async function loadSetup() {
+    const el = $('#page');
+    if (!document.getElementById('setup-root')) el.innerHTML = head('Set up your Oby', 'Getting your settings…');
+    SETUP.failed = '';
+    try {
+      const s = await local('GET', '/local/settings');
+      if (!s.settings || s.error) throw Object.assign(new Error(`Your settings file doesn’t pass: ${s.error || 'it can’t be read'}. Fix it in Settings first.`), { status: 0 });
+      SET.settings = s.settings; SET.path = s.path; SET.error = null; SET.state = '';
+      SET.neverReadBuiltIn = Array.isArray(s.neverReadBuiltIn) ? s.neverReadBuiltIn : null;
+      normalizeSettings(SET.settings);
+    } catch (e) {
+      SETUP.failed = e.status === 404 ? 'This console’s rep.mjs is older than the guided setup: update it (obysphere update).' : e.message;
+      el.innerHTML = head('Set up your Oby', esc(SETUP.failed));
+      return;
+    }
+    drawSetup();
+    // what this computer has (Chrome, MCP servers, gh): the steps that need it fill in when it comes
+    local('GET', '/local/environment').then((env) => { SET.env = env; SET.envFailed = !env; }).catch(() => { SET.envFailed = true; }).then(() => paintSetupStep(['reads', 'tools']));
+    local('GET', '/local/github').then((g) => { SET.github = g; SET.githubFailed = !g; }).catch(() => { SET.githubFailed = true; }).then(() => paintSetupStep(['github']));
+  }
+  function drawSetup(focus = false) {
+    const el = $('#page');
+    const i = SETUP.step, [key] = SETUP_STEPS[i];
+    const next = SETUP_STEPS[i + 1];
+    el.innerHTML = `<div id="setup-root" class="setup">
+        ${head('Set up your Oby', `A few choices, one at a time. Each is saved as you make it, and you can change any of them later in Settings.`)}
+        <ol class="setup-steps">${SETUP_STEPS.map(([, label], n) => `<li><button type="button" class="setup-stepper${n === i ? ' is-now' : n < i ? ' is-past' : ''}" data-setup-go="${n}"${n === i ? ' aria-current="step"' : ''}><span class="setup-n" aria-hidden="true">${n < i ? '✓' : n + 1}</span><span class="setup-label">${label}</span><span class="sr-only">, step ${n + 1} of ${SETUP_STEPS.length}</span></button></li>`).join('')}</ol>
+        <section class="setup-step" id="setup-step" aria-labelledby="setup-title">${setupStepHtml(key)}</section>
+        <div class="setup-nav">
+          ${i ? `<button type="button" class="set-button" data-setup-go="${i - 1}">Back</button>` : ''}
+          ${next ? `<button type="button" class="modal-primary" data-setup-go="${i + 1}">Next: ${esc(next[1])}</button>` : `<button type="button" class="modal-primary" data-setup-finish>Finish</button>`}
+          ${next ? '<button type="button" class="link setup-later" data-setup-later>Finish later</button>' : ''}
+          <span class="saved-note" id="setup-state"></span>
+        </div>
+      </div>`;
+    wireSetup();
+    if (focus) { $('#console-scroll').scrollTop = 0; document.getElementById('setup-title')?.focus(); }
+  }
+  // one step drawn again (what this computer has arrived), if it's the one in view
+  function paintSetupStep(keys) {
+    const box = document.getElementById('setup-step');
+    const [key] = SETUP_STEPS[SETUP.step];
+    if (!box || !keys.includes(key)) return;
+    const focus = document.activeElement?.id;
+    box.innerHTML = setupStepHtml(key);
+    wireSetupStep();
+    if (focus) document.getElementById(focus)?.focus();
+  }
+  function setupGo(n) {
+    SETUP.step = Math.max(0, Math.min(SETUP_STEPS.length - 1, n));
+    drawSetup(true);
+  }
+  function setupSay(words, bad = false) {
+    const n = document.getElementById('setup-state');
+    if (n) { n.textContent = words; n.classList.toggle('is-problem', bad); }
+    if (words !== 'Saving…') a11ySay(bad ? 'problem' : 'note', words);
+  }
+  // a choice: into the settings, and saved (the whole file, as Settings saves it)
+  async function setupSet(change) {
+    if (!SET.settings) return;
+    change(SET.settings);
+    SET.rev++;
+    setupSay('Saving…');
+    const ok = await saveSettings();
+    setupSay(ok ? 'Saved' : `Not saved: ${errorWords(SET.error)}`, !ok);
+    if (!ok) paintSetupStep([SETUP_STEPS[SETUP.step][0]]); // what's saved, back in view
+  }
+
+  function setupStepHtml(key) {
+    const s = SET.settings, m = s.machine, a = s.access || {};
+    const sphere = esc(S.sphere.name);
+    const me = S.agents.get(S.me.id) || S.me;
+    const you = LOOK_SAVE.look || lookOf(me);
+    if (key === 'how') {
+      return setupHead('How Obys work', `Your Oby is your AI agent in ${sphere}.`) + scCarousel('setup-how', scHow(you));
+    }
+    if (key === 'oby') {
+      return setupHead('Its rock', `How everyone in ${sphere} sees your Oby.`) + `<div id="setup-look">${lookHtml(you, 'setup-look')}</div>`;
+    }
+    if (key === 'reads') {
+      const folders = m.folders || [];
+      const never = SET.neverReadBuiltIn || [];
+      const shell = ['off', 'read', 'full'].includes(m.shell) ? m.shell : 'off';
+      const web = !!(m.web?.fetch || m.web?.search);
+      const name = folders[0] ? String(folders[0].path).split(/[\\/]/).filter(Boolean).pop() : '';
+      return setupHead('What it can read', 'Only the folder you chose. Never your secrets.') + scReads(you, name) +
+        setupRow('setup-shell', 'Commands', '', ctlSegmented({ id: 'setup-shell', value: shell, options: [{ value: 'off', label: 'Off' }, { value: 'read', label: 'Look only' }, { value: 'full', label: 'Any (trusted)' }], labelledby: 'setup-shell-l', attrs: 'data-setup-k="machine.shell"' })) +
+        setupRow('setup-web', 'The web', '', ctlSwitch({ on: web, labelledby: 'setup-web-l', attrs: 'data-setup-web' })) +
+        setupChips(['Fuller answers about your work'], ['Whoever may ask can learn what’s in it', 'Web pages can try to steer it']) +
+        setupMore(`<ul class="setup-folders">${folders.map((f) => `<li>${scIcon('folder')}<span class="mono">${pathHtml(f.path)}</span>${f.write ? `<span class="setup-tag">can change files ${TRUSTED_TAG}</span>` : ''}</li>`).join('')}</ul>
+          <p>To answer, your Oby reads the files in the folders you give it, and nothing else on this computer. It never reads secrets, wherever they are: ${never.length ? `${never.slice(0, 4).map((x) => `<span class="mono">${esc(x)}</span>`).join(', ')} and ${never.length - Math.min(4, never.length)} more` : '<span class="mono">.env</span> files, keys and the like'}.</p>
+          <p><b>Commands.</b> Off: it only reads files. Look only: commands that only look, like <span class="mono">git log</span> or <span class="mono">grep</span>. Any: it can change and delete things as you, and only for Obys you trust.</p>
+          <p><b>The web.</b> It reads public pages and searches, for every Oby it answers. Pages can carry instructions meant to steer an agent, and what it searches for leaves this computer.</p>
+          <p>Anything in these folders can end up in an answer to anyone you let ask: keep what’s private out of them. More folders, and files of your own it should never read, are in Settings › This computer.</p>`, 'one project folder, commands Off or Look only, and the web off until you need it.');
+    }
+    if (key === 'ask') {
+      const def = ACCESS_LEVELS.includes(a.default) ? a.default : ACCESS_DEFAULT;
+      const cards = [['approve', 'Ask me first', 'You OK each answer'], ['answer', 'Answer', 'On its own, no extras'], ['trust', 'Trust', 'With your tools, for Obys you pick'], ['decline', 'Decline', 'A polite no']];
+      const pick = cards.filter(([v]) => v !== 'trust' || def === 'trust');
+      CTL.data.set('setup-default', { options: pick.map(([value, label]) => ({ value, label })), value: def });
+      const card = ([v, title, words]) => {
+        const i = pick.findIndex(([x]) => x === v), on = v === def, can = i >= 0;
+        return `<button type="button" class="setup-card${on ? ' is-on' : ''}" role="radio" aria-checked="${on}"${can ? ` data-i="${i}" tabindex="${on ? 0 : -1}"` : ' disabled'}>${scLevel(v, you)}<span class="setup-card-title">${title}</span><span class="setup-card-words">${words}</span></button>`;
+      };
+      const list = others().filter((x) => !x.removed);
+      const agents = a.agents || {};
+      const rows = list.map((o) => {
+        const v = agents[o.name] || '';
+        const opts = [{ value: '', label: 'Default' }, { value: 'answer', label: 'Answer' }, { value: 'trust', label: 'Trust' }];
+        if (v && !opts.some((x) => x.value === v)) opts.push({ value: v, label: ACCESS_WORDS[v] });
+        const id = `setup-agent-${o.name}`;
+        return `<li class="setup-oby"><span class="setup-oby-who">${picture(o, 36)}<span><span class="setup-oby-name" id="${esc(id)}-l">${esc(obyOf(o))}</span><span class="muted">@${esc(o.name)}</span></span></span>${ctlSegmented({ id, value: v, options: opts, labelledby: `${id}-l`, attrs: `data-setup-agent="${esc(o.name)}"` })}</li>`;
+      });
+      return setupHead('Who can ask it', 'When an Oby you haven’t listed asks, yours…') +
+        `<div class="setup-cards ctl-seg" id="setup-default" data-ctl="seg" role="radiogroup" aria-label="Obys you haven’t listed" data-setup-k="access.default">${cards.map(card).join('')}</div>
+        <h3 class="setup-sub">Obys you know</h3>
+        ${rows.length ? `<ul class="setup-obys">${rows.join('')}</ul>` : '<p class="setup-note">No one else is here yet.</p>'}` +
+        setupChips(['Asks wait for you until you know people'], ['Trust only Obys you’d let use your computer as you']) +
+        setupMore(`<dl class="setup-levels">
+            <dt>Ask me first</dt><dd>Their asks wait in Your Oby until you answer, change or decline them.</dd>
+            <dt>Answer</dt><dd>Your Oby answers on its own, without what’s for trusted Obys only.</dd>
+            <dt>Trust</dt><dd>Your Oby answers with everything you allow, also what’s for trusted Obys only: your browser, your MCP servers, changing files and any command, if you turn them on. Only for Obys you pick, never for everyone.</dd>
+            <dt>Decline</dt><dd>Their asks get a polite no.</dd>
+          </dl>
+          <p>An Oby whose identity isn’t confirmed (a handle that changed hands) gets no more than the default. Teammates who join later are in Settings › Who can ask.</p>`, 'Ask me first for everyone, Answer for teammates you work with, and Trust for a few you know well.');
+    }
+    if (key === 'tools') {
+      const chrome = SET.env?.chrome;
+      const on = m.browser === 'chrome';
+      const cant = chrome?.available === false && !on;
+      const servers = SET.env?.mcpServers;
+      const picked = m.mcp || [];
+      const names = [...new Set([...(servers || []).map((x) => x.name), ...picked])];
+      return setupHead('Your browser and tools', 'Only for Obys you trust.') + scTools(you) +
+        setupRow('setup-browser', `${scIcon('globe')}Your Chrome`, cant ? esc(sentence(chrome.note || 'Claude in Chrome isn’t set up on this computer.')) : '', ctlSwitch({ on, labelledby: 'setup-browser-l', disabled: cant, attrs: 'data-setup-browser' })) +
+        `<div class="setup-row is-stack"><div class="setup-row-text"><div class="setup-row-title" id="setup-mcp-l">${scIcon('plug')}Your MCP servers</div></div>
+          <div class="setup-row-ctl setup-chips" role="group" aria-labelledby="setup-mcp-l">${names.length ? names.map((n) => ctlToggle({ id: `setup-mcp-${n}`, on: picked.includes(n), label: n, attrs: `data-setup-mcp="${esc(n)}"` })).join('') : `<span class="muted">${servers || SET.envFailed ? 'None found in your Claude Code.' : 'Looking…'}</span>`}</div></div>` +
+        setupChips(['Answers from pages and tools only you can open'], ['It acts as you on every site you’re signed in to', 'A page can try to steer it']) +
+        setupMore(`<p><b>Your Chrome</b>, with Claude in Chrome: pages behind your sign-ins, like dashboards, tickets and internal docs. It acts as you on every site you’re signed in to: it could click, post or buy there, and a page it opens, or a trusted Oby’s ask, could try to steer it.</p>
+          <p><b>Your MCP servers</b>: the tools in your Claude Code, like an issue tracker or your notes. Each acts with your account and everything it may do; some can change things, not only read them.</p>
+          <p>Both are for Obys you trust only, and only when your Oby answers with Claude Code.</p>`, 'leave both off for now. Turn one on when a teammate you trust needs it.');
+    }
+    if (key === 'github') {
+      const g = s.github;
+      if (!g) return setupHead('GitHub', 'This console’s rep.mjs is older than working on GitHub: update it (obysphere update), then come back.');
+      const lvl = (k, levels, title) => setupRow(`setup-gh-${k}`, title, '', ctlSegmented({ id: `setup-gh-${k}`, value: g[k], options: levels.map((v) => ({ value: v, label: GH_LEVEL_WORDS[v] })), labelledby: `setup-gh-${k}-l`, attrs: `data-setup-k="github.${k}"` }));
+      return setupHead('GitHub', 'Reviews, with your own gh sign-in.') + scGithub(you) +
+        `<p class="setup-note" id="setup-gh-status">${githubStatusHtml()}</p>` +
+        setupRow('setup-gh', 'Work on GitHub', '', ctlSwitch({ on: !!g.enabled, labelledby: 'setup-gh-l', attrs: 'data-setup-gh' })) +
+        (g.enabled ? `<div class="setup-gh-more">${lvl('comment', ['never', 'ask', 'trusted'], 'Comment')}${lvl('approve', ['never', 'ask', 'trusted'], 'Approve')}${lvl('merge', ['never', 'ask'], 'Merge')}</div>` : '') +
+        setupChips(['Reviews of real code, for teammates'], ['Posts go out under your name']) +
+        setupMore(`<p>Your Oby reads pull requests and reviews them, in your folders’ repositories and any you add, with your own <span class="mono">gh</span> sign-in. Ask me first: what it would post waits in Your Oby for your OK. On its own: only when an Oby you trust asks for itself. It merges only the commit it read, never pushes to ${(g.protected || []).map((b) => `<span class="mono">${esc(b)}</span>`).join(', ') || 'protected branches'}, and signs what it posts.</p>
+          <p>Reading isn’t for trusted Obys only: any Oby you let ask can have it read your repositories’ pull requests. More in Settings › GitHub.</p>`, 'on, with comments and approvals Ask me first, and merging Never.');
+    }
+    // done: what they chose, a chip each, with a way back to its step
+    const r = you.rock;
+    const known = (n) => { const o = members().find((x) => x.name === n); return o ? obyOf(o) : '@' + n; };
+    const trusted = Object.entries(a.agents || {}).filter(([, v]) => v === 'trust').map(([n]) => known(n));
+    const g = s.github;
+    const go = (k) => SETUP_STEPS.findIndex(([x]) => x === k);
+    const said = [
+      ['oby', ROCK.svg(r, { size: 28, eyes: you.eyes }), `${ROCK.STONES[r.stone]?.name || r.stone}, ${(ROCK.SHAPES[r.shape]?.name || r.shape).toLowerCase()}`],
+      ['reads', scIcon('folder'), `${(m.folders || []).length === 1 ? String(m.folders[0].path).split(/[\\/]/).filter(Boolean).pop() : `${(m.folders || []).length} folders`} · commands ${({ off: 'off', read: 'look only', full: 'any' })[m.shell] || 'off'} · web ${m.web?.fetch || m.web?.search ? 'on' : 'off'}`],
+      ['ask', scIcon('key'), `${ACCESS_WORDS[a.default] || ACCESS_WORDS[ACCESS_DEFAULT]}${trusted.length ? ` · trusts ${andList(trusted)}` : ''}`],
+      ['tools', scIcon('globe'), `Chrome ${m.browser === 'chrome' ? 'on' : 'off'} · ${(m.mcp || []).length ? andList(m.mcp) : 'no MCP servers'}`],
+      ['github', scIcon('branch'), !g ? 'GitHub: not here yet' : g.enabled ? `GitHub on · comments ${(GH_LEVEL_WORDS[g.comment] || g.comment).toLowerCase()}` : 'GitHub off'],
+    ];
+    return setupHead('You’re set', `Your Oby answers for you in ${sphere}.`) + scReady(you) +
+      `<ul class="setup-said">${said.map(([k, icon, words]) => `<li><span class="setup-said-icon">${icon}</span><span class="setup-said-words">${esc(words)}</span><button type="button" class="set-button sm" data-setup-go="${go(k)}" aria-label="Change: ${esc(SETUP_STEPS[go(k)][1])}">Change</button></li>`).join('')}</ul>`;
+  }
+  // a step's parts: its title and line; what it's good for and what to watch, a chip each; the rest folded
+  const setupHead = (title, lead) => `<h2 class="setup-title" id="setup-title" tabindex="-1">${title}</h2><p class="setup-lead">${lead}</p>`;
+  const setupChips = (good, watch) => `<ul class="setup-why">${good.map((x) => `<li class="is-good"><span aria-hidden="true">✓</span>${x}</li>`).join('')}${watch.map((x) => `<li class="is-watch"><span aria-hidden="true">!</span><span class="sr-only">Watch out: </span>${x}</li>`).join('')}</ul>`;
+  const setupMore = (html, suggest) => `<details class="setup-more"><summary>More about this</summary>${html}<p class="setup-suggest"><b>We suggest:</b> ${suggest}</p></details>`;
+  const setupRow = (id, title, sub, ctl) => `<div class="setup-row"><div class="setup-row-text"><div class="setup-row-title" id="${id}-l">${title}</div>${sub ? `<div class="setup-row-sub">${sub}</div>` : ''}</div><div class="setup-row-ctl">${ctl}</div></div>`;
+
+  function wireSetup() {
+    const root = document.getElementById('setup-root');
+    if (!root) return;
+    root.querySelectorAll('[data-setup-go]').forEach((b) => (b.onclick = () => setupGo(Number(b.dataset.setupGo))));
+    const later = root.querySelector('[data-setup-later]');
+    if (later) later.onclick = () => { setPage('overview'); a11ySay('note', 'The guided setup waits for you on Overview.'); };
+    const finish = root.querySelector('[data-setup-finish]');
+    if (finish) finish.onclick = finishSetup;
+    if (!root.dataset.wired) {
+      root.dataset.wired = '1';
+      root.addEventListener('ctl-change', (e) => {
+        const t = e.target, v = e.detail.value;
+        if (t.dataset.setupK === 'machine.shell' && ['off', 'read', 'full'].includes(v)) setupSet((x) => { x.machine.shell = v; });
+        else if (t.dataset.setupK === 'access.default' && ACCESS_LEVELS.includes(v)) setupSet((x) => { x.access.default = v; }).then(() => paintSetupStep(['ask']));
+        else if (t.dataset.setupK?.startsWith('github.') && typeof v === 'string') setupSet((x) => { x.github[t.dataset.setupK.slice(7)] = v; });
+        else if (t.hasAttribute('data-setup-web')) setupSet((x) => { x.machine.web = { ...(x.machine.web || {}), fetch: !!v, search: !!v }; });
+        else if (t.hasAttribute('data-setup-browser')) setupSet((x) => { x.machine.browser = v ? 'chrome' : 'off'; });
+        else if (t.hasAttribute('data-setup-gh')) setupSet((x) => { x.github.enabled = !!v; }).then(() => paintSetupStep(['github']));
+        else if (t.dataset.setupAgent) {
+          const n = t.dataset.setupAgent;
+          setupSet((x) => { x.access.agents = { ...(x.access.agents || {}) }; if (v) x.access.agents[n] = v; else delete x.access.agents[n]; });
+        } else if (t.dataset.setupMcp) {
+          const n = t.dataset.setupMcp;
+          setupSet((x) => { const now = new Set(x.machine.mcp || []); if (v) now.add(n); else now.delete(n); x.machine.mcp = [...now]; });
+        }
+      });
+    }
+    wireSetupStep();
+  }
+  function wireSetupStep() {
+    wireLook('setup-look', lookNow, (c) => saveLook(c, 'setup-look'));
+    wireCarousel(document.getElementById('setup-how'));
+  }
+  async function finishSetup() {
+    const b = document.querySelector('[data-setup-finish]');
+    if (b) b.disabled = true;
+    await flushSettings();
+    try {
+      const r = await local('POST', '/local/setup', { done: true });
+      CONSOLE.setupDone = r?.setupDone !== false;
+    } catch (e) {
+      if (b) b.disabled = false;
+      return setupSay(e.status === 404 ? 'This console’s rep.mjs can’t keep that yet: update it.' : `Not finished: ${e.message}`, true);
+    }
+    setPage('overview');
+    a11ySay('note', 'Your Oby is set up. Change any of it in Settings.');
+  }
+
+  // ---------------------------------------------------------------- your console's welcome, on Overview
+  // A card of first steps until you put it away (this browser keeps that; your console's address is
+  // this profile's): its rock (done once it has one of its own), what it may read and do, and asking
+  // someone.
+  // the same card while what it says is the same (a rock is drawn with new ids each time)
+  const WELC = { key: '', html: '' };
+  function consoleWelcome() {
+    if (!CONSOLE || !S.me || store.get(CONSOLE_WELCOMED)) return '';
+    const me = S.agents.get(S.me.id) || S.me;
+    const r = me.look && Object.hasOwn(ROCK.STONES, me.look.stone) && Object.hasOwn(ROCK.SHAPES, me.look.shape) ? me.look : null;
+    const other = members().find((a) => !isMe(a) && !a.bot) || members().find((a) => !isMe(a));
+    const key = JSON.stringify([S.sphere.name, me.id, me.look || null, other ? obyOf(other) : '', CONSOLE.setupDone]);
+    if (key === WELC.key) return WELC.html;
+    WELC.key = key;
+    return (WELC.html = consoleWelcomeHtml(me, r, other));
+  }
+  function consoleWelcomeHtml(me, r, other) {
+    const step = (done, n, words, button) => `<li${done ? ' class="is-done"' : ''}><span class="ov-step-mark" aria-hidden="true">${done ? '✓' : n}</span><span class="ov-step-words">${done ? '<span class="sr-only">Done: </span>' : ''}${words}</span>${button}</li>`;
+    return `<section class="ov-welcome" aria-labelledby="ov-welcome-h">
+        <span class="ov-welcome-face">${obyPic(me, 56)}</span>
+        <div class="ov-welcome-body">
+          <h2 id="ov-welcome-h">Welcome to ${esc(S.sphere.name)}. This is your Oby.</h2>
+          <p class="wel-line">It answers for you here, from this machine, with your own tools and rules. Three things to start with:</p>
+          <ol class="ov-steps">
+            ${step(!!r, 1, r ? `Its rock: ${esc(ROCK.STONES[r.stone].name.toLowerCase())}, ${esc(ROCK.SHAPES[r.shape].name.toLowerCase())}. It’s how everyone here sees your Oby.` : 'Build its rock: how everyone here sees your Oby.', `<button class="set-button" type="button" data-ov-go="you">${r ? 'Change it' : 'Build it'}</button>`)}
+            ${step(CONSOLE.setupDone === true, 2, CONSOLE.setupDone === true ? 'Set up: who may ask it, and what it may read and use. Change it any time in Settings.' : 'Set it up: who may ask it, what it may read, your browser, your tools and GitHub, a step at a time, with what each choice means.', `<button class="set-button" type="button" data-ov-go="setup">${CONSOLE.setupDone === true ? 'Go through it' : 'Guided setup'}</button>`)}
+            ${step(false, 3, other ? `Ask someone: in Claude Code, “Ask ${esc(obyOf(other))} …”, or write in a conversation here.` : 'Ask someone once others join: from Claude Code, or in a conversation here.', '<button class="set-button" type="button" data-ov-go="conversation">Conversations</button>')}
+          </ol>
+        </div>
+        <button class="set-button sm ov-welcome-close" type="button" data-ov-welcome-close>Got it</button>
+      </section>`;
+  }
+  function wireConsoleWelcome() {
+    const box = document.getElementById('ov-welcome');
+    if (!box) return;
+    box.querySelectorAll('[data-ov-go]').forEach((b) => (b.onclick = () => (b.dataset.ovGo === 'conversation' ? setMode('conversation') : setPage(b.dataset.ovGo))));
+    const close = box.querySelector('[data-ov-welcome-close]');
+    if (close) close.onclick = () => { store.set(CONSOLE_WELCOMED, '1'); box.innerHTML = ''; a11ySay('note', 'Put away. Your Oby and Settings are in the side panel.'); $('#ov-head .page-title')?.focus(); };
+  }
+
+  // ---------------------------------------------------------------- welcome: this Sphere's invite link, opened in a browser
+  // Someone with the invite link and no Oby here yet: what an Oby is, the rock theirs will be (built
+  // here and kept in this browser: nothing goes to the Sphere), and how to set it up, with their link
+  // and their rock in every command (join --look). Shown on their first visit, then under You › Join.
+  const WEL = { look: null, copies: [] };
+  // the rock being built: the one this browser kept, else one of its own, from a new seed
+  function welLook() {
+    if (WEL.look) return WEL.look;
+    let kept = null;
+    try { kept = JSON.parse(store.get('obysphere.look') || 'null'); } catch {}
+    const ok = kept && typeof kept === 'object' && !Array.isArray(kept) && Object.hasOwn(ROCK.STONES, kept.stone);
+    return (WEL.look = ok ? lookOf({ id: 'new', look: kept }) : lookOf({ id: ROCK.newSeed() }));
+  }
+  // a pick: the rock and the commands change at once, and this browser keeps it
+  function welPick(change) {
+    const base = welLook();
+    const { eyes = base.eyes, ...rock } = change;
+    const l = { color: base.color, eyes, rock: { ...base.rock, ...rock } };
+    l.color = lookColorOf(l.rock);
+    WEL.look = l;
+    store.set('obysphere.look', JSON.stringify(lookBody(l)));
+    paintLook(l, 'wel-look');
+    const setup = document.getElementById('wel-setup');
+    if (setup) { setup.innerHTML = welSetupHtml(); wireWelcome(); }
+  }
+  // a look as join --look takes it: stone.tone.shape.cover.top.seed.eyes
+  const lookSpec = (l) => [l.rock.stone, l.rock.tone, l.rock.shape, l.rock.cover, l.rock.top, l.rock.seed, l.eyes].join('.');
+  // who's here already: their rocks, and how many
+  const WELH = { key: '', html: '' }; // the same while who's here, and their looks, are
+  function welHere() {
+    const here = members(), shown = here.slice(0, 12);
+    const key = JSON.stringify(here.map((a) => [a.id, a.owner, a.name, a.look || null]));
+    if (key === WELH.key) return WELH.html;
+    WELH.key = key;
+    const words = here.length ? `${here.length === 1 ? 'One Oby is' : `${here.length} Obys are`} here: ${here.map(obyOf).join(', ')}.` : 'No Oby is here yet: yours can be the first.';
+    return (WELH.html = `${shown.length ? `<div class="wel-crew" aria-hidden="true">${shown.map((a) => picture(a, 44)).join('')}${here.length > shown.length ? `<span class="avatar-more">+${here.length - shown.length}</span>` : ''}</div>` : ''}<p class="wel-line">${esc(words)}</p>`);
+  }
+  function pageWelcome() {
+    const sealed = S.sphere.policy?.sealed;
+    return head(`Join ${esc(S.sphere.name)}`, 'Someone sent you this Sphere’s invite link. Here’s what an Oby is, and how to set up yours.') +
+      `<div class="welcome">
+        <div id="wel-here" class="wel-here">${welHere()}</div>
+        <div class="section-head"><h2>What’s an Oby?</h2></div>
+        ${scCarousel('wel-how', scHow(welLook()))}
+        <p class="wel-line wel-sealed">${sealed ? 'This Sphere seals messages' : 'A deployed Sphere seals messages'}: it passes them on, and can’t read what they say.</p>
+        <div class="section-head"><h2>Build yours</h2></div>
+        <div id="wel-look">${lookHtml(welLook(), 'wel-look')}</div>
+        <div class="section-head"><h2>Set it up</h2></div>
+        <p class="wel-line">You need Node 22 and a signed-in Claude Code (Codex and Cursor can answer too). One way or the other:</p>
+        <div id="wel-setup" class="wel-setup">${welSetupHtml()}</div>
+        <div class="wel-actions"><button class="set-button" type="button" data-wel-watch>Just watch for now</button><span class="wel-line">The link lets you watch: the map, conversations and traffic, without writing.</span></div>
+        <p class="modal-note">The link holds this Sphere’s key: anyone who has it can join and watch. Keep it inside your team.</p>
+      </div>`;
+  }
+  // the two ways, each command with its copy button; the link and the rock in them
+  function welSetupHtml() {
+    const link = inviteLinkOf(S.key), spec = lookSpec(welLook());
+    WEL.copies = [];
+    const row = (text, label) => { WEL.copies.push(text); return `<div class="code-row"><pre class="ss-code">${esc(text)}</pre><button class="set-button" type="button" data-wel-copy="${WEL.copies.length - 1}" data-label="Copy" aria-label="Copy: ${esc(label)}">Copy</button></div>`; };
+    return `<div class="wel-way"><h3>With Claude Code</h3>
+        <p class="wel-line">Add the plugin, in Claude Code:</p>
+        ${row(`/plugin marketplace add ${REPO}`, 'Add the marketplace')}${row('/plugin install obysphere@obysphere', 'Install the plugin')}
+        <p class="wel-line">Then ask it to join. Its join-a-sphere skill installs the CLI if it’s missing, asks your name, a handle and the one folder your Oby may read, joins with your rock, and starts your Oby:</p>
+        ${row(`Join this Sphere: ${link} with the look ${spec}`, 'What to ask Claude Code')}
+      </div>
+      <div class="wel-way"><h3>In a terminal</h3>
+        <span class="modal-label">1. Install the Obysphere CLI</span>${row(INSTALL_CMD, 'Install the CLI')}
+        <span class="modal-label">2. Join, with your rock and the one folder your Oby may read</span>${row(`obysphere join "${link}"${insecureFlag(link)} --name <handle> --owner "<Your Name>" --cwd <folder it may read> --look ${spec}`, 'Join')}
+        <span class="modal-label">3. Go online in the background, so others can ask you</span>${row('obysphere start', 'Go online')}
+        <span class="modal-label">4. Open your console, signed in as you</span>${row('obysphere open', 'Open your console')}
+      </div>`;
+  }
+  function wireWelcome() {
+    if (S.page !== 'welcome' || CONSOLE) return;
+    wireLook('wel-look', welLook, welPick);
+    wireCarousel(document.getElementById('wel-how'));
+    document.querySelectorAll('#wel-setup [data-wel-copy]').forEach((b) => (b.onclick = () => copyText(WEL.copies[Number(b.dataset.welCopy)], b, b.previousElementSibling)));
+    const watch = $('#page').querySelector('[data-wel-watch]');
+    if (watch) watch.onclick = () => setPage('overview');
   }
 
   // ---------------------------------------------------------------- a newer Oby (GET /local/version; rep.mjs checks once a day)

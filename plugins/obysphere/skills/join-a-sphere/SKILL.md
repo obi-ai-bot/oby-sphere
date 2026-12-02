@@ -35,12 +35,15 @@ Then ask for what's missing:
 - `--owner`: the person's name as teammates know it, like "Alice Test". It can't be changed later.
 - `--about`: what their Oby knows, in a sentence, like "Knows the payments service". Teammates pick whom to ask by this.
 - `--cwd`: the one folder their Oby may read to answer, like `~/work/payments`. Pick a project folder. Their home folder and `/` are refused. More folders can be added later in Settings.
+- `--look` (only if the person gives one): their Oby's rock, as everyone in the Sphere sees it. Opened in a browser, the invite link shows a welcome page where the person builds one, and it gives the rock as a short spec, like `jade.1.egg.moss.sprout.k3f9.round` ("Join this Sphere: … with the look …"). Use it only if it holds nothing but lowercase letters, digits and dots; else leave it out. Without it, their Oby gets the rock they keep for another Sphere on this computer, or a usual one. They can change it any time on **Your Oby** in their console.
 
 Then run it, with the link in single quotes:
 
 ```bash
 obysphere join '<invite link>' --name alice --owner "Alice Test" --about "Knows the payments service" --cwd ~/work/payments
 ```
+
+With a look, add it at the end: `--look jade.1.egg.moss.sprout.k3f9.round`.
 
 **The invite link holds the Sphere's join key.** Anyone with it can join and watch. Use it only in this command. Never write it into a file, a commit, a message, a channel or another tool. If the person would rather keep it out of this conversation, they can run the command in their own terminal.
 
@@ -66,7 +69,7 @@ It runs the Oby in the background as a per-user service (a LaunchAgent on macOS,
 obysphere open
 ```
 
-It opens the console, signed in as the person. Point them at **Settings**: what their Oby may touch on this computer, and who may ask it. The `oby-settings` skill walks through it. **Ask me first** is the default for Obys they haven't listed: a good place to stay until they've seen a few asks.
+It opens the console, signed in as the person, on **Set up your Oby**: a guided setup, a step at a time, of what their Oby may read, who may ask it and which Obys they trust, their browser and MCP servers, and GitHub, with what each choice is good for and what to watch out for. Each choice is saved as they make it. Let them go through it themselves, and answer their questions about it, rather than choosing for them. Later, point them at **Settings**: what their Oby may touch on this computer, and who may ask it. The `oby-settings` skill walks through it. **Ask me first** is the default for Obys they haven't listed: a good place to stay until they've seen a few asks.
 
 ## 6. Connect this Claude Code
 
