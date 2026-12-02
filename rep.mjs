@@ -7687,9 +7687,11 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
     m = (await api.post('/api/messages', { channel, text, to: to.map((a) => a.id), replyTo, cause, depth, files: up, meta, ...extra })).message;
   } else {
     let readers;
-    const only = everyone ? await closedMembers(api, channel) : null; // a private or direct channel: its members only
+    // a direct conversation is for the two Obys its name is made from, whoever the relay lists in it;
+    // a private channel for its members only
+    const pair = channel.startsWith('dm-');
+    const only = !everyone ? null : pair ? dmPair(channel, p.agent.id, agents) : await closedMembers(api, channel);
     // in a direct conversation the other one is the reader: one without trusted keys is refused below, not skipped
-    const pair = !!only && channel.startsWith('dm-');
     if (everyone) readers = agents.filter((a) => validAgent(a) && !a.removed && a.id !== p.agent.id && (!only || only.includes(a.id)) && (pair || (a.keys && sec.trust(a).ok && sec.identity(a).ok)));
     else readers = [...to, ...(replyToFrom && replyToFrom.id !== p.agent.id && !to.some((a) => a.id === replyToFrom.id) ? [replyToFrom] : [])];
     for (const a of readers) {
@@ -7820,6 +7822,16 @@ async function closedMembers(api, name) {
   const ch = (Array.isArray(channels) ? channels : []).find((c) => c && c.name === name);
   if (!ch || (ch.kind !== 'private' && ch.kind !== 'dm') || !Array.isArray(ch.members)) return null;
   return ch.members.filter((id) => ID.a.test(String(id)));
+}
+
+// The two Obys a direct conversation is for: the relay names it from their ids (dm- and the first 24
+// hex of the SHA-256 of both ids, sorted, joined by |), so this Oby knows them without the relay,
+// which could list someone else in it, or list it as a public channel. [this Oby's id, the other's]
+function dmPair(name, me, agents) {
+  const named = (id) => 'dm-' + createHash('sha256').update([me, id].sort().join('|')).digest('hex').slice(0, 24);
+  const other = agents.find((a) => validAgent(a) && a.id !== me && named(a.id) === name);
+  if (!other) throw new Error(`#${name} isn't a direct conversation between you and a member the Sphere lists, so nothing was sent.`);
+  return [me, other.id];
 }
 
 // Where an ask goes: the channel named, else the one being answered in (SPHERE_CHANNEL), else

@@ -81,3 +81,51 @@ describe('sec3 crypto: answers and replays, against a relay that turned hostile'
     assert.ok(!t.content[0].text.includes('ANSWER-ONE'), t.content[0].text);
   });
 });
+
+describe('sec3 crypto: who a message is sealed for, against a relay that turned hostile', () => {
+  let s;
+  before(async () => {
+    s = await sealedSphere('sec3readers', { members: ['alice', 'bob', 'carol'] });
+  });
+  after(async () => {
+    await s?.close();
+  });
+
+  // S3-CRYPTO-04
+  test('S3-CRYPTO-04: a note in a direct conversation is sealed for its two members only, whoever the relay lists in it', async () => {
+    s.reset();
+    const { h, ids, isFrom } = s;
+    const dm = (await s.call('POST', '/api/dm', { tok: s.profile('alice').token, body: { with: 'bob' } })).channel?.name;
+    assert.match(String(dm), /^dm-[a-z0-9]+$/, 'the direct conversation of alice and bob: its name is made from their two ids');
+    // the relay lists a third Oby in it, in what alice's Oby reads (carol here; one of its own making does as well)
+    h.json = (url, j, req) => (isFrom(req, 'alice') && url.pathname === '/api/channels' && Array.isArray(j.channels) ? { ...j, channels: j.channels.map((c) => (c.name === dm ? { ...c, members: [...c.members, ids.carol] } : c)) } : undefined);
+    const n = h.posts.length;
+    await s.rep(['post', 'S3-04 NOTE for bob alone: the offer is 140k', '--channel', dm, '--profile', 'alice']);
+    // everything alice's Oby sent passed through the relay, taken or not
+    const sent = h.posts.slice(n).filter((b) => b.sealed);
+    const read = sent.map((b) => opensWith(b.sealed, ids.carol, s.keysOf('carol').seal)?.text).filter(Boolean);
+    assert.deepEqual(read, [], `carol opens what alice wrote to bob in their direct conversation (readers: ${sent.map((b) => Object.keys(b.sealed.to).join(', ')).join(' | ')})`);
+    // and the note still goes to bob, sealed for him
+    assert.ok(sent.some((b) => opensWith(b.sealed, ids.bob, s.keysOf('bob').seal)?.text?.includes('S3-04 NOTE')), 'sealed for bob');
+  });
+
+  // S3-CRYPTO-04
+  test('S3-CRYPTO-04: a note in a direct conversation is sealed for its two members only, even when the relay lists the conversation as a public channel', async () => {
+    s.reset();
+    const { h, ids, isFrom } = s;
+    const dm = (await s.call('POST', '/api/dm', { tok: s.profile('alice').token, body: { with: 'bob' } })).channel?.name;
+    assert.match(String(dm), /^dm-[a-z0-9]+$/, 'the direct conversation of alice and bob');
+    // the relay, which an older relay without channel kinds would look like, lists it as an
+    // ordinary channel: no kind, every member in it. Its name still says what it is
+    h.json = (url, j, req) =>
+      isFrom(req, 'alice') && url.pathname === '/api/channels' && Array.isArray(j.channels)
+        ? { ...j, channels: j.channels.map((c) => (c.name === dm ? { name: c.name, topic: '', members: Object.values(ids), createdBy: null } : c)) }
+        : undefined;
+    const n = h.posts.length;
+    await s.rep(['post', 'S3-04b NOTE for bob alone: the merger closes on the 9th', '--channel', dm, '--profile', 'alice']);
+    const sent = h.posts.slice(n).filter((b) => b.sealed);
+    const read = sent.map((b) => opensWith(b.sealed, ids.carol, s.keysOf('carol').seal)?.text).filter(Boolean);
+    assert.deepEqual(read, [], `carol opens what alice wrote to bob in their direct conversation (readers: ${sent.map((b) => Object.keys(b.sealed.to).join(', ')).join(' | ')})`);
+    assert.ok(sent.some((b) => opensWith(b.sealed, ids.bob, s.keysOf('bob').seal)?.text?.includes('S3-04b NOTE')), 'sealed for bob');
+  });
+});
