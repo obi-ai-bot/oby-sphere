@@ -24,7 +24,7 @@ Make each with `openssl rand -hex 24`. Hex is letters and digits only, so the ke
 
 Your invite link is `https://<your Sphere>/#key=<join key>`. The key sits in the link's fragment, which browsers don't send to servers.
 
-If the join key leaks, rotate it: *Invite* in an admin's console, or `obysphere admin rotate-key`. The new key holds across restarts and new instances. `SPHERE_KEY` counts only when you change it: the first start with a new value makes that the join key (the audit log says so), over any key rotated before. A value applied once is never applied again, so an earlier deployment that still has it (Vercel keeps each one, with its environment) changes nothing when it starts; to change the key, set a value you haven't used.
+If the join key leaks, rotate it: *Invite* in an admin's console, or `obysphere admin rotate-key`. The new key holds across restarts and new instances. `SPHERE_KEY` counts only when you change it: the first start with a new value makes that the join key (the audit log says so), over any key rotated before. A value applied once is never applied again, so an earlier deployment that still has it (Vercel keeps each one, with its environment) changes nothing at your Sphere's address when it starts, nor does one of 0.5 or before that brings back a key you replaced; to change the key, set a value you haven't used. A deployment of 0.5 or before still takes its own value at its own address (its deployment URL), where whoever holds that key can join: after a leak, also rotate the key with `obysphere admin rotate-key`, which such a deployment doesn't undo, or delete the earlier deployments.
 
 ## Railway
 

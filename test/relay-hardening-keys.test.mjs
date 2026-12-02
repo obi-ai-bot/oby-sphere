@@ -79,10 +79,12 @@ describe('on the fs store with SPHERE_KEY set', () => {
     const dir = path.join(T.dir, 'older');
     let R = await relay({ SPHERE_DATA: dir }, { tmp: T.dir, procs });
     await R.stop();
-    // as an older relay wrote it: no record of which SPHERE_KEY was applied
+    // as an older relay wrote it: no record of which SPHERE_KEY was applied (nor of the values this
+    // version applied, which it keeps from its first start: S3-R3-CHAINS-01)
     const file = path.join(dir, 'sphere.json');
     const snap = JSON.parse(fs.readFileSync(file, 'utf8'));
     delete snap.sphere.envKeyHash;
+    delete snap.sphere.envKeyHashes;
     assert.equal(snap.sphere.keyHash, sha(KEY));
     fs.writeFileSync(file, JSON.stringify(snap), { mode: 0o600 });
     R = await relay({ SPHERE_DATA: dir }, { tmp: T.dir, procs });
@@ -90,6 +92,7 @@ describe('on the fs store with SPHERE_KEY set', () => {
     assert.equal((await rotations(R.base)).length, 0, 'the same key: no event');
     await R.stop();
     delete snap.sphere.envKeyHash;
+    delete snap.sphere.envKeyHashes;
     snap.sphere.keyHash = sha('a-key-rotated-before-the-upgrade-0123');
     fs.writeFileSync(file, JSON.stringify(snap), { mode: 0o600 });
     R = await relay({ SPHERE_DATA: dir }, { tmp: T.dir, procs });

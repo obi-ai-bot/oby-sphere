@@ -254,13 +254,24 @@ function apply(op, liveEvents = true) {
       break;
     case 'sphere': {
       const before = S.sphere.keyHash;
-      // a join key the Sphere had and replaced, set again by an operation that isn't the environment's
-      // (envKeyHash) nor a rotation (a new key): a relay of 0.3 starting on this store writes its
-      // SPHERE_KEY back as the join key at every start, unaudited. Not taken, once a relay that knows
-      // better has started here (envKeyHash): before that, it was the rule
-      const back = !!S.sphere.envKeyHash && !op.fields?.envKeyHash && !!op.fields?.keyHash && op.fields.keyHash !== before && (S.sphere.retiredKeyHashes || []).includes(op.fields.keyHash);
-      const { keyHash: _back, ...rest } = op.fields || {};
-      Object.assign(S.sphere, sphereRecord({ ...S.sphere, ...(back ? rest : op.fields) }));
+      const f = op.fields || {};
+      const retired = S.sphere.retiredKeyHashes || [];
+      // A join key the Sphere had and replaced, set again by an older relay starting on this store,
+      // isn't taken. 0.3 writes its SPHERE_KEY back as the join key at every start, unaudited: refused
+      // once a relay that knows envKeyHash has started here (before that, it was the rule). 0.4 and 0.5
+      // write theirs, with it as envKeyHash, whenever it differs from the value they last applied, and on
+      // Vercel an earlier deployment keeps the value it was deployed with and starts on any request:
+      // refused once this version has started here (envKeyHashes), and with it the earlier value they'd
+      // make the environment's (a new one is kept with the others). This version's own operations are
+      // taken: a rotation's key is new, and the environment's value one never applied before
+      const v3 = !f.envKeyHash && !f.envKeyHashes;
+      const v45 = !!f.envKeyHash && !f.envKeyHashes && !!S.sphere.envKeyHashes;
+      const back = (v3 ? !!S.sphere.envKeyHash : v45) && !!f.keyHash && f.keyHash !== before && retired.includes(f.keyHash);
+      const envBack = v45 && f.envKeyHash !== S.sphere.envKeyHash && (back || retired.includes(f.envKeyHash) || S.sphere.envKeyHashes.includes(f.envKeyHash));
+      const { keyHash: _k, envKeyHash: _e, ...rest } = f;
+      const kept = { ...(f.keyHash && !back ? { keyHash: f.keyHash } : {}), ...(f.envKeyHash && !envBack ? { envKeyHash: f.envKeyHash } : {}) };
+      if (v45 && kept.envKeyHash && kept.envKeyHash !== S.sphere.envKeyHash) kept.envKeyHashes = [...S.sphere.envKeyHashes, kept.envKeyHash];
+      Object.assign(S.sphere, sphereRecord({ ...S.sphere, ...rest, ...kept }));
       if (S.sphere.keyHash !== before && before) S.sphere.retiredKeyHashes = [...(S.sphere.retiredKeyHashes || []).filter((h) => h !== before), before].slice(-RETIRED_KEYS_KEPT);
       // a new join key: viewers who came in with the old one are out
       if (liveEvents && S.sphere.keyHash !== before) for (const st of [...streams]) if (st.role === 'viewer' && !st.admin && st.keyHash !== S.sphere.keyHash) endStream(st);
@@ -889,7 +900,7 @@ function fsStore() {
         const key = CFG.key || token(16);
         const adminKey = CFG.adminKey || 'adm_' + token(24);
         if (!CFG.key || !CFG.adminKey) generated = { key, adminKey };
-        snap = { sphere: { name: CFG.name || 'Obysphere', key, adminKey, createdAt: now(), ...(CFG.key ? { envKeyHash: sha(String(CFG.key)) } : {}) } };
+        snap = { sphere: { name: CFG.name || 'Obysphere', key, adminKey, createdAt: now(), ...(CFG.key ? { envKeyHash: sha(String(CFG.key)), envKeyHashes: [sha(String(CFG.key))] } : {}) } };
       }
       if (legacyKeys && !fs.existsSync(KEYS) && !CFG.adminKey) writeKeysFile(KEYS, snap.sphere.key, snap.sphere.adminKey);
       const plainAdmin = snap.sphere.adminKey;
@@ -1718,7 +1729,7 @@ function redisStore() {
             if (S.sphere) return;
             b.push({
               t: 'init',
-              sphere: { name: CFG.name || 'Obysphere', keyHash: sha(String(CFG.key)), envKeyHash: sha(String(CFG.key)), adminKeyHash: sha(String(CFG.adminKey)), createdAt: now() },
+              sphere: { name: CFG.name || 'Obysphere', keyHash: sha(String(CFG.key)), envKeyHash: sha(String(CFG.key)), envKeyHashes: [sha(String(CFG.key))], adminKeyHash: sha(String(CFG.adminKey)), createdAt: now() },
               policy: { ...DEFAULT_POLICY, sealed: CFG.sealedDefault },
               paused: false,
             });
@@ -4657,7 +4668,7 @@ async function init() {
         fields.keyHash = envKey;
         b.audit('rotate', { actor: 'operator', detail: 'the join key was set from SPHERE_KEY at start: old invite links and viewers on the old key are out; members keep their tokens' });
       }
-    }
+    } else if (!S.sphere.envKeyHashes && applied.length) fields.envKeyHashes = applied; // this version started here: an older relay's earlier value isn't taken back (see apply)
     if (Object.keys(fields).length) b.push({ t: 'sphere', fields });
     const pol = {};
     if (CFG.maxFileBytes && CFG.maxFileBytes !== S.policy.maxFileBytes) pol.maxFileBytes = CFG.maxFileBytes;
