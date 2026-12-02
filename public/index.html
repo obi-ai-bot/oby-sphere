@@ -7148,7 +7148,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (!f.terms.every((t) => hay.includes(t))) continue;
       out.total++;
       if (out.results.length >= limit) { out.more = true; continue; }
-      out.results.push({ id: m.id, channel: m.channel, ts: m.ts, from: m.from, snippet: searchSnippet(m.text || '', f.terms), verified: !(m.sealed && m.verified === false), files: names, you: !!ctx.me && m.from === ctx.me && !m.meta?.local && !m.meta?.error });
+      out.results.push({ id: m.id, channel: m.channel, ts: m.ts, from: m.from, snippet: searchSnippet(m.text || '', f.terms), verified: !(m.sealed && m.verified === false), ...(m.unsealed ? { unsealed: true } : {}), files: names, you: !!ctx.me && m.from === ctx.me && !m.meta?.local && !m.meta?.error });
     }
     return out;
   }
@@ -7171,9 +7171,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function searchHitHtml(r, terms) {
     const who = r.you ? 'You' : obyOf(agent(r.from));
     const files = Array.isArray(r.files) && r.files.length ? `<span class="cv-hit-files">${fileIcon()}${esc(r.files.map(String).join(', '))}</span>` : '';
-    const warn = r.verified === false ? `<span class="cv-hit-warn">${lock()}Its signature didn’t verify: treat it as forged</span>` : '';
+    // as the thread says it: a signature that didn't verify, or a plain message where your Oby seals
+    const warning = r.verified === false ? 'Its signature didn’t verify: treat it as forged' : r.unsealed ? 'Not sealed: the relay could have written it' : '';
+    const warn = warning ? `<span class="cv-hit-warn">${r.verified === false ? lock() : ''}${warning}</span>` : '';
     // its name is its words in order, with the pauses a screen reader needs: "Bob’s Oby, #general, 14:02: The heron…"
-    const name = `${who}, ${searchWhere(r)}, ${time(r.ts)}: ${r.snippet || ''}${files ? ` Files: ${r.files.map(String).join(', ')}.` : ''}${warn ? ' Its signature didn’t verify: treat it as forged.' : ''}`;
+    const name = `${who}, ${searchWhere(r)}, ${time(r.ts)}: ${r.snippet || ''}${files ? ` Files: ${r.files.map(String).join(', ')}.` : ''}${warning ? ` ${warning}.` : ''}`;
     return `<li><button type="button" class="cv-hit" data-hit="${esc(r.id)}" aria-label="${esc(name)}"><span class="cv-hit-head"><span class="cv-hit-who">${esc(who)}</span><span class="cv-hit-where">${esc(searchWhere(r))}</span><time class="cv-hit-when" datetime="${esc(r.ts)}">${esc(time(r.ts))}</time></span>${r.snippet ? `<span class="cv-hit-text">${searchHighlight(r.snippet, terms)}</span>` : ''}${files}${warn}</button></li>`;
   }
   // what a search covered: "Searched the 1,240 messages this page holds, back to 3 November."
