@@ -146,7 +146,7 @@ Keep it up to date
   obysphere version | doctor
 
 Run a Sphere
-  obysphere server start [--port 4848] [--name "Our Sphere"] [--data ./data] [...]   here, in this terminal
+  obysphere server start [--port 4848] [--name "Our Sphere"] [--data <folder>] [...]   here, in this terminal
   obysphere server deploy vercel --project <name> [--scope <team>] [--name "<Sphere name>"]
   obysphere server deploy docker | railway                the exact steps
   obysphere server update [<name>]                        deploy the installed version again
@@ -1623,11 +1623,12 @@ async function activate(version, channel) {
   prune();
 }
 
-// only current and previous are kept
+// only current and previous are kept, and a version folder that holds a Sphere's data (its own
+// server.mjs started there): an update never removes a Sphere
 function prune() {
   const keep = new Set([linkName(path.join(APP_HOME, 'current')), linkName(path.join(APP_HOME, 'previous'))].filter(Boolean));
   for (const d of fs.readdirSync(APP_HOME, { withFileTypes: true }))
-    if (d.isDirectory() && VER.test(d.name) && !keep.has(d.name)) fs.rmSync(path.join(APP_HOME, d.name), { recursive: true, force: true });
+    if (d.isDirectory() && VER.test(d.name) && !keep.has(d.name) && !fs.existsSync(path.join(APP_HOME, d.name, 'data'))) fs.rmSync(path.join(APP_HOME, d.name), { recursive: true, force: true });
 }
 
 async function update() {
@@ -1693,13 +1694,30 @@ async function server() {
   die('usage: obysphere server start [flags] | deploy vercel|docker|railway | update [<name> | --docker <container>] | status [<name> | <url>]');
 }
 
-// server.mjs beside this file, in this terminal, with its own flags
+// server.mjs beside this file, in this terminal, with its own flags. From the installed app, the
+// Sphere's data folder is <app home>/data unless --data or SPHERE_DATA names one: never server.mjs's
+// own folder, a version folder, which `obysphere update` leaves behind and later removes
 function serverStart() {
-  const child = spawn(process.execPath, [path.join(APP_DIR, 'server.mjs'), ...argv.slice(2)], { stdio: 'inherit' });
+  const args = argv.slice(2);
+  if (runsInstalled() && !process.env.SPHERE_DATA && !args.some((a) => a === '--data' || a.startsWith('--data='))) args.push('--data', serverData());
+  const child = spawn(process.execPath, [path.join(APP_DIR, 'server.mjs'), ...args], { stdio: 'inherit' });
   child.on('error', (e) => die(`couldn't run server.mjs: ${e.message}`));
   process.on('SIGINT', () => {});
   for (const sig of ['SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
   child.on('exit', (code, signal) => process.exit(code ?? 128 + (os.constants.signals[signal] || 1)));
+}
+// <app home>/data. A Sphere started by an older `server start` keeps its data in a version folder:
+// moved here, once; with more than one, nothing is moved, and the owner says which
+function serverData() {
+  const dest = path.join(APP_HOME, 'data');
+  if (fs.existsSync(dest)) return dest;
+  const old = fs.readdirSync(APP_HOME).filter((v) => VER.test(v) && fs.existsSync(path.join(APP_HOME, v, 'data'))).map((v) => path.join(APP_HOME, v, 'data'));
+  if (old.length > 1) die(`Spheres started here before keep their data in ${old.join(' and ')}. Move the one you run to ${dest}, or start it with --data <its folder>.`);
+  if (old.length) {
+    fs.renameSync(old[0], dest);
+    say(dim(`The Sphere's data moved from ${old[0]} to ${dest}, where updates leave it.`));
+  }
+  return dest;
 }
 
 const serversDir = () => path.join(APP_HOME, 'servers');

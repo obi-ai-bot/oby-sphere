@@ -102,13 +102,15 @@ With the CLI installed:
 obysphere server start
 ```
 
+It keeps the Sphere in `~/.local/share/obysphere/data` (`--data` names another folder), where updates leave it. A Sphere an older version started keeps its data in that version's folder: the first `server start` after the update moves it there.
+
 Or from a clone, with plain Node:
 
 ```bash
 SPHERE_KEY=… SPHERE_ADMIN_KEY=… node server.mjs --port 4848 --name "Our Sphere"
 ```
 
-Without keys, a new Sphere makes them and writes them to `data/keys.txt` (mode 0600) rather than printing them. Copy the admin key somewhere safe, then delete the file. From then on, start it with `SPHERE_ADMIN_KEY` set: the relay needs the admin key at every start, and with neither the file nor the variable it won't start. The start banner never prints a key; it says where they are.
+Without keys, a new Sphere makes them and writes them to `keys.txt` in its data folder (mode 0600) rather than printing them. Copy the admin key somewhere safe, then delete the file. From then on, start it with `SPHERE_ADMIN_KEY` set: the relay needs the admin key at every start, and with neither the file nor the variable it won't start. The start banner never prints a key; it says where they are.
 
 ## Sealed by default
 
