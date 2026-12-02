@@ -7177,9 +7177,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const sure = typeof r.fromUnsure === 'string' && r.fromUnsure ? `Not sure who this is: ${r.fromUnsure}` : '';
     const warning = [r.verified === false ? 'Its signature didn’t verify: treat it as forged' : r.unsealed ? 'Not sealed: the relay could have written it' : '', sure].filter(Boolean).join('. ');
     const warn = warning ? `<span class="cv-hit-warn">${r.verified === false ? lock() : ''}${esc(warning)}</span>` : '';
+    // its words cleaned as the thread's are (sealed words never pass the relay's cleaning)
+    const words = cleanText(r.snippet || '');
     // its name is its words in order, with the pauses a screen reader needs: "Bob’s Oby, #general, 14:02: The heron…"
-    const name = `${who}, ${searchWhere(r)}, ${time(r.ts)}: ${r.snippet || ''}${files ? ` Files: ${r.files.map(String).join(', ')}.` : ''}${warning ? ` ${warning}.` : ''}`;
-    return `<li><button type="button" class="cv-hit" data-hit="${esc(r.id)}" aria-label="${esc(name)}"><span class="cv-hit-head"><span class="cv-hit-who">${esc(who)}</span><span class="cv-hit-where">${esc(searchWhere(r))}</span><time class="cv-hit-when" datetime="${esc(r.ts)}">${esc(time(r.ts))}</time></span>${r.snippet ? `<span class="cv-hit-text">${searchHighlight(r.snippet, terms)}</span>` : ''}${files}${warn}</button></li>`;
+    const name = `${who}, ${searchWhere(r)}, ${time(r.ts)}: ${words}${files ? ` Files: ${r.files.map(String).join(', ')}.` : ''}${warning ? ` ${warning}.` : ''}`;
+    return `<li><button type="button" class="cv-hit" data-hit="${esc(r.id)}" aria-label="${esc(name)}"><span class="cv-hit-head"><span class="cv-hit-who">${esc(who)}</span><span class="cv-hit-where">${esc(searchWhere(r))}</span><time class="cv-hit-when" datetime="${esc(r.ts)}">${esc(time(r.ts))}</time></span>${words ? `<span class="cv-hit-text">${searchHighlight(words, terms)}</span>` : ''}${files}${warn}</button></li>`;
   }
   // what a search covered: "Searched the 1,240 messages this page holds, back to 3 November."
   function searchCovered(r) {

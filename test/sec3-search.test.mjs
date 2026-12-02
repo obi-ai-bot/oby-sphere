@@ -281,4 +281,23 @@ describe('search in a sealed Sphere whose relay turned hostile, or where a membe
     if (!(/@carol\b/.test(row?.who || '') || row?.warning)) problems.push(`sphere_search tells the agent carol's words are @bob's, with no warning: ${JSON.stringify(row)}`);
     assert.deepEqual(problems, []);
   });
+
+  // rep.mjs writes what a terminal would act on as \u escapes when it prints the relay's JSON (admin
+  // audit export, 0.4.0); sealed words never pass the relay's cleaning, so `search --json` must too.
+  // S3-SEARCH-11
+  test('obysphere search --json prints no character a terminal would act on, whatever a member sealed', async (t) => {
+    // a C1 control (CSI, which starts a terminal's colour and cursor commands) and a direction override, by their code points
+    const csi = String.fromCodePoint(0x9b);
+    await sealedPost('carol', { text: `A shearwater ${csi}31mred alert${csi}0m and ${String.fromCodePoint(0x202e)}desrever${String.fromCodePoint(0x202c)} words.` });
+    const alice = await consoleFor(t, 'alice');
+    await loads(alice);
+    assert.equal((await alice.find('shearwater', { wait: true })).total, 1);
+    const cli = await s.rep(['search', 'shearwater', '--json', '--profile', 'alice']);
+    assert.equal(cli.code, 0, cli.out);
+    assert.match(cli.out, /shearwater/);
+    // the characters `admin audit export` escapes for a terminal (rep.mjs), as code point ranges
+    const ACTIVE = [[0x7f, 0x9f], [0x61c, 0x61c], [0x200e, 0x200f], [0x2028, 0x2029], [0x202a, 0x202e], [0x2066, 0x2069]];
+    const raw = [...cli.out].filter((c) => ACTIVE.some(([a, b]) => c.codePointAt(0) >= a && c.codePointAt(0) <= b));
+    assert.deepEqual(raw.map((c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`), [], 'control and direction characters reached the terminal as they are');
+  });
 });

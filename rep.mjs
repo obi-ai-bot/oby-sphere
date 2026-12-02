@@ -6586,7 +6586,9 @@ async function searchCmd() {
   } catch (e) {
     die(printable(e.message));
   }
-  if (opt.json) return console.log(JSON.stringify(r, null, 2));
+  // sealed words never pass the relay's cleaning: characters a terminal would act on are written as
+  // \u escapes, as `admin audit export` writes them (JSON.stringify escapes the others already)
+  if (opt.json) return console.log(JSON.stringify(r, null, 2).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0')));
   const bolden = process.stdout.isTTY ? (s) => `\x1b[1m${s}\x1b[0m` : (s) => s;
   const f = searchParse(q);
   const people = new Map((r.agents || []).filter(validAgent).map((x) => [x.id, x]));
