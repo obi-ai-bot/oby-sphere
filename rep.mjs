@@ -4749,7 +4749,7 @@ function readCursor(p) {
 }
 
 // ---- the console: GET /local/held { held: [{ id, from, channel, ts, heldAt, until, tries, kind, words }] }
-// (words: the ask's first 200 characters, opened here); POST { id, action: retry | drop }. Retry: tried
+// (words: the ask's first 200 characters, opened here, as its sender sent them, or none); POST { id, action: retry | drop }. Retry: tried
 // at the next look; drop: the asker reads "I can't answer this one right now".
 async function heldLocalApi(m, res, p, json) {
   const api = client(p);
@@ -4763,7 +4763,11 @@ async function heldLocalApi(m, res, p, json) {
           const { message } = await api.get(`/api/messages/${h.id}`);
           if (validMessage(message) && message.id === h.id) {
             const o = openFor(p, message, message.sealed ? await agentsOnce() : []);
-            if (o.readable) words = printable(o.text).slice(0, 200);
+            // its words only from the ask as your Oby held it (its sender, the same words: heldAgain
+            // answers no other), sealed and signed by its sender where this profile seals: the relay's
+            // own words, or another's message under its id, show none
+            const same = (!h.fromId || message.from === h.fromId) && (!h.env || envHash(message) === h.env);
+            if (o.readable && same && (o.sealed ? o.verified : !plainInSealed(p, message))) words = printable(o.text).slice(0, 200);
           }
         } catch {}
         return { id: h.id, from: h.from, channel: h.channel, ts: h.ts, heldAt: h.heldAt, until: h.until, tries: h.tries, kind: h.kind, words };

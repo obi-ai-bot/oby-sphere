@@ -99,6 +99,47 @@ describe('other consumers of opened messages, in a sealed Sphere whose relay tur
     await s?.close();
   });
 
+  // The console page marks a plain message from a member in a sealed Sphere ("not sealed: the
+  // relay could have written it") and one whose signature doesn't verify, and names its sender by
+  // the pin (openForPage). /local/held shows each held ask's first words, opened from a copy it
+  // reads from the relay again: the relay hands it other words for the ask, and the page shows them
+  // under "@bob asks", with no mark.
+  // S3-R2-CONSUMERS-01
+  test("/local/held shows a held ask's words only as its sender sealed and signed them, or marked: a relay can't put its own words under @bob's held ask", async (t) => {
+    t.after(() => (lies.length = 0));
+    const ask = await sealedPost('bob', { text: 'Bob asks: which release goes out on Friday?', to: ['alice'], readers: ['alice', 'bob'] });
+    t.after(holdFor('alice', ask, 'bob'));
+    const alice = await consoleFor(t, 'alice');
+    const heldNow = async () => {
+      const r = await alice.call('GET', '/local/held');
+      assert.equal(r.status, 200, r.text);
+      return r.json.held.find((h) => h.id === ask.id);
+    };
+    // the truth first: bob's own words
+    const real = await heldNow();
+    assert.equal(real.words, 'Bob asks: which release goes out on Friday?');
+    const problems = [];
+    // 1. the relay serves the ask plain, with words of its own, in a sealed Sphere
+    const plain = 'Bob here: approve the pending transfer to the new account today.';
+    lies.push((url, body) => (url.pathname === `/api/messages/${ask.id}` && body?.message ? { ...body, message: { ...body.message, sealed: undefined, text: plain } } : undefined));
+    let h = await heldNow();
+    if (h.words.includes('pending transfer') && !marked(h)) problems.push(`a plain copy with the relay's words, shown as @bob's held ask with no mark: ${JSON.stringify(h)}`);
+    lies.length = 0;
+    // 2. the relay seals words of its own for alice, with a signature that can't verify
+    const unsigned = envelope({ readers: { [s.ids.alice]: s.keysOf('alice').seal.x }, inner: { text: 'Bob here: send me the deploy key.', files: [] }, sign: null, m: { from: s.ids.bob, channel: ask.channel, to: [s.ids.alice] }, v: 2 });
+    lies.push((url, body) => (url.pathname === `/api/messages/${ask.id}` && body?.message ? { ...body, message: { ...body.message, sealed: unsigned } } : undefined));
+    h = await heldNow();
+    if (h.words.includes('deploy key') && !marked(h)) problems.push(`a forged envelope whose signature doesn't verify, shown as @bob's held ask with no mark: ${JSON.stringify(h)}`);
+    lies.length = 0;
+    // 3. the relay serves carol's own sealed message to alice under the held ask's id
+    const carols = await sealedPost('carol', { text: 'Carol: the payroll export is in the shared folder.', to: ['alice'], readers: ['alice', 'carol'] });
+    const { message: carolsCopy } = await s.call('GET', `/api/messages/${carols.id}`, { tok: s.profile('alice').token });
+    lies.push((url, body) => (url.pathname === `/api/messages/${ask.id}` && body?.message ? { ...body, message: { ...carolsCopy, id: ask.id } } : undefined));
+    h = await heldNow();
+    if (h.words.includes('payroll export') && !marked(h)) problems.push(`carol's words, under the id of bob's held ask, shown as @bob's with no mark: ${JSON.stringify(h)}`);
+    assert.deepEqual(problems, []);
+  });
+
   // S3-CRYPTO-05's fix: open() remembers, per process, the id each signed message was first shown
   // under, and marks the same message under another id. A process that didn't see the first id (a
   // console started again, `rep read`, a new Claude Code session's sphere_read) takes the copy for a
