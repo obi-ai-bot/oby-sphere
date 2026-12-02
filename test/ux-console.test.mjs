@@ -38,7 +38,7 @@ function sandbox(names, ctx = {}) {
 }
 
 describe('the audit log: search and filters', () => {
-  const { auditFilter } = sandbox(['AUDIT_GROUPS', 'auditFilter']);
+  const { auditFilter } = sandbox(['AUDIT_GROUPS', 'auditTypesOf', 'auditSince', 'auditFilter']);
   const at = (h, m = 0, day = 25) => new Date(2026, 10, day, h, m).toISOString(); // local time, Nov 2026
   const now = new Date(2026, 10, 25, 12, 0).getTime();
   const events = [
@@ -96,13 +96,13 @@ describe('the audit log: search and filters', () => {
     assert.equal(JSON.stringify(events), copy);
   });
 
-  test('Export says what it exports: what is shown, or everything', () => {
+  test('Export says what it exports: what matches, or everything', () => {
     const ctx = { AU: { q: '', type: 'all', member: '', time: 'all' } };
     const f = sandbox(['auditFiltering', 'auditExportLabel'], ctx);
     assert.equal(f.auditExportLabel(), 'Export all');
     for (const change of [{ q: 'bob' }, { type: 'traffic' }, { member: 'a_bob' }, { time: 'hour' }]) {
       Object.assign(ctx.AU, { q: '', type: 'all', member: '', time: 'all' }, change);
-      assert.equal(f.auditExportLabel(), 'Export shown', JSON.stringify(change));
+      assert.equal(f.auditExportLabel(), 'Export matches', JSON.stringify(change));
     }
     Object.assign(ctx.AU, { q: '   ', type: 'all', member: '', time: 'all' });
     assert.equal(f.auditExportLabel(), 'Export all', 'spaces are no search');
@@ -110,7 +110,7 @@ describe('the audit log: search and filters', () => {
 
   test('Export all pages through the log, a request at a time; the filters are our own dropdowns', () => {
     const exp = pick('exportAudit');
-    assert.match(exp, /\/api\/audit\?after=\$\{after\}&limit=1000/, 'it asks for the events after the last one it has');
+    assert.match(exp, /q\.set\('limit', '1000'\);[\s\S]*q\.set\('after', String\(after\)\);\s*const r = await api\(`\/api\/audit\?\$\{q\}`\);/, 'it asks for the events after the last one it has');
     assert.ok(!/limit=100000/.test(SCRIPT), 'not one request the relay caps at 1,000');
     assert.ok(!/<select\b/.test(pick('pageAudit') + pick('auditPick') + pick('wireAuditPick')), 'no native <select>');
     assert.match(pick('wireAuditPick'), /ArrowDown/, 'arrows move through the options');
@@ -119,7 +119,7 @@ describe('the audit log: search and filters', () => {
   });
 });
 
-describe('Members: what each Oby answers with, in plain words', () => {
+describe('Your Oby: what it answers with, in plain words', () => {
   const ctx = {};
   const { answersWith } = sandbox(['RUNTIME_NAMES', 'plainModel', 'answersWith'], ctx);
   test('the runtime and model it declares', () => {
@@ -139,10 +139,11 @@ describe('Members: what each Oby answers with, in plain words', () => {
     assert.equal(answersWith(null), '');
     assert.equal(answersWith({ declared: { runtime: 'claude', model: 'x'.repeat(60) } }).length, 'Claude Code · '.length + 24, 'a long model name is cut');
   });
-  test('the table has no Scope column, and the words that confused people are gone', () => {
+  test('Members has no Scope column, nor what each Oby answers with: its owner chose it, nobody here acts on it', () => {
     const members = pick('pageMembers');
     assert.ok(!/Scope|declared|representative|in a session/i.test(members), 'Members says none of it');
-    assert.match(members, /Answers with/);
+    assert.doesNotMatch(members, /Answers with|answersWith/);
+    assert.match(pick('youSub'), /answersWith\(me\)|const answers = /, 'Your Oby still says what yours answers with');
     assert.match(members, /S\.admin \? `<td/, 'the action buttons only for admins');
   });
 });

@@ -91,6 +91,7 @@ describe('whether an Oby can answer, in one short line', () => {
 
   test('Members: the line in the Status column, escaped, with the away dot', () => {
     const ctx = {
+      MEM: { open: new Set() },
       S: { me: { id: 'a_me' }, admin: false, sphere: { policy: {} } },
       members: () => [
         { id: 'a_bob', name: 'bob', owner: 'Bob', online: false, away: { until: null, note: HOSTILE } },
@@ -110,7 +111,7 @@ describe('whether an Oby can answer, in one short line', () => {
 
   test('the drawer, a member row and a direct conversation’s head say it too', () => {
     const row = pick('memberRow');
-    assert.match(row, /esc\(availWords\(a\)\)/, 'the drawer');
+    assert.match(pick('memberMore'), /availWords\(a\)/, 'the drawer');
     assert.match(row, /status-dot is-away/, 'the row’s dot');
     const head = pick('renderHead');
     assert.match(head, /conv-avail">\$\{esc\(availWords\(o\)\)\}/, 'before you ask their Oby');
@@ -172,7 +173,7 @@ describe('an ask that waits for an away Oby, or expired', () => {
   });
 
   test('the audit log: away is a Members event', () => {
-    const { auditFilter } = sandbox(['AUDIT_GROUPS', 'auditFilter']);
+    const { auditFilter } = sandbox(['AUDIT_GROUPS', 'auditTypesOf', 'auditSince', 'auditFilter']);
     const ev = [{ seq: 1, ts: new Date().toISOString(), type: 'away', actor: 'a_bob', detail: 'bob is away until further notice' }, { seq: 2, ts: new Date().toISOString(), type: 'ask', actor: 'a_bob', detail: '' }];
     assert.deepEqual(auditFilter(ev, { type: 'members' }).map((e) => e.seq), [1]);
     assert.match(pick('TYPE_WORDS'), /away: 'away'/);

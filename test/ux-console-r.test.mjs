@@ -54,12 +54,12 @@ describe('the audit log keeps what it loads', () => {
   const big = { events: seqs(1, 1000), head: { seq: 1000, hash: 'h1000' }, verified: true, total: 1000 };
   const small = { events: seqs(701, 1000), head: { seq: 1000, hash: 'h1000' }, verified: true, total: 1000 };
 
-  test("the page's 1,000 and the console's 300, finishing in either order: 1,000 either way", () => {
+  test("two loads finishing in either order: the newest 500, for Overview's live log", () => {
     for (const order of [[big, small], [small, big]]) {
       const { ctx, mergeAudit } = load();
       order.forEach(mergeAudit);
-      assert.equal(ctx.S.audit.length, 1000);
-      assert.deepEqual(ctx.S.audit.map((e) => e.seq), seqs(1, 1000).map((e) => e.seq), 'in order, each once');
+      assert.equal(ctx.S.audit.length, 500);
+      assert.deepEqual(ctx.S.audit.map((e) => e.seq), seqs(501, 1000).map((e) => e.seq), 'in order, each once');
       assert.equal(ctx.S.auditHead.seq, 1000);
       assert.equal(ctx.S.auditVerified, true);
     }
@@ -67,17 +67,18 @@ describe('the audit log keeps what it loads', () => {
     const console = fn('loadConsoleData');
     assert.match(console, /mergeAudit\(await api\('\/api\/audit\?limit=300'\)\)/);
     assert.ok(!/S\.audit = a\.events/.test(console), 'it no longer replaces what the page loaded');
-    assert.match(fn('loadAudit'), /mergeAudit\(a\)/);
+    // the Audit log page asks the relay for its own pages: a filtered or older page never lands in the live log
+    assert.doesNotMatch(fn('loadAudit'), /mergeAudit\(a\)/);
   });
 
-  test('the head never goes back, and the newest 2,000 stay', () => {
+  test('the head never goes back, and the newest 500 stay', () => {
     const { ctx, mergeAudit } = load();
     ctx.S.auditHead = { seq: 1005, hash: 'live' };
     mergeAudit(big);
     assert.equal(ctx.S.auditHead.seq, 1005, 'a live event already moved it on');
     mergeAudit({ events: seqs(1001, 2600), head: { seq: 2600, hash: 'h2600' } });
-    assert.equal(ctx.S.audit.length, 2000);
-    assert.equal(ctx.S.audit[0].seq, 601);
+    assert.equal(ctx.S.audit.length, 500);
+    assert.equal(ctx.S.audit[0].seq, 2101);
     assert.equal(ctx.S.auditHead.seq, 2600);
   });
 
@@ -92,8 +93,8 @@ describe('the audit log keeps what it loads', () => {
   });
 
   test('a live event the same way', () => {
-    const ctx = { S: { audit: [], auditHead: null, mode: 'conversation' }, a11yLog: () => {} }; // (what the live log says to a screen reader: #137)
-    const { onAudit } = sandbox({ fns: ['okAuditEvent', 'onAudit'] }, ctx);
+    const ctx = { S: { audit: [], auditHead: null, mode: 'conversation' }, a11yLog: () => {}, AU: { loaded: false } }; // (what the live log says to a screen reader: #137)
+    const { onAudit } = sandbox({ fns: ['okAuditEvent', 'auditLive', 'onAudit'] }, ctx);
     onAudit({ seq: HOSTILE, hash: 'x' });
     onAudit({ seq: '12', hash: 'x' });
     assert.equal(ctx.S.audit.length, 0);
@@ -136,6 +137,7 @@ describe('Export all', () => {
       S: { sphere: { name: 'Demo Sphere' }, auditHead: null, auditVerified: null },
       AU: { q: '', type: 'all', member: '', time: 'all', exporting: false },
       api,
+      URLSearchParams,
       updateAudit: () => {},
       Blob: class { constructor(parts) { saved = parts.join(''); } },
       URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
@@ -203,7 +205,8 @@ describe("Overview's numbers", () => {
   test('no line that only repeats the number', () => {
     const calm = render({ stats: null });
     for (const gone of ['all online', 'all idle', 'nothing to decide', 'your decision']) assert.ok(!calm.includes(gone), gone);
-    assert.match(render({ stats: null }, [{ online: true }, { online: false }]), /1 offline/);
+    // "1 / 2" already says one is offline (the review, P4): no line under it
+    assert.doesNotMatch(render({ stats: null }, [{ online: true }, { online: false }]), /offline/);
     const waiting = render({ stats: null }, undefined, [{ spans: [{ status: 'waiting' }] }]);
     assert.match(waiting, /1 waiting to start/);
     assert.match(render({ stats: null, pending: [{}, {}] }), /class="kpi is-needs" data-page="you"[\s\S]*?kpi-value">2</, 'what waits for you stands out');
@@ -226,6 +229,7 @@ describe('Members: numbers from the relay are escaped', () => {
       head: (t, sub, right = '') => `<h1>${t}</h1>${sub}${right}`,
       answersWith: () => '',
       MEMBER_STATE: { online: 'Online', working: 'Working', offline: 'Offline', suspended: 'Suspended' },
+      MEM: { open: new Set() },
       // whether it can answer now (#160): away, offline since when, or its state
       availWords: () => 'Online',
       availDot: () => 'online',
@@ -255,10 +259,10 @@ describe('a model reads the same everywhere', () => {
     for (const [m, words] of Object.entries(cases)) assert.equal(plainModel(m), words, m);
     assert.equal(plainModel('x'.repeat(40)).length, 24, 'a long one is cut');
   });
-  test('Members, the timeline and the conversation all use it', () => {
+  test("Your Oby and an exchange's timeline use it; a conversation doesn't show the model at all", () => {
     assert.match(fn('answersWith'), /plainModel/);
     assert.match(fn('traceHtml'), /esc\(plainModel\(r\.model\)\)/);
-    assert.match(fn('messageHtml'), /esc\(plainModel\(mt\.model\)\)/);
+    assert.doesNotMatch(fn('messageHtml'), /mt\.model/);
   });
 });
 
@@ -270,8 +274,8 @@ describe('fewer words on the pages', () => {
     assert.match(m, /m\.sealed && m\.open && !S\.sphere\?\.policy\?\.sealed \? `<p class="room-state">/, 'your own messages too');
     assert.equal((m.match(/Sealed end to end<\/p>/g) || []).length, 2, 'no other line says it');
   });
-  test('the side panel says "Sealed" as Overview does', () => {
-    assert.match(fn('renderHealth'), /' · Sealed'/);
+  test('the side panel says whether the Sphere is sealed (Overview no longer does: the review, P4)', () => {
+    assert.match(fn('renderHealth'), / · \$\{S\.sphere\.policy\?\.sealed \? 'Sealed' : 'Not sealed'\}/);
   });
   test("an exchange's line: no \"·\" left before its state when it wraps; a post has no timeline and says its channel once", () => {
     const ctx = {
@@ -305,7 +309,8 @@ describe("the audit log's keyboard", () => {
     assert.match(fn('wireAuditPick'), /i < 0 \? \(down \? 0 : list\.length - 1\)/);
   });
   test('a focused button drawn again keeps the focus; Clear filters hands it to the search', () => {
-    assert.match(fn('updateAudit'), /\['data-export', 'data-au-more'\]/);
+    assert.match(fn('updateAudit'), /\['data-export', 'data-au-page'\]/);
+    assert.match(fn('updateAudit'), /\[data-au-page="\$\{pageKey\}"\]:not\(\[disabled\]\)/, 'Newest, Newer or Older, if it can still be pressed');
     assert.match(fn('wireAuditResults'), /q\?\.focus\(\)/);
   });
   test("the page's script compiles", () => {

@@ -361,10 +361,12 @@ async function consoleSignInUrl(name, port, hash = '') {
 function consolePage(v) {
   if (v === undefined || v === true || v === '') return '';
   const s = String(v);
+  const tab = /^settings:([a-z]{1,20})$/.exec(s); // a tab of Settings: settings:github
+  if (tab) return `page=settings&tab=${tab[1]}`;
   if (/^[a-z]{1,20}(:m_[A-Za-z0-9_-]{1,32})?$/.test(s)) return `page=${s}`;
   const q = new URLSearchParams(s);
   const keys = [...q.keys()];
-  if (!keys.length || keys.length > 3 || keys.some((k) => !['page', 'mode', 'c'].includes(k)) || new Set(keys).size !== keys.length) return null;
+  if (!keys.length || keys.length > 3 || keys.some((k) => !['page', 'mode', 'c', 'tab'].includes(k)) || new Set(keys).size !== keys.length) return null;
   if ([...q.values()].some((x) => !/^[A-Za-z0-9:_-]{1,64}$/.test(x))) return null;
   return keys.map((k) => `${k}=${q.get(k)}`).join('&');
 }
@@ -992,7 +994,7 @@ function lastLines(file, n) {
 async function openCmd() {
   const [name] = targets({ one: true });
   const hash = consolePage(opt.page);
-  if (hash === null) die('--page is a page of your console: you, traffic, settings, exchange:m_…, or mode=conversation&c=<channel>.');
+  if (hash === null) die('--page is a page of your console: you, traffic, settings, settings:github, exchange:m_…, or mode=conversation&c=<channel>.');
   const port = opt.port !== undefined ? Number(opt.port) : savedPort(name);
   if (opt.port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) die('--port is the port your console listens on.');
   if (!port || !(await consoleAnswers(name, port))) die(`${name}'s console isn't running: obysphere start${listProfiles().length > 1 ? ` --profile ${name}` : ''}`);

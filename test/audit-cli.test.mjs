@@ -890,7 +890,7 @@ describe("the console's Audit log", () => {
     assert.ok(!/admin key[^<]*<input|type="password"/.test(auditHead()), 'the page never asks for the key to check it');
   });
 
-  test('Export all saves every event, past 1,000, as JSON Lines named for the Sphere and the day; Export shown stays JSON', async () => {
+  test('Export all saves every event, past 1,000, as JSON Lines named for the Sphere and the day; Export matches stays JSON', async () => {
     const events = chain(Array.from({ length: 2600 }, (_, i) => ({ ts: new Date(Date.UTC(2026, 10, 20, 9, 0, i)).toISOString(), type: 'post', actor: 'a_bob001', target: null, ref: null, detail: `bob · #general · ${i} B` })), ADMIN);
     const head = { seq: 2600, hash: events.at(-1).hash };
     const run = async (au) => {
@@ -898,13 +898,18 @@ describe("the console's Audit log", () => {
       const ctx = {
         S: { sphere: { name: 'Our Team’s Sphere' }, auditHead: head, auditVerified: true, audit: events.slice(-1000) },
         AU: au,
+        // the relay: a filter (here only q) runs over the whole log, and says how many come after the page
         api: async (url) => {
           got.asked.push(url);
-          const after = Number(new URL(url, 'http://x').searchParams.get('after'));
-          return { events: events.filter((e) => e.seq > after).slice(0, 1000), head, verified: true, total: events.length };
+          const q = new URL(url, 'http://x').searchParams;
+          const after = Number(q.get('after'));
+          const all = q.get('q') ? events.slice(-3) : events;
+          const list = all.filter((e) => e.seq > after).slice(0, 1000);
+          return { events: list, head, verified: true, total: events.length, matched: all.length, newer: all.filter((e) => e.seq > (list.at(-1)?.seq ?? after)).length };
         },
+        URLSearchParams,
+        auditQueryOf: (f) => new URLSearchParams(f.q ? { q: f.q } : {}),
         updateAudit: () => {},
-        auditShown: () => events.slice(-3).reverse(),
         Blob: class {
           constructor(parts, o) {
             got.saved = parts.join('');
@@ -924,8 +929,10 @@ describe("the console's Audit log", () => {
     assert.match(all.link.download, /^our-team-s-sphere-audit-\d{4}-\d{2}-\d{2}\.jsonl$/);
     assert.equal(all.type, 'application/jsonl');
     const shown = await run({ ...AU(), q: 'bob' });
-    assert.equal(shown.link.download, 'our-team-s-sphere-audit-shown.json');
-    assert.equal(JSON.parse(shown.saved).events.length, 3);
+    assert.equal(shown.link.download, 'our-team-s-sphere-audit-matches.json');
+    assert.equal(shown.asked.length, 1, 'the relay filtered it: one page held them all');
+    assert.match(shown.asked[0], /[?&]q=bob\b/);
+    assert.deepEqual(JSON.parse(shown.saved).events.map((e) => e.seq), [2598, 2599, 2600]);
     assert.equal(JSON.parse(shown.saved).filter.search, 'bob');
   });
 

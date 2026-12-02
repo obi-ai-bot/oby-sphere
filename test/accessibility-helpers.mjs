@@ -236,22 +236,27 @@ export function cssRules(css = STYLE) {
 }
 
 // The page's themes: its :root tokens, then each other set of them (a light scheme, a data-theme,
-// Increase contrast), as the base with that set's changes on top.
+// Increase contrast), as the base with that set's changes on top. A set for the light scheme and
+// something more (light, with Increase contrast) goes on top of the light scheme's.
 export function themes(css = STYLE) {
   const rules = cssRules(css);
   const base = Object.assign({}, ...rules.filter((r) => r.selector === ':root' && !r.media).map((r) => r.decl));
+  const tokensOf = (r) => Object.fromEntries(Object.entries(r.decl).filter(([k]) => k.startsWith('--') || k === 'color-scheme'));
+  const light = rules.find((r) => r.selector === ':root' && /^(@media\s*)?\(prefers-color-scheme: light\)$/.test(String(r.media).trim()));
   const out = [{ name: 'dark (the default)', tokens: base }];
   for (const r of rules) {
     const isRoot = /^:root\b|^\[data-theme|^html\[data-theme/.test(r.selector);
     if (!isRoot || (r.selector === ':root' && !r.media)) continue;
     if (/forced-colors/.test(r.media)) continue; // system colours: the browser picks them
-    const tokens = Object.fromEntries(Object.entries(r.decl).filter(([k]) => k.startsWith('--')));
+    const tokens = tokensOf(r);
     // a theme changes colours; a block of sizes (the phone layout's gutter) isn't one
-    if (!Object.values(tokens).some((v) => parseColor(v))) continue;
-    out.push({ name: `${r.media || ''} ${r.selector}`.trim(), tokens: { ...base, ...tokens } });
+    if (!Object.values(tokens).some((v) => parseColor(resolveLoose(v, { ...base, ...tokens })))) continue;
+    const under = light && r !== light && /prefers-color-scheme: light/.test(r.media) ? { ...base, ...tokensOf(light) } : base;
+    out.push({ name: `${r.media || ''} ${r.selector}`.trim(), tokens: { ...under, ...tokens } });
   }
   return out;
 }
+const resolveLoose = (v, tokens) => { try { return resolve(v, tokens); } catch { return v; } };
 // a value with var(--x) resolved from tokens
 export function resolve(value, tokens, seen = new Set()) {
   return String(value).replace(/var\((--[\w-]+)(?:\s*,\s*([^)]*))?\)/g, (_, name, fallback) => {

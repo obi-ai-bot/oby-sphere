@@ -227,12 +227,12 @@ describe("the Settings page's controls", () => {
     for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape', 'Enter', 'PageUp']) assert.ok(fnSource('ctlDdKey').includes(key) || fnSource('ctlStepKey').includes(key), key);
   });
 
-  test('the sections, in order, with a list to jump between them', () => {
+  test('the sections, in order, as tabs to switch between', () => {
     const order = ['runtimes', 'answers', 'access', 'github', 'machine', 'notify'];
     const at = order.map((k) => SCRIPT.indexOf(`['${k}', '`));
     assert.ok(at.every((x, i) => x > 0 && (i === 0 || x > at[i - 1])), 'Runtimes, Answers, Who can ask, GitHub, This computer, Notifications');
     for (const t of ["'Runtimes'", "'Answers'", "'Who can ask'", "'GitHub'", "'This computer'", "'Notifications'"]) assert.ok(SCRIPT.includes(t), t);
-    assert.match(fnSource('renderSettings'), /class="set-nav" aria-label="Settings sections"/);
+    assert.match(fnSource('renderSettings'), /<div class="set-nav"><div class="set-nav-in" role="tablist" aria-label="Settings">/);
     assert.match(PAGE, /\.set-nav \{ position: sticky; top: 0;/);
     // the words the owner asked to change
     for (const old of ['Tell you when', 'The first rule that applies decides', 'separated by commas']) assert.ok(!settingsPart().includes(old), old);

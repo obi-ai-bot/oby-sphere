@@ -20,7 +20,7 @@ function run(names, call, given = {}, consts = []) {
 }
 // an object made in the page's context, as one of this test's own (for deepStrictEqual)
 const plain = (v) => JSON.parse(JSON.stringify(v));
-const MAP_CONSTS = ['MAP_WINDOWS', 'MAP_WHEN', 'OPEN_STATES', 'NEEDS_STATES', 'mapWin', 'linkNeeds'];
+const MAP_CONSTS = ['MAP_WINDOWS', 'MAP_WHEN', 'OPEN_STATES', 'NEEDS_STATES', 'mapWin', 'linkNeeds', 'MAP_LINE', 'MAP_ROCK'];
 const people = { a_me: 'Dana', a_alice: 'Alice', a_bob: 'Bob', a_carol: 'Carol' };
 const who = (id) => ({ id, owner: people[id], name: people[id].toLowerCase(), online: true });
 const names = {
@@ -124,8 +124,8 @@ describe('the map, drawn', () => {
   const els = {};
   const el = (k) => (els[k] ||= { innerHTML: '', textContent: '', hidden: false, attrs: {}, setAttribute(n, v) { this.attrs[n] = v; } });
   const spans = [span('a_alice', 'a_me', 'answered'), span('a_alice', 'a_me', 'answered'), span('a_me', 'a_alice', 'answered'), span('a_me', 'a_bob', 'owner')];
-  run(['updateTopo', 'mapLinks', 'linkWords', 'mapState', 'mapDid', 'awayOf', 'whenWords'], 'updateTopo()', {
-    ...names, $: el, document: { getElementById: () => ({ clientWidth: 600, clientHeight: 360 }) }, S: { byId: new Map() },
+  run(['updateTopo', 'mapRing', 'mapArc', 'mapFit', 'mapLinks', 'linkWords', 'mapState', 'mapDid', 'awayOf', 'whenWords'], 'updateTopo()', {
+    ...names, $: el, document: { getElementById: () => ({ clientWidth: 600, clientHeight: 360, classList: { toggle() {} }, style: { setProperty() {} } }) }, S: { byId: new Map() },
     members: () => ['a_me', 'a_alice', 'a_bob', 'a_carol'].map((id) => ({ ...who(id), about: `${people[id]}’s notes` })),
     mapWindow: 'today', spansIn: (win) => (win === 'live' ? spans.filter((s) => s.status === 'owner') : spans),
     picture: () => '<svg aria-hidden="true"></svg>', secs: () => '1m 2s', median: () => 90e3, fmtMs: () => '1m 30s',
@@ -150,7 +150,7 @@ describe('the map, drawn', () => {
     assert.match(nodes, /<div class="node is-needs" role="listitem" aria-labelledby="node-n-a_bob" style="left:[\d.]+px;top:[\d.]+px">/);
     assert.match(nodes, /<button type="button" class="node-name" id="node-n-a_bob" data-map-page="traffic:a_bob~~today" title="Bob’s notes">Bob’s Oby<\/button>\s*<span class="node-where">Waiting for Bob · <span class="num" data-since="[^"]*">1m 2s<\/span><\/span>/);
     // the Oby at the top has its lines above it, clear of the arrows coming in
-    assert.match(nodes, /<div class="node is-online is-up" role="listitem" aria-labelledby="node-n-a_me" style="left:[\d.]+px;bottom:[\d.]+px">/);
+    assert.match(nodes, /<div class="node is-online is-up is-me" role="listitem" aria-labelledby="node-n-a_me" style="left:[\d.]+px;bottom:[\d.]+px">/);
     // an Oby with no asks in the window is quieter, and says nothing more
     assert.match(nodes, /<div class="node is-online is-quiet" role="listitem" aria-labelledby="node-n-a_carol"/);
     assert.doesNotMatch(/aria-labelledby="node-n-a_carol"[\s\S]*?<\/div>/.exec(nodes)[0], /node-did/);

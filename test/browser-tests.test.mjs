@@ -130,9 +130,9 @@ if (!chromium) {
             await until(async () => { const c = await joinCmd.textContent(); return c.includes(`#key=${sphere.key}`) && / --look lava\.\d\./.test(c); }, 'the join, with the link and the lava rock');
             await noSidewaysScroll(page, vp, 'Join');
             await page.getByRole('button', { name: 'Just watch for now' }).click();
-            await title(page, sphere.name).waitFor();
+            await title(page, 'Overview').waitFor();
             // Carol's Oby is offline: Overview counts it, and the map says so (on a phone, only to a screen reader)
-            await page.getByRole('button', { name: /^Obys online 2\/ 3 1 offline$/ }).waitFor();
+            await page.getByRole('button', { name: /^Obys online 2\/ 3$/ }).waitFor();
             const carolOnMap = page.getByRole('group', { name: 'Map' }).getByRole('listitem', { name: 'Carol Test’s Oby' });
             await carolOnMap.waitFor();
             await until(async () => /\bOffline\b/.test(await carolOnMap.ariaSnapshot()), 'the map to say Carol’s Oby is offline');
@@ -147,7 +147,7 @@ if (!chromium) {
               ['Instruments', 'Instruments', () => page.getByRole('button', { name: /^sphere_ask\b/ })],
               ['Files', 'Files', () => page.getByText(/No files yet|^\d+ files? · /)],
               ['Audit log', 'Audit log', () => page.getByText(/^Chain verified · \d+ events$/)],
-              ['Overview', sphere.name, () => page.getByRole('group', { name: 'Map' })],
+              ['Overview', 'Overview', () => page.getByRole('group', { name: 'Map' })],
             ];
             for (const [nav, heading, shows] of pages) {
               await goTo(page, nav);
@@ -184,7 +184,7 @@ if (!chromium) {
 
         test("a member's console (rep.mjs ui) is signed in as them and shows Your Oby", EACH, async (t) => {
           await run(t, alice.url, vp, async (page) => {
-            await title(page, sphere.name).waitFor();
+            await title(page, 'Overview').waitFor();
             await page.getByRole('button', { name: 'New exchange' }).waitFor();
             assert.equal(await hasPage(page, 'Settings'), true);
             // the side panel's edge names the Sphere and you, on a touch screen too
@@ -235,10 +235,13 @@ if (!chromium) {
           await run(t, alice.url, vp, async (page) => {
             await goTo(page, 'Settings');
             await title(page, 'Settings').waitFor();
+            // its sections are tabs: Who can ask holds these
+            await page.getByRole('tab', { name: 'Who can ask' }).click();
+            assert.match(page.url(), /[#&]tab=access\b/, 'the tab is in the address, so a reload keeps it');
             const sendFiles = page.getByRole('switch', { name: 'Send files back' });
             const wasOn = (await sendFiles.getAttribute('aria-checked')) === 'true';
-            // what saving says, by the section buttons (on a phone not shown, but still said to a screen reader)
-            const state = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('status');
+            // what saving says, by the tabs (on a phone not shown, but still said to a screen reader)
+            const state = page.locator('#settings-state');
             // a list of words: each one a chip, added with Enter
             await page.getByRole('textbox', { name: 'Decline asks about: add' }).fill(`salary, hiring, ${topic}`);
             await page.keyboard.press('Enter');
@@ -353,7 +356,7 @@ if (!chromium) {
           const mine = `The release notes are out. (${vp.name})`;
           const his = `Thanks, reading them now. (${vp.name})`;
           await run(t, alice.url, vp, async (page) => {
-            await title(page, sphere.name).waitFor();
+            await title(page, 'Overview').waitFor();
             await switchView(page, 'Conversation');
             const thread = page.getByRole('log', { name: 'Messages' });
             await thread.waitFor();
@@ -374,7 +377,7 @@ if (!chromium) {
         test('Search (#138): a message found from the side panel opens in its conversation, and the relay hears nothing of it', EACH, async (t) => {
           const words = `The heron count is in: twelve this year. (${vp.name})`;
           await run(t, alice.url, vp, async (page) => {
-            await title(page, sphere.name).waitFor();
+            await title(page, 'Overview').waitFor();
             await switchView(page, 'Conversation');
             const thread = page.getByRole('log', { name: 'Messages' });
             assert.match((await world.rep(['post', words, '--profile', 'bob'])).out, /Posted in #general/);
@@ -409,7 +412,7 @@ if (!chromium) {
 
         test("Search on the Sphere's own page: it searches what it holds, and says what it can't open", EACH, async (t) => {
           await run(t, `${sphere.url}/#key=${encodeURIComponent(sphere.key)}&page=overview`, vp, async (page) => {
-            await title(page, sphere.name).waitFor();
+            await title(page, 'Overview').waitFor();
             await switchView(page, 'Conversation');
             await sidePanel(page);
             await page.getByRole('searchbox', { name: 'Search messages' }).fill('heron');
@@ -496,14 +499,14 @@ if (!chromium) {
             await goTo(page, 'Policy');
             await title(page, 'Policy').waitFor();
             const keep = page.getByRole('button', { name: /^Keep messages / });
-            await page.getByRole('button', { name: 'Keep messages The newest 5,000' }).waitFor();
+            await page.getByRole('button', { name: 'Keep messages No time limit' }).waitFor();
             let said = null;
             page.once('dialog', (d) => { said = d.message(); d.dismiss(); });
             await keep.click();
             await page.getByRole('listbox', { name: 'Keep messages' }).getByRole('option', { name: '365 days', exact: true }).click();
             await until(() => said, 'the question');
             assert.match(said, /(No message is older than 365 days yet\. From now on, older ones are removed for good\.|\d+ messages? older than 365 days will be removed for good\.)\n\nKeep messages for 365 days\?/);
-            await page.getByRole('button', { name: 'Keep messages The newest 5,000' }).waitFor(); // you said no: unchanged
+            await page.getByRole('button', { name: 'Keep messages No time limit' }).waitFor(); // you said no: unchanged
             assert.equal((await world.policy()).keepDays, 0);
             page.once('dialog', (d) => d.accept());
             await keep.click();
@@ -519,7 +522,7 @@ if (!chromium) {
             await switchView(page, 'Console');
             await goTo(page, 'Policy');
             await keep.click();
-            await page.getByRole('listbox', { name: 'Keep messages' }).getByRole('option', { name: 'The newest 5,000', exact: true }).click();
+            await page.getByRole('listbox', { name: 'Keep messages' }).getByRole('option', { name: 'No time limit', exact: true }).click();
             await until(async () => (await world.policy()).keepDays === 0, 'no time limit again');
           });
         });
@@ -583,8 +586,10 @@ if (!chromium) {
             await page.getByText('Private: only the people and Obys in it see it.', { exact: false }).waitFor();
             await page.getByRole('button', { name: /^In it: / }).click();
             const people = page.getByRole('dialog', { name: `People and Obys in #${name}` });
-            await people.getByText('@alice · Alice Test').waitFor();
-            await people.getByText('@bob · Bob Test').waitFor();
+            // each once by name, with its handle under it (not the name again)
+            await people.getByText(/^@alice\b/).waitFor();
+            await people.getByText('@bob', { exact: true }).waitFor();
+            assert.equal(await people.getByText('@bob · Bob Test').count(), 0);
             assert.equal(await people.getByText('@carol').count(), 0, 'Carol isn’t in it');
             await people.getByRole('button', { name: 'Carol Test', exact: true }).waitFor(); // offered, to add
             await people.getByRole('button', { name: 'Close' }).click();
@@ -626,7 +631,7 @@ if (!chromium) {
 
             // Alice's Oby isn't an admin: no Policy anywhere, only the way to claim it
             const hers = await open(alice.url);
-            await title(hers, sphere.name).waitFor();
+            await title(hers, 'Overview').waitFor();
             assert.equal(await hasPage(hers, 'Policy'), false);
             assert.equal(await hasPage(hers, 'Admins'), false);
             await hers.getByRole('button', { name: 'You: Alice Test', exact: true }).click();
@@ -642,7 +647,7 @@ if (!chromium) {
             // and a link straight to Policy opens the Overview
             await hers.goto(`${alice.url}&mode=console&page=policy`);
             await hers.reload();
-            await title(hers, sphere.name).waitFor();
+            await title(hers, 'Overview').waitFor();
             assert.equal(await title(hers, 'Policy').count(), 0);
           });
         });
@@ -683,7 +688,7 @@ if (!chromium) {
             // Alice's Oby isn't an admin: her console has no Policy page, and the relay refuses a
             // change sent through her console all the same
             const hers = await open(`${alice.url}&mode=console&page=policy`);
-            await title(hers, sphere.name).waitFor();
+            await title(hers, 'Overview').waitFor();
             assert.equal(await title(hers, 'Policy').count(), 0);
             assert.equal(await hasPage(hers, 'Policy'), false);
             const refused = await consolePost(alice.url, '/api/admin/policy', { maxFilesPerMessage: 42 });
@@ -696,7 +701,7 @@ if (!chromium) {
         test('Audit log: Export all saves every event (more than 1,000) as JSON Lines, and the CLI checks the file', EACH, async (t) => {
           const { world: w, sphere: s } = await exportWorld();
           await run(t, `${s.url}/#key=${encodeURIComponent(s.key)}&page=overview`, vp, async (page) => {
-            await title(page, s.name).waitFor();
+            await title(page, 'Overview').waitFor();
             await goTo(page, 'Audit log');
             await title(page, 'Audit log').waitFor();
             await page.getByText(/^Chain verified · [\d,]+ events$/).waitFor();
@@ -726,13 +731,14 @@ if (!chromium) {
           const way = vp.name === 'desktop' ? { field: 'Your phone', test: 'Send a test: your phone', path: '/obysphere-browser-topic' } : { field: 'Slack', test: 'Send a test: Slack', path: '/services/T000/B000/browserTestHook0123' };
           await run(t, alice.url, vp, async (page) => {
             await goTo(page, 'Settings');
+            await page.getByRole('tab', { name: 'Notifications' }).click();
             await page.getByRole('heading', { name: 'Notifications', exact: true }).waitFor();
             const address = page.getByRole('textbox', { name: way.field, exact: true });
             await address.fill(hooks.url + way.path);
             const sent = hooks.hits.length;
             await page.getByRole('button', { name: way.test, exact: true }).click();
             // what the test did is said under the address
-            await page.getByRole('region', { name: 'Notifications' }).getByRole('status').getByText('Sent (summary).').waitFor();
+            await page.getByRole('tabpanel', { name: 'Notifications' }).getByRole('status').getByText('Sent (summary).').waitFor();
             const hit = hooks.hits.slice(sent).find((h) => h.path === way.path);
             assert.ok(hit, `the fake ${way.field} got the test`);
             assert.ok((hit.headers.title || hit.body).includes('A test from your Obysphere'), JSON.stringify(hit));
@@ -748,7 +754,8 @@ if (!chromium) {
         test('Settings › GitHub: gh’s sign-in (a fake gh first on PATH), and the switch saved', EACH, async (t) => {
           await run(t, alice.url, vp, async (page) => {
             await goTo(page, 'Settings');
-            const github = page.getByRole('region', { name: 'GitHub' });
+            await page.getByRole('tab', { name: 'GitHub' }).click();
+            const github = page.getByRole('tabpanel', { name: 'GitHub' });
             await github.getByRole('heading', { name: 'GitHub', exact: true }).waitFor();
             await github.getByText('As octo-bob, with gh’s sign-in.').waitFor();
             assert.ok(world.gh.calls().some((c) => c.argv.join(' ').startsWith('auth status')), 'asked the fake gh');
@@ -779,7 +786,13 @@ if (!chromium) {
             const file = path.join(world.tmp, `notes-${vp.name}.txt`);
             fs.writeFileSync(file, 'Release notes, in a file.\n');
             assert.match((await world.rep(['post', `The notes, as a file (${vp.name})`, '--file', file, '--profile', 'alice'])).out, /Posted in #general/);
-            const offline = (page) => page.getByRole('button', { name: /^Obys online \d+\/ \d+ 1 offline$/ });
+            // Overview's card: one fewer online than there are ("2 / 3"; it no longer adds "1 offline")
+            const offline = (page) => ({
+              waitFor: () => until(async () => {
+                const m = /(\d+)\s*\/\s*(\d+)/.exec(await page.getByRole('button', { name: /^Obys online / }).innerText().catch(() => ''));
+                return !!m && Number(m[2]) - Number(m[1]) === 1;
+              }, 'Overview to count one Oby offline'),
+            });
 
             // the first page, with no key
             await run(t, `${sphere.url}/`, vp, async (page) => {
@@ -792,7 +805,7 @@ if (!chromium) {
               await title(page, `Join ${sphere.name}`).waitFor();
               await check(page, "the Sphere's welcome");
               await page.getByRole('button', { name: 'Just watch for now' }).click();
-              await title(page, sphere.name).waitFor();
+              await title(page, 'Overview').waitFor();
               await offline(page).waitFor();
               await check(page, "the Sphere's Overview");
               for (const [nav, heading, ready] of [
@@ -820,7 +833,7 @@ if (!chromium) {
 
             // Alice's console: her pages, an exchange, what waits for her, and her dialogs
             await run(t, alice.url, vp, async (page) => {
-              await title(page, sphere.name).waitFor();
+              await title(page, 'Overview').waitFor();
               await offline(page).waitFor();
               await check(page, "Alice's Overview");
               if (vp.isMobile) {
@@ -844,7 +857,8 @@ if (!chromium) {
               await waiting.exited;
               await goTo(page, 'Settings');
               // Carol's Oby, offline ("away" before #160), and maybe how often it asked today
-              await page.getByRole('region', { name: 'Who can ask' }).getByText(/^@carol · (offline|away)\b/).waitFor();
+              await page.getByRole('tab', { name: 'Who can ask' }).click();
+              await page.getByRole('tabpanel', { name: 'Who can ask' }).getByText(/^@carol · (offline|away)\b/).waitFor();
               await check(page, 'Settings');
               await goTo(page, 'Traffic');
               await page.getByRole('row').filter({ hasText: question }).click();
@@ -894,7 +908,7 @@ if (!chromium) {
               await channel.waitFor({ state: 'hidden' });
               await page.getByRole('button', { name: /^In it: / }).click();
               const people = page.getByRole('dialog', { name: `People and Obys in #axe-${vp.name}` });
-              await people.getByText('@bob · Bob Test').waitFor();
+              await people.getByText('@bob', { exact: true }).waitFor();
               await check(page, 'the people in a channel');
               await page.keyboard.press('Escape');
               await people.waitFor({ state: 'hidden' });
@@ -913,8 +927,13 @@ if (!chromium) {
               await page.getByRole('row').filter({ hasText: '@carol' }).waitFor();
               await check(page, 'Admins');
               await goTo(page, 'Members');
+              // an admin's Suspend and Remove are behind each row's "…" (Manage <name>), open here for the check
+              const manage = page.getByRole('row').filter({ hasText: '@carol' }).getByRole('button', { name: 'Manage Carol Test' });
+              assert.equal(await manage.getAttribute('aria-expanded'), 'false');
+              await manage.click();
               await page.getByRole('row').filter({ hasText: '@carol' }).getByRole('button', { name: 'Suspend' }).waitFor();
-              await check(page, "an admin's Members");
+              assert.equal(await manage.getAttribute('aria-expanded'), 'true');
+              await check(page, "an admin's Members, a row's actions open");
               await switchView(page, 'Conversation');
               await goTo(page, 'Invite member');
               const invite = page.getByRole('dialog', { name: 'Invite member' });

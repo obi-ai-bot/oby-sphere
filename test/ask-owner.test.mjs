@@ -372,7 +372,8 @@ describe('an ask your Oby handed you, in the console', () => {
     assert.match(html, /<span class="why">your Oby couldn’t answer it alone<\/span>/);
     assert.match(html, /<div class="stuck-note"><span class="stuck-head"><svg aria-hidden="true"><\/svg>It needs something it can’t reach<\/span><span>I can’t see GitHub &lt;here&gt;<\/span><\/div>/);
     assert.match(html, /<button class="modal-primary" data-decide="answer">Let my Oby try again<\/button>/);
-    assert.match(html, /<button class="set-button" data-page="settings"[^>]*>Settings<\/button>/);
+    // Settings at the tab it's about: This computer, what your Oby may reach
+    assert.match(html, /<button class="set-button" data-page="settings:machine"[^>]*>Settings<\/button>/);
     assert.doesNotMatch(html, /data-decide="always"/);
     assert.match(html, /data-decide="write">Answer myself<\/button>/);
     // a decision it needs: no Settings
