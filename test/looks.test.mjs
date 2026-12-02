@@ -1,8 +1,7 @@
 // An Oby's look: its rock (stone and tone, shape, what grows on it, what sits on top, a seed) and its
 // eyes, picked by its owner on Your Oby, kept on the relay (POST /api/me { look }, by name from fixed
 // lists, never a colour or markup of its own) and drawn by every console wherever that Oby appears;
-// a look from before rocks is a colour and eyes; people (you, in the rail and your account) keep
-// their initials. The relay on its own, then the page's functions run with made-up data. `npm test`.
+// a look from before rocks is a colour and eyes. The relay on its own, then the page's functions run with made-up data. `npm test`.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -188,14 +187,9 @@ describe('a look in the console', () => {
       assert.match(p, /class="rock"/);
       assert.doesNotMatch(p, /owner-avatar|BT/, 'no initials');
     }
-    // a person: their initials
-    assert.match(run(['person'], 'person({ owner: "Alice Test" }, 26)', { ownerName: (a) => a.owner }, ['AVATAR_COLORS', 'djb2']), /^<span class="owner-avatar" style="width:26px;height:26px;font-size:11px;background:#[0-9a-f]{6}" aria-hidden="true">AT<\/span>$/);
-    // you in the rail and your account button are you; Your Oby in the nav and its menu item is your Oby
+    // Your Oby in the nav is your Oby (you aren't drawn in your own console: test/no-avatar.test.mjs)
     const page = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-    assert.match(page, /\$\{person\(S\.me, 28\)\}<\/span>`;/);
-    assert.match(page, /title="You: \$\{esc\(S\.me\.owner\)\}">\$\{person\(S\.me, 26\)\}<\/button>/);
     assert.match(page, /\$\{icon \? navIcon\(icon\) : S\.me \? obyPic\(S\.me, 18\) : obyFace\(18\)\}/);
-    assert.match(page, /\$\{it\('you', obyPic\(S\.me, 16\), 'Your Oby'\)\}/);
   });
 
   test('Oby’s mark: the lit white pebble with two eyes, as the favicon has it', () => {

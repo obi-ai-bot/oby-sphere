@@ -132,7 +132,6 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .rail-button { position: relative; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; color: var(--label); transition: color var(--fade), background-color var(--fade); }
 .rail-button:hover { color: var(--text); background: var(--hover); }
 .rail-button.is-on { color: var(--ink); background: var(--active); }
-.rail-foot { margin-top: auto; }
 .rail-sep { width: 20px; height: 1px; background: var(--line); }
 .rail-button::after { content: attr(data-tip); position: absolute; left: calc(100% + 8px); top: 50%; z-index: 40; padding: 4px 8px; border: 1px solid var(--surface-edge); border-radius: 6px; background: var(--surface); color: var(--text); font-size: var(--text-sm); white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-4px, -50%); transition: opacity 160ms var(--warm), transform 160ms var(--warm); }
 .rail-button:hover::after { opacity: 1; transform: translate(0, -50%); transition-delay: 600ms; }
@@ -361,6 +360,7 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .console-scroll { position: absolute; inset: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgb(var(--fg) / 0.1) transparent; mask-image: linear-gradient(transparent, #000 12px); }
 .page { max-width: 1120px; margin: 0 auto; padding: 12px 28px 48px; user-select: text; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
+.page-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .page-title { color: var(--ink); font-size: var(--text-title); font-weight: 600; line-height: 32px; }
 .page-sub { margin-top: 2px; color: var(--muted); font-size: var(--text-md); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin: 28px 0 10px; }
@@ -1186,17 +1186,6 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .gate .err { color: var(--danger); font-size: var(--text-sm); }
 
 /* ---------- admin: the account menu at the top right, Admin access, the nav's foot */
-.account { position: relative; display: flex; }
-.account-button { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; transition: background-color var(--fade); }
-.account-button:hover, .account-button[aria-expanded="true"] { background: var(--hover); }
-.account-menu { position: absolute; z-index: 40; top: calc(100% + 8px); right: 0; width: 260px; max-width: calc(100vw - 32px); padding: 4px; display: flex; flex-direction: column; gap: 2px; background: var(--surface); border: 1px solid var(--surface-edge); border-radius: 16px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); transform-origin: top right; animation: add-panel-in 220ms var(--warm) both; }
-.account-menu button { height: 34px; padding: 0 10px; display: flex; align-items: center; gap: 10px; border-radius: 10px; color: var(--text); font-size: var(--text-base); text-align: left; transition: background-color var(--fade), color var(--fade); }
-.account-menu button:hover, .account-menu button:focus-visible { background: var(--hover); color: var(--ink); outline-offset: -2px; }
-.account-menu button > svg { flex: none; color: var(--muted); }
-.account-menu .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.account-who { padding: 8px 10px 6px; display: flex; flex-direction: column; gap: 2px; }
-.account-who b { color: var(--ink); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.account-who span { color: var(--muted); font-size: var(--text-sm); }
 .nav-foot { margin-top: 12px; }
 .nav-foot .connector-name { color: var(--muted); }
 .adm-row { display: flex; gap: 8px; }
@@ -1395,7 +1384,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
           <button class="rail-button" id="rail-console" data-tip="Console" aria-label="Console" role="tab" aria-selected="false" aria-controls="console"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3 13a6 6 0 1 1 12 0"/><path d="M9 13l3-4"/></svg></button>
           <button class="rail-button" id="rail-conv" data-tip="Conversation" aria-label="Conversation" role="tab" aria-selected="false" aria-controls="conv"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5v6a1.5 1.5 0 0 1-1.5 1.5H8l-3.5 3v-3h0A1.5 1.5 0 0 1 3 10.5z"/></svg></button>
         </div>
-        <div class="rail-foot" id="rail-me"></div>
       </nav>
       <div class="sidebar-content">
         <h2 class="sidebar-title" id="sphere-name">Obysphere</h2>
@@ -1427,7 +1415,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         <div class="bar-end">
           <span id="bar-avatars"></span>
           <button class="pill-button" id="new-exchange" hidden><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M7 2.5v9M2.5 7h9"/></svg>New exchange</button>
-          <span id="bar-account"></span>
         </div>
       </header>
       <p class="update-line" id="update-line" hidden></p>
@@ -1964,15 +1951,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   const obyOf = (a) => (isMe(a) ? 'Your Oby' : `${ownerOf(a)}’s Oby`);
   const obyLower = (a) => (isMe(a) ? 'your Oby' : obyOf(a));
   const machineOf = (a) => (isMe(a) ? 'your machine' : `${ownerOf(a)}’s machine`);
-  // a person (you, in the rail and your account button): their initials. The ones who talk in a
-  // Sphere are Obys, and every other picture is one (avatar, picture).
-  function person(a, size = 22) {
-    const name = ownerName(a);
-    const initials = name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
-    const font = size <= 22 ? 9 : size <= 28 ? 11 : 13;
-    return `<span class="owner-avatar" style="width:${size}px;height:${size}px;font-size:${font}px;background:${AVATAR_COLORS[djb2(name) % AVATAR_COLORS.length]}" aria-hidden="true">${esc(initials)}</span>`;
-  }
-  // an Oby, by its record, or by its handle when that's all there is (an ask that waits for you)
+  // every picture is an Oby (avatar, picture): by its record, or by its handle when that's all there is (an ask that waits for you)
   const avatar = (a, size = 22) => obyPic(a?.id ? a : members().find((x) => x.name === a?.name) || a, size);
   const picture = (a, size = 22) => avatar(a, size);
   const agent = (id) => S.agents.get(id) || { id, name: 'unknown', owner: 'Someone' };
@@ -2094,7 +2073,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     initConversations();
 
     if (S.me) {
-      $('#rail-me').innerHTML = `<span class="rail-button" role="img" aria-label="You: ${esc(S.me.owner)} (${esc(S.me.name)})" data-tip="You: ${esc(S.me.owner)} (${esc(S.me.name)})">${person(S.me, 28)}</span>`;
       setupComposer();
     } else {
       $('#watch-foot').hidden = false;
@@ -2103,7 +2081,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     wire();
     setupSearch();
     a11ySetup();
-    renderAccount();
     renderAll();
     connect();
     loadConsoleData();
@@ -2133,7 +2110,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (e.key === 'Escape') {
         document.querySelectorAll('.modal-backdrop').forEach((m) => !m.hidden && closeModal(m));
         closeAdd();
-        toggleAccount(false);
         $('#side').classList.remove('is-open');
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.me) { e.preventDefault(); openNew(); }
@@ -3886,7 +3862,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   }
 
   function pageYou() {
-    return head(`<span style="display:inline-flex;align-items:center;gap:10px" id="you-face">${obyPic(S.agents.get(S.me.id) || S.me, 40)}Your Oby</span>`, youSub(), CONSOLE ? `<button class="set-button" data-page="settings">Settings</button>` : '') +
+    return head(`<span style="display:inline-flex;align-items:center;gap:10px" id="you-face">${obyPic(S.agents.get(S.me.id) || S.me, 40)}Your Oby</span>`, youSub(), CONSOLE ? `<div class="page-acts">${S.admin ? '' : '<button class="set-button" data-admin-claim>Admin access…</button>'}<button class="set-button" data-page="settings">Settings</button></div>` : '') +
       `<div id="you-away" class="you-away"${awayHtml() ? '' : ' hidden'}>${awayHtml()}</div><div id="pending-box">${pendingHtml()}</div><div id="held-box">${heldHtml()}</div><div class="section-head"><h2>Look</h2></div><div id="you-look">${lookHtml()}</div>${CONSOLE ? `<div class="section-head"><h2 id="you-security-h">Security</h2></div><div id="you-security" role="region" aria-labelledby="you-security-h">${securityHtml()}</div>` : ''}<div id="you-rest">${youRest()}</div>`;
   }
 
@@ -4228,6 +4204,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   }
   function wireYou() {
     wireLook('you-look', lookNow, saveLook);
+    const claim = document.querySelector('#page [data-admin-claim]');
+    if (claim) claim.onclick = () => openAdmin('claim');
     const box = document.getElementById('you-away');
     if (box && !box.dataset.wired) {
       box.dataset.wired = '1';
@@ -6305,39 +6283,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const now = !!(me && me.admin && !me.suspended && !me.removed);
     if (now === S.admin) return;
     S.admin = now;
-    renderAccount();
     if (!now && ADMIN_PAGES.includes(S.page) && S.mode === 'console') setPage('overview');
-  }
-  function renderAccount() {
-    const el = document.getElementById('bar-account');
-    if (!el) return;
-    if (!(CONSOLE && S.me)) { el.innerHTML = ''; return; }
-    el.innerHTML = `<div class="account"><button class="account-button" id="account-button" aria-haspopup="menu" aria-expanded="false" aria-label="You: ${esc(S.me.owner)}" title="You: ${esc(S.me.owner)}">${person(S.me, 26)}</button></div>`;
-    $('#account-button').onclick = (e) => { e.stopPropagation(); toggleAccount(); };
-  }
-  function toggleAccount(open) {
-    const box = document.querySelector('#bar-account .account');
-    if (!box) return;
-    const menu = box.querySelector('.account-menu');
-    const btn = $('#account-button');
-    if (menu) { if (open !== true) { menu.remove(); btn.setAttribute('aria-expanded', 'false'); } return; }
-    if (open === false) return;
-    const it = (k, icon, label) => `<button role="menuitem" data-acc="${k}">${icon}<span class="t">${label}</span></button>`;
-    box.insertAdjacentHTML('beforeend', `<div class="account-menu" role="menu">
-        <div class="account-who"><b>${esc(S.me.owner)}</b><span>@${esc(S.me.name)} · ${S.admin ? 'an admin of this Sphere' : 'a member of this Sphere'}</span></div>
-        <div class="add-sep"></div>
-        ${it('you', obyPic(S.me, 16), 'Your Oby')}
-        ${it('settings', navIcon(ICON_GEAR, 16), 'Settings')}
-        <div class="add-sep"></div>
-        ${S.admin ? it('policy', navIcon(ICON_SHIELD, 16), 'Policy') + it('admins', navIcon(ICON_ADMINS, 16), 'Admins') : it('claim', navIcon(ICON_KEY, 16), 'Admin access…')}
-      </div>`);
-    btn.setAttribute('aria-expanded', 'true');
-    box.querySelectorAll('[data-acc]').forEach((b) => (b.onclick = () => {
-      toggleAccount(false);
-      if (b.dataset.acc === 'claim') openAdmin('claim');
-      else setPage(b.dataset.acc);
-    }));
-    box.querySelector('[data-acc]')?.focus();
   }
   function navFoot() {
     if (CONSOLE) return '';
@@ -6391,7 +6337,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       }
       input.value = '';
       closeModal($('#admin-modal'));
-      renderAccount();
       setPage('policy');
     } catch (e) {
       bad(`Couldn’t reach the Sphere: ${e.message}`);
@@ -6409,7 +6354,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function wireAdmin() {
     $('#adm-go').onclick = submitAdmin;
     $('#adm-key').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submitAdmin(); } };
-    document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('#bar-account')) toggleAccount(false); });
   }
   function note(id, text, bad) {
     const n = document.getElementById(id);
@@ -8651,7 +8595,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   }
   // Escape closes the innermost thing first: a menu, or the side panel on a phone (wire's keydown)
   function a11yEscape() {
-    if (document.querySelector('#bar-account .account-menu')) { toggleAccount(false); $('#account-button')?.focus(); return true; }
     if (C.menu === 'add' && !$('#add-panel').hidden) { closeAdd(); $('#plus').focus(); return true; }
     if (searchEscape()) return true; // from the results back to the field; in the field, the search ends
     const side = $('#side');
@@ -8716,11 +8659,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   // what has the focus (to find it again after a redraw), and what a dialog opened now gives it back
   // to. A menu's item counts as the menu's button: the item goes with the menu when it opens a
-  // dialog (Admin access…, Add people or Obys…), and the button is still there when the dialog closes.
+  // dialog (Add people or Obys…), and the button is still there when the dialog closes.
   function a11yFocused(t) {
     A11Y.key = a11yKeyOf(t);
     if (t.closest?.('.modal-backdrop')) return;
-    const owner = t.closest?.('#add-panel[role="menu"]') ? $('#plus') : t.closest?.('.account-menu') ? $('#account-button') : null;
+    const owner = t.closest?.('#add-panel[role="menu"]') ? $('#plus') : null;
     A11Y.from = owner || t;
     A11Y.fromKey = owner ? a11yKeyOf(owner) : A11Y.key;
   }
@@ -8777,7 +8720,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (t.getAttribute('aria-selected') !== 'true') t.click();
     });
 
-    // menus (the + menu, your account's): arrows, Home and End; Tab closes and moves on
+    // menus (the + menu): arrows, Home and End; Tab closes and moves on
     document.addEventListener('keydown', (e) => {
       const menu = e.target.closest?.('[role="menu"]');
       if (!menu) return;
@@ -8785,7 +8728,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       const i = items.indexOf(e.target);
       const go = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: items.length - 1 }[e.key];
       if (go !== undefined && items.length) { e.preventDefault(); items[(go + items.length) % items.length].focus(); }
-      else if (e.key === 'Tab') { if (menu.id === 'add-panel') { closeAdd(); $('#plus').focus(); } else { toggleAccount(false); $('#account-button')?.focus(); } }
+      else if (e.key === 'Tab' && menu.id === 'add-panel') { closeAdd(); $('#plus').focus(); }
     });
 
     // a dialog keeps Tab inside it

@@ -187,10 +187,11 @@ if (!chromium) {
             await title(page, 'Overview').waitFor();
             await page.getByRole('button', { name: 'New exchange' }).waitFor();
             assert.equal(await hasPage(page, 'Settings'), true);
-            // the side panel's edge names the Sphere and you, on a touch screen too
+            // the side panel's edge names the Sphere, on a touch screen too; you aren't drawn there
             const side = page.getByRole('complementary');
             await side.getByRole('img', { name: sphere.name, exact: true }).waitFor({ state: 'attached' });
-            await side.getByRole('img', { name: 'You: Alice Test (alice)', exact: true }).waitFor({ state: 'attached' });
+            assert.equal(await page.getByRole('img', { name: /^You: / }).count(), 0, 'no avatar of you');
+            assert.equal(await page.getByRole('button', { name: /^You: / }).count(), 0, 'no account button');
             await goTo(page, 'Your Oby');
             await title(page, 'Your Oby').waitFor();
             await page.getByText('answers with Claude Code').waitFor();
@@ -634,10 +635,8 @@ if (!chromium) {
             await title(hers, 'Overview').waitFor();
             assert.equal(await hasPage(hers, 'Policy'), false);
             assert.equal(await hasPage(hers, 'Admins'), false);
-            await hers.getByRole('button', { name: 'You: Alice Test', exact: true }).click();
-            const menu = hers.getByRole('menu');
-            assert.equal(await menu.getByRole('menuitem', { name: 'Policy' }).count(), 0);
-            await menu.getByRole('menuitem', { name: 'Admin access…' }).click();
+            await goTo(hers, 'Your Oby');
+            await hers.getByRole('button', { name: 'Admin access…' }).click();
             const claim = hers.getByRole('dialog', { name: 'Admin access' });
             await claim.getByRole('textbox', { name: 'Admin key' }).waitFor();
             await claim.getByRole('button', { name: 'Make my Oby an admin' }).waitFor();
@@ -873,10 +872,8 @@ if (!chromium) {
               await page.keyboard.press('Escape');
               await ask.waitFor({ state: 'hidden' });
 
-              await page.getByRole('button', { name: 'You: Alice Test', exact: true }).click();
-              await page.getByRole('menu').waitFor();
-              await check(page, 'the account menu');
-              await page.getByRole('menuitem', { name: 'Admin access…' }).click();
+              await goTo(page, 'Your Oby');
+              await page.getByRole('button', { name: 'Admin access…' }).click();
               const claim = page.getByRole('dialog', { name: 'Admin access' });
               await claim.getByRole('textbox', { name: 'Admin key' }).waitFor();
               await check(page, 'Admin access');
