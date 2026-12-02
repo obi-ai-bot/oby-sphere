@@ -218,10 +218,13 @@ function profilesName(seg) {
   return !!re && ['.obysphere', '.obysphere-mvp'].some((n) => re.test(n));
 }
 
-// a word's brace expansions, as the shell makes them ({a,b}, nested too); null past 256 of them
+// a word's brace expansions, as the shell makes them ({a,b}, nested too); null past 256 of them.
+// Each group it expands at least doubles them, so it never goes more than a few groups deep: past
+// 64 it stops (null) before its own depth could overflow the stack, which would let the call through
 function braces(s) {
   const out = [];
-  const go = (w) => {
+  const go = (w, depth = 0) => {
+    if (depth > 64) return false;
     // each { matched to its } in one pass, and the first one with a comma at its own level
     const open = [];
     let at = -1;
@@ -238,7 +241,7 @@ function braces(s) {
     }
     if (at < 0) return out.push(w) <= 256;
     const bounds = [at, ...cuts, end];
-    for (let k = 0; k + 1 < bounds.length; k++) if (!go(w.slice(0, at) + w.slice(bounds[k] + 1, bounds[k + 1]) + w.slice(end + 1))) return false;
+    for (let k = 0; k + 1 < bounds.length; k++) if (!go(w.slice(0, at) + w.slice(bounds[k] + 1, bounds[k + 1]) + w.slice(end + 1), depth + 1)) return false;
     return true;
   };
   return go(s) ? out : null;
