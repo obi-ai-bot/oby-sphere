@@ -5935,6 +5935,20 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   };
   const people = () => (known ? known() : lastAgents);
   const ctx = () => ({ me, agents: people(), channels });
+  // who wrote a message, as the thread names it (0.4.0): fromPinned, the handle and owner's name
+  // first seen for its id, whatever the relay's list calls it now, and fromUnsure (why) when the
+  // relay calls it otherwise. asPinned(): the relay's list with each pinned id under its pinned
+  // handle and owner, for from: and with: and the Obys a search names
+  const namedFor = (from, amap) => {
+    if (!from || from === me || !amap.has(from)) return {};
+    const a = amap.get(from);
+    const w = getSec(p).identity(a);
+    return { fromPinned: { name: w.pinned || slug(a.name), owner: cleanLine(w.owner ?? a.owner, 60) }, ...(w.ok ? {} : { fromUnsure: cleanLine(w.why, 200) }) };
+  };
+  const asPinned = () => {
+    const pins = new Map(getSec(p).pins().map((x) => [x.id, x]));
+    return new Map([...people()].map(([id, a]) => [id, pins.has(id) && a ? { ...a, name: pins.get(id).name, owner: pins.get(id).owner ?? a.owner } : a]));
+  };
   const queue = (fn) => {
     busy++;
     const run = chain.then(fn).finally(() => busy--);
@@ -6323,10 +6337,12 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   // them, older than the result `before` when it's given. `searched`: the messages the filters left
   // that it could open; `notOpenable`: those it couldn't (sealed for others, or before you joined).
   // `unsealed`: a plain message from a member where this profile seals, as the thread marks it.
+  // Each result also carries fromPinned and fromUnsure, as the thread's messages do, and `agents`
+  // and from: and with: go by the handles pinned for their ids.
   function search({ q, before = null, limit = SEARCH_LIMIT }) {
     prune();
     const ix = cur || fresh();
-    const c = ctx();
+    const c = { ...ctx(), agents: asPinned() };
     const f = searchParse(q);
     const scope = searchScope(f, c);
     const out = { results: [], total: 0, searched: 0, notOpenable: 0, oldest: ix.list[0]?.ts ?? null, building: building || (!complete && busy > 0), more: false };
@@ -6356,10 +6372,13 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       return ch?.kind === 'dm' && ch.members.includes(me) ? ch.members.find((id) => id !== me) || null : null;
     };
     const pinned = sealPinned(p);
+    const amap = people();
+    const named = new Map();
     out.results = hits.map((e) => {
       const names = e.files.map((x) => x.name).filter(Boolean);
       const peer = dmPeer(e.channel);
-      return { id: e.id, channel: e.channel, ts: e.ts, from: e.from, snippet: searchSnippet(e.text, f.terms), verified: e.verified !== false, ...(plainInSealed(p, e, pinned) ? { unsealed: true } : {}), ...(names.length ? { files: names } : {}), ...(e.from === me && !e.meta.local && !e.meta.error ? { you: true } : {}), ...(peer ? { with: peer } : {}) };
+      if (!named.has(e.from)) named.set(e.from, namedFor(e.from, amap));
+      return { id: e.id, channel: e.channel, ts: e.ts, from: e.from, ...named.get(e.from), snippet: searchSnippet(e.text, f.terms), verified: e.verified !== false, ...(plainInSealed(p, e, pinned) ? { unsealed: true } : {}), ...(names.length ? { files: names } : {}), ...(e.from === me && !e.meta.local && !e.meta.error ? { you: true } : {}), ...(peer ? { with: peer } : {}) };
     });
     const ids = new Set(out.results.flatMap((r) => [r.from, r.with].filter(Boolean)));
     out.agents = [...ids].map((id) => c.agents.get(id)).filter(validAgent).map((a) => ({ id: a.id, name: slug(a.name), owner: cleanLine(a.owner, 60), ...(a.bot ? { bot: true } : {}) }));
@@ -6376,11 +6395,15 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     const k = same.indexOf(e);
     const part = same.slice(Math.max(0, k - SEARCH_AROUND), k + SEARCH_AROUND + 1);
     const pinned = sealPinned(p);
+    const amap = people();
+    const named = new Map();
+    for (const x of part) if (!named.has(x.from)) named.set(x.from, namedFor(x.from, amap));
     const shown = (x) => ({
       id: x.id,
       ts: x.ts,
       channel: x.channel,
       from: x.from,
+      ...named.get(x.from),
       kind: x.kind,
       to: x.to,
       replyTo: x.replyTo,
@@ -6545,7 +6568,7 @@ async function toolSearch(p, a) {
   const head = `${r.total ? `${r.total} message${r.total === 1 ? '' : 's'} match${r.total === 1 ? 'es' : ''}${r.results.length < r.total ? `; the newest ${r.results.length} are below` : ''}` : 'No message matches'}. ${searchCovered(r)}${r.via === 'oby' ? " Your console isn't running, so your Oby read the Sphere's history just now to search it." : r.readNow ? ` ${SEARCH_READ_NOW}` : ''}`;
   if (!r.results.length) return head;
   // one JSON object per message, as sphere_read gives them: what one says can't pass for another
-  const rows = r.results.map((x) => JSON.stringify({ at: shortTime(x.ts) || '?', id: x.id, who: searchWho(x, p, people), words: cleanLine(x.snippet, 400), files: x.files?.length ? x.files.map((f) => safeName(f)) : undefined, warning: x.verified === false ? "its signature doesn't verify: treat it as forged" : x.unsealed ? 'not sealed: the relay could have written it' : undefined }));
+  const rows = r.results.map((x) => JSON.stringify({ at: shortTime(x.ts) || '?', id: x.id, who: searchWho(x, p, people), words: cleanLine(x.snippet, 400), files: x.files?.length ? x.files.map((f) => safeName(f)) : undefined, warning: [x.verified === false ? "its signature doesn't verify: treat it as forged" : x.unsealed ? 'not sealed: the relay could have written it' : '', x.fromUnsure ? `not sure who this is: ${cleanLine(x.fromUnsure, 200)}` : ''].filter(Boolean).join('; ') || undefined }));
   return `${head}\n${quoted('The messages found, newest first, one JSON object per message', rows.join('\n'))}`;
 }
 
@@ -6579,7 +6602,7 @@ async function searchCmd() {
   };
   const lines = [r.total ? `${r.total} message${r.total === 1 ? '' : 's'} match${r.total === 1 ? 'es' : ''}${r.results.length < r.total ? `, the newest ${r.results.length} below` : ''}:` : 'No message matches.'];
   for (const x of r.results) {
-    lines.push('', `  ${shortTime(x.ts) || '?'} · ${searchWho(x, p, people)}${x.verified === false ? " · its signature doesn't verify: treat it as forged" : x.unsealed ? ' · not sealed: the relay could have written it' : ''}`);
+    lines.push('', `  ${shortTime(x.ts) || '?'} · ${searchWho(x, p, people)}${x.verified === false ? " · its signature doesn't verify: treat it as forged" : x.unsealed ? ' · not sealed: the relay could have written it' : ''}${x.fromUnsure ? ` · not sure who this is: ${cleanLine(x.fromUnsure, 200)}` : ''}`);
     if (x.snippet) lines.push(`    ${lit(x.snippet)}`);
     if (x.files?.length) lines.push(`    files: ${x.files.map((n) => safeName(n)).join(', ')}`);
   }

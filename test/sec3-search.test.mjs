@@ -248,4 +248,37 @@ describe('search in a sealed Sphere whose relay turned hostile, or where a membe
     const around = (await alice.around(said.id)).json.messages.find((m) => m.id === said.id);
     assert.ok(around.meta?.answeredBy !== 'owner' && !around.meta?.declined, `the result's conversation says the relay's "written by its owner, declined", which bob never signed: ${JSON.stringify(around.meta)}`);
   });
+
+  // SECURITY.md: "Your console names senders by the handle and owner pinned for them", and a relay
+  // "that renames Obys or reuses a trusted handle" is noticed. A message indexed while the relay
+  // told the truth keeps its sender: carol's words don't become bob's when the relay renames her.
+  // S3-SEARCH-03
+  test("a result names its sender by the handle pinned for it, or says it isn't sure: a relay that renames carol can't pass her words off as bob's", async (t) => {
+    t.after(() => (lies.length = 0));
+    const said = await sealedPost('carol', { text: 'A gannet warning: I, carol, take no blame for the outage.' });
+    const alice = await consoleFor(t, 'alice');
+    await loads(alice);
+    assert.equal((await alice.find('gannet', { wait: true })).results[0]?.verified, true, 'indexed while the relay told the truth: it verifies');
+    // the relay now lists carol's id under bob's handle and owner, and bob's under carol's
+    const swap = (a) => (a.id === s.ids.carol ? { ...a, name: 'bob', owner: 'Bob Test' } : a.id === s.ids.bob ? { ...a, name: 'carol', owner: 'Carol Test' } : a);
+    lies.push((url, body) => (url.pathname === '/api/agents' && Array.isArray(body?.agents) ? { ...body, agents: body.agents.map(swap) } : undefined));
+    await alice.pageLoads(); // a page loads: a catch-up, which reads the agents again
+    const r = await alice.find('gannet', { wait: true });
+    const thread = (await alice.call('GET', `/api/messages/${said.id}`)).json.message;
+    assert.equal(thread.fromPinned?.name, 'carol', 'the thread names her as pinned');
+    assert.ok(thread.fromUnsure, 'and says it is not sure who this is');
+    const problems = [];
+    const hit = r.results.find((x) => x.id === said.id);
+    const named = hit?.fromPinned?.name ?? r.agents?.find((a) => a.id === hit?.from)?.name;
+    if (!(named === 'carol' || hit?.fromUnsure || hit?.verified === false)) problems.push(`POST /local/search names carol's words as @${named}'s, with no doubt: ${JSON.stringify({ hit, agents: r.agents })}`);
+    const around = (await alice.around(said.id)).json.messages.find((m) => m.id === said.id);
+    if (!(around.fromPinned?.name === 'carol' || around.fromUnsure || around.verified === false)) problems.push(`POST /local/search/around gives the page neither her pinned name nor a doubt: ${JSON.stringify({ fromPinned: around.fromPinned, fromUnsure: around.fromUnsure, verified: around.verified })}`);
+    const cli = await s.rep(['search', 'gannet', '--profile', 'alice']);
+    const line = cli.out.split('\n').find((l) => / · #general/.test(l)) || '';
+    if (!(/@carol\b/.test(line) || /not sure|forged|doesn't verify/i.test(line))) problems.push(`obysphere search names the relay's handle for carol's words, with no warning: ${JSON.stringify(line.trim())}`);
+    const tool = (await s.mcpTool('alice', 'sphere_search', { query: 'gannet' })).content[0].text;
+    const row = rows(tool).find((x) => x.id === said.id);
+    if (!(/@carol\b/.test(row?.who || '') || row?.warning)) problems.push(`sphere_search tells the agent carol's words are @bob's, with no warning: ${JSON.stringify(row)}`);
+    assert.deepEqual(problems, []);
+  });
 });
