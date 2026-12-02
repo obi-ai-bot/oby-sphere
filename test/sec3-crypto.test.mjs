@@ -132,6 +132,43 @@ describe('sec3 crypto: answers and replays, against a relay that turned hostile'
     const copy = rows.find((r) => r.id === again.id);
     assert.ok(!copy || copy.words !== first.words || Object.keys(copy).some((k) => !usual.has(k)), `the relay's copy reads as a second post from bob:\n${JSON.stringify([first, copy], null, 1)}`);
   });
+
+  // S3-CRYPTO-08
+  test("S3-CRYPTO-08: an Oby reads no more of an ask's file from the relay than the size its sender sealed, however much the relay sends", async () => {
+    s.reset();
+    const { h, isFrom } = s;
+    const f = path.join(s.work, 's3-08-notes.txt');
+    fs.writeFileSync(f, 'S3-08 the meeting notes, a few dozen bytes\n');
+    s.fake.control({ text: 'S3-08 READ' });
+    // the relay answers bob's download of that file with far more than alice sealed: it says a
+    // gigabyte is coming, and sends a megabyte at a time for as long as bob's Oby takes it. Only a
+    // write that went through counts (one to a socket bob's Oby closed calls back with an error);
+    // what the two machines' socket buffers hold while nobody reads is a few MB at most
+    const MB = Buffer.alloc(1 << 20, 0x41);
+    const most = 64;
+    const seen = { sent: 0, asked: false };
+    h.request = async (req, url, body) => {
+      if (req.method === 'GET' && /^\/api\/files\/f_[\w-]+$/.test(url.pathname) && isFrom(req, 'bob')) {
+        seen.asked = true;
+        const sock = req.socket;
+        const gone = new Promise((r) => sock.once('close', () => r(false)));
+        sock.write(`HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: ${2 ** 30}\r\n\r\n`);
+        while (seen.sent < most) {
+          const wrote = await Promise.race([new Promise((r) => sock.write(MB, (e) => r(!e))), gone]);
+          if (!wrote) break;
+          seen.sent++;
+        }
+        sock.destroy();
+        return new Promise(() => {}); // answered here, on the socket
+      }
+      return s.serveForged(req, url, body);
+    };
+    const asked = s.rep(['ask', 'bob', 'S3-08 FILE-ASK read the notes I attached', '--file', f, '--profile', 'alice', '--wait', '10']);
+    await waitFor(() => seen.asked, 30000, `bob's Oby to fetch the file\n${bob.out.slice(-1500)}`);
+    await asked; // bob's Oby is done with the ask, or alice stopped waiting
+    await sleep(500);
+    assert.ok(seen.sent < 16, `bob's Oby read ${seen.sent} MB of a file alice sealed at ${fs.statSync(f).size} bytes`);
+  });
 });
 
 describe('sec3 crypto: who a message is sealed for, against a relay that turned hostile', () => {

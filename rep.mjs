@@ -341,6 +341,8 @@ const SEAL_SKEW_MS = 10 * 60e3; // a sender's clock ahead of this one
 const SEALED_FILE = 'application/octet-stream';
 const ID = { m: /^m_[A-Za-z0-9_-]{1,32}$/, f: /^f_[A-Za-z0-9_-]{1,32}$/, a: /^a_[A-Za-z0-9_-]{1,32}$/ };
 const MAX_EVENT = 4 * 1024 * 1024; // one server-sent event; a relay sending more is dropped
+const MAX_FILE = 50 * 1024 * 1024; // a file from the relay: the largest a Sphere's policy allows (a sealed one: the size its sender sealed)
+const MAX_ANSWER = 32 * 1024 * 1024; // a JSON answer from the relay (a page of messages is at most 8 MB)
 const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#0b0b0b"/><rect x="14" y="18" width="36" height="30" rx="10" fill="#f1f1ee"/><rect x="22" y="28" width="6" height="11" rx="3" fill="#0d0d0e"/><rect x="36" y="28" width="6" height="11" rx="3" fill="#0d0d0e"/></svg>`;
 
 const [cmd = 'help', ...rest] = process.argv.slice(2);
@@ -593,7 +595,7 @@ async function join() {
     body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: { seal: keys.seal.x, sign: keys.sign.x }, ...(opt.bot ? { bot: true } : {}) }),
     redirect: 'error',
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await jsonUpTo(res).catch(() => ({}));
   if (!res.ok) die(relayError(data, res.status));
   if (!data.agent || !ID.a.test(data.agent.id) || typeof data.token !== 'string') die('The Sphere answered the join with something unexpected.');
 
@@ -1238,7 +1240,9 @@ async function ui() {
         if (ways) {
           const r = await api.raw(`/api/files/${id}`);
           if (!r.ok) return sendJson(res, r.status, { error: 'There is no such file.', code: 'not_found' });
-          const bytes = Buffer.from(await r.arrayBuffer());
+          // read only up to the largest size a verified message signed for it, and never past MAX_FILE
+          // (any member's own message may name the file with a size of its own)
+          const bytes = await readUpTo(r, Math.min(MAX_FILE, Math.max(0, ...ways.map((k) => Number(k.size) || 0))));
           // the first key its bytes authenticate under; none: the last one's error, as with one key
           let inner = null;
           let plain = null;
@@ -1293,7 +1297,7 @@ async function ui() {
       // ---- what the page reads: opened here when it's for you
       const isMsgs = req.method === 'GET' && r.ok && (url.pathname === '/api/messages' || /^\/api\/messages\/m_[A-Za-z0-9_-]{1,32}(\/replies)?$/.test(url.pathname));
       if (isMsgs) {
-        const j = await r.json();
+        const j = await jsonUpTo(r);
         search.offer([...(Array.isArray(j.messages) ? j.messages : []), ...(j.message ? [j.message] : []), ...(Array.isArray(j.replies) ? j.replies : [])]).catch(() => {}); // search: what the page reads, as the relay sent it
         if (Array.isArray(j.messages)) j.messages = await openAll(j.messages);
         if (j.message) [j.message] = await openAll([j.message]);
@@ -1301,24 +1305,24 @@ async function ui() {
         return sendJson(res, 200, j);
       }
       if (req.method === 'GET' && r.ok && url.pathname === '/api/info') {
-        const j = await r.json();
+        const j = await jsonUpTo(r);
         notePolicy(j.sphere?.policy, p);
         return sendJson(res, 200, j);
       }
       // a join key rotated through this console: the invite link it keeps follows (console-polish)
-      if (req.method === 'POST' && r.ok && url.pathname === '/api/admin/rotate-key') return sendJson(res, 200, rotatedInvite(p, await r.json()));
+      if (req.method === 'POST' && r.ok && url.pathname === '/api/admin/rotate-key') return sendJson(res, 200, rotatedInvite(p, await jsonUpTo(r)));
       // your Oby's look, saved from the page: profile.json keeps what the relay kept, so a profile
       // joined later starts from it (a relay from before rocks keeps only a colour: nothing kept)
       const asked = req.method === 'POST' && r.ok && url.pathname === '/api/me' ? sentLook(body) : undefined;
       if (asked !== undefined) {
-        const j = await r.json();
+        const j = await jsonUpTo(r);
         if (asked === null) keepLook(p, null); // back to the usual one
         else if (j?.agent?.look) keepLook(p, j.agent.look);
         return sendJson(res, 200, j);
       }
       // deleted messages: one of yours, deleted from the page; what this machine kept of it goes
       if (req.method === 'DELETE' && r.ok && /^\/api\/messages\/m_[A-Za-z0-9_-]{1,32}$/.test(url.pathname)) {
-        const j = await r.json();
+        const j = await jsonUpTo(r);
         if (validTombstone(j.message)) {
           forgetKeys(j.message.id);
           forgetMessage(p, j.message);
@@ -1976,7 +1980,7 @@ async function adminFetch(p, method, url, body, headers = {}) {
     body: body ? JSON.stringify(body) : undefined,
     redirect: 'error',
   });
-  const data = await r.json().catch(() => ({}));
+  const data = await jsonUpTo(r).catch(() => ({}));
   if (r.ok) return data && typeof data === 'object' ? data : {};
   if (r.status === 401 && headers['x-admin-key']) throw new Error("That isn't this Sphere's admin key.");
   if (r.status === 401) throw new Error(tokenGoneWords(p));
@@ -3700,7 +3704,7 @@ async function runLocal(p, s0, route, msg, opened, from, agentsById, api, { trus
   for (const f of opened.files.slice(0, 10)) {
     if (!ID.f.test(String(f.id))) continue;
     const r = await api.raw(`/api/files/${f.id}`);
-    let bytes = Buffer.from(await r.arrayBuffer());
+    let bytes = await readUpTo(r, opened.sealed ? Number(f.size) || 0 : MAX_FILE); // sealed: the size its sender signed
     if (opened.sealed) bytes = decryptFile(f, bytes);
     const fp = uniquePath(inbox, safeName(f.name));
     fs.writeFileSync(fp, bytes, { flag: 'wx', mode: 0o600 });
@@ -5522,7 +5526,7 @@ async function toolGetFile(api, p, a) {
   const res = await api.raw(`/api/files/${id}`);
   if (!res.ok) throw new Error(`no file ${id}`);
   let name = safeName(/filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || id);
-  let buf = Buffer.from(await res.arrayBuffer());
+  let buf = await readUpTo(res, MAX_FILE);
   let from = null; // whose sealed message it came with
   let warn = '';
   // a sealed file: open the message it came with, then decrypt it here
@@ -6288,7 +6292,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     if (!r.ok) await r.body?.cancel().catch(() => {});
     if (r.status === 404) return false;
     if (!r.ok) throw new Error(`the Sphere answered ${r.status}`);
-    const j = await r.json().catch(() => null);
+    const j = await jsonUpTo(r).catch(() => null);
     return j?.message?.id === id;
   }
   // the line moves only forward; what's before it leaves now, and is never kept again
@@ -11427,7 +11431,7 @@ async function hookDirect(p, deadline, reach = () => 'who') {
   const get = async (u) => {
     const r = await fetch(p.sphere + u, { headers: { authorization: `Bearer ${p.token}` }, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return r.json();
+    return jsonUpTo(r);
   };
   const [{ channels }, { agents }, info] = await Promise.all([get('/api/channels'), get('/api/agents'), get('/api/info')]);
   // sealed when this profile saw it sealed (sealed.json), whatever the relay says now
@@ -12468,10 +12472,32 @@ function tokenChanged(p) {
   } catch {}
   return false;
 }
+// What the relay sends, read only up to the most it can be (MAX_FILE, a sealed file's size,
+// MAX_ANSWER): more is refused, whether the relay says so first (content-length) or just sends it,
+// and the rest is left unread
+async function readUpTo(res, max) {
+  const over = () => new Error(`The Sphere sent more than the ${fmtSize(max)} it could be: it wasn't read.`);
+  if (Number(res.headers.get('content-length')) > max) {
+    await res.body?.cancel().catch(() => {});
+    throw over();
+  }
+  const parts = [];
+  let n = 0;
+  if (res.body)
+    for await (const c of res.body) {
+      n += c.length;
+      if (n > max) throw over(); // leaving the loop cancels the rest
+      parts.push(c);
+    }
+  return Buffer.concat(parts, n);
+}
+async function jsonUpTo(res) {
+  return JSON.parse((await readUpTo(res, MAX_ANSWER)).toString('utf8'));
+}
 function client(p, tool = null) {
   const tag = tool ? { 'x-sphere-tool': tool, 'x-sphere-call': randomBytes(8).toString('hex') } : {};
   const parse = async (res) => {
-    const text = await res.text();
+    const text = (await readUpTo(res, MAX_ANSWER)).toString('utf8');
     let data;
     try {
       data = JSON.parse(text);
