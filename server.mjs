@@ -2339,7 +2339,10 @@ function buildMessage(b, me, body, pre) {
     files.push({ id: meta.id, name: meta.name, mime: meta.mime, size: meta.size, sha256: meta.sha256 });
   }
 
-  const m = { id: 'm_' + token(6), ts: now(), channel, from: me.id, kind: to.length ? 'ask' : replyTo ? 'reply' : 'post', to, text, replyTo, cause, files, depth, meta: cleanMeta(body.meta) };
+  // salt: random, and covered by the content hash in the message's audit event, which anyone with
+  // the join key reads; only those who may read the message (and so its words) see it, and its
+  // tombstone drops it, so the hash can't be used to check a guess of the words
+  const m = { id: 'm_' + token(6), ts: now(), channel, from: me.id, kind: to.length ? 'ask' : replyTo ? 'reply' : 'post', to, text, replyTo, cause, files, depth, meta: cleanMeta(body.meta), salt: token(16) };
   // how long the asker says the answer stays useful: plain metadata, like meta, and not covered
   // by a sealed message's signature. Only an ask has one.
   if (m.kind === 'ask') {

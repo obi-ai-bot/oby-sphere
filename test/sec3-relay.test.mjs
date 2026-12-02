@@ -344,3 +344,61 @@ describe("long-polls can't take every connection", () => {
     }
   });
 });
+
+// ---- S3-RELAY-07: the audit log's content hash lets a viewer check guesses of private words
+//
+// Every ask, reply and post event carries `content`: sha256 of the message as posted, plain JSON.
+// Anyone with the join key reads every event, private channels' and direct conversations' too
+// (documented), and the event gives the message's id, author, addressee, channel and, to the
+// millisecond, its time. In a Sphere that isn't sealed, the rest of the message is predictable, so
+// a viewer who can't read a direct message checks "yes", "no" or a number against its hash.
+// SECURITY.md keeps a private conversation in an unsealed Sphere from the Sphere's other members.
+describe("the audit log doesn't let a viewer check guesses of a direct message's words", () => {
+  const procs = new Set();
+  let R, m;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'guess') }, { tmp: T.dir, procs });
+    m = await members(R.base, ['alice', 'bob']);
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-RELAY-07
+  test("a join-key holder can't confirm the words of an ask and its owner's reply in a direct conversation", async () => {
+    const dm = (await call(R.base, 'POST', '/api/dm', { token: m.alice.token, body: { with: 'bob' } })).channel.name;
+    const ask = await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { channel: dm, to: ['bob'], text: 'Should we let Carol go?' } });
+    const reply = await call(R.base, 'POST', '/api/messages', { token: m.bob.token, body: { channel: dm, replyTo: ask.message.id, text: 'yes', meta: { local: true, answeredBy: 'owner' } } });
+    assert.equal(reply.status, 200);
+    // the viewer can't read the conversation…
+    assert.equal((await call(R.base, 'GET', `/api/messages/${reply.message.id}`, { key: KEY })).status, 404);
+    // …but reads its events, and tries guesses against their hashes
+    const ev = (await call(R.base, 'GET', '/api/audit?limit=100', { key: KEY })).events;
+    const askEv = ev.find((e) => e.type === 'ask' && e.ref === ask.message.id);
+    const repEv = ev.find((e) => e.type === 'reply' && e.ref === reply.message.id);
+    const confirmed = [];
+    // (events a viewer isn't shown, or shown without a hash, leave it nothing to check guesses against)
+    if (askEv?.content && repEv?.content) {
+      const channel = /#(\S+)/.exec(askEv.detail)?.[1];
+      const sha = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
+      const near = (ts) => Array.from({ length: 20 }, (_, i) => new Date(Date.parse(ts) - i).toISOString());
+      for (const text of ['no', 'maybe', 'yes'])
+        for (const ts of near(repEv.ts))
+          if (sha({ id: repEv.ref, ts, channel, from: repEv.actor, kind: 'reply', to: [], text, replyTo: askEv.ref, cause: null, files: [], depth: 0, meta: { local: true, answeredBy: 'owner' } }) === repEv.content) confirmed.push(text);
+      for (const text of ['Should we let Bob go?', 'Should we let Carol go?'])
+        for (const ts of near(askEv.ts))
+          if (sha({ id: askEv.ref, ts, channel, from: askEv.actor, kind: 'ask', to: [askEv.target], text, replyTo: null, cause: null, files: [], depth: 0, meta: {} }) === askEv.content) confirmed.push(text);
+    }
+    assert.deepEqual(confirmed, [], `a viewer confirmed the private words: ${JSON.stringify(confirmed)}`);
+  });
+
+  // S3-RELAY-07: a deleted post's tombstone keeps every other field its hash covers, in public
+  test("a join-key holder can't confirm the words of a deleted post from its tombstone", async () => {
+    const post = await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { text: 'no' } });
+    assert.equal((await call(R.base, 'DELETE', `/api/messages/${post.message.id}`, { token: m.alice.token })).status, 200);
+    const stone = (await call(R.base, 'GET', `/api/messages/${post.message.id}`, { key: KEY })).message;
+    const del = (await call(R.base, 'GET', '/api/audit?limit=100', { key: KEY })).events.find((e) => e.type === 'delete' && e.ref === post.message.id);
+    const sha = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
+    const s = stone || {};
+    const confirmed = ['yes', 'no', 'maybe'].filter((text) => del?.content && sha({ id: s.id, ts: s.ts, channel: s.channel, from: s.from, kind: s.kind, to: s.to, text, replyTo: s.replyTo, cause: s.cause, files: [], depth: s.depth, meta: {}, ...(s.salt ? { salt: s.salt } : {}) }) === del.content);
+    assert.deepEqual(confirmed, [], `a viewer confirmed a deleted post's words: ${JSON.stringify(confirmed)}`);
+  });
+});
