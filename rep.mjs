@@ -5975,7 +5975,10 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   }
 
   function entryOf(m, o) {
-    const meta = m.meta && typeof m.meta === 'object' && !Array.isArray(m.meta) && JSON.stringify(m.meta).length <= 2000 ? m.meta : {};
+    // a sealed message's meta is what its sender put inside it, signed (open() gives none when it
+    // doesn't verify), as the thread shows it: the relay's beside the envelope isn't its sender's
+    const said = m.sealed ? o.meta : m.meta;
+    const meta = said && typeof said === 'object' && !Array.isArray(said) && JSON.stringify(said).length <= 2000 ? said : {};
     const text = o.readable ? String(o.text ?? '').slice(0, SEARCH_TEXT_MAX) : '';
     const sha = (id) => {
       const v = m.files.find((x) => x.id === id)?.sha256;

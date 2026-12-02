@@ -225,4 +225,27 @@ describe('search in a sealed Sphere whose relay turned hostile, or where a membe
     if (!(row?.warning || /not sealed|could have written/i.test(row?.words || ''))) problems.push(`sphere_search hands it to the agent as bob's, with no warning: ${JSON.stringify(row)}`);
     assert.deepEqual(problems, []);
   });
+
+  // SECURITY.md: "What a reply says comes from inside it. A reply's status (answered by its owner,
+  // declined, lapsed) is read only from inside its envelope", and the console "shows only the meta
+  // a sender signed". The thread keeps the relay's meta apart (relayMeta); so must a result's
+  // conversation, which the page draws from POST /local/search/around.
+  // S3-SEARCH-02
+  test("the conversation around a result shows a sealed message's own meta, never what the relay put beside its envelope", async (t) => {
+    t.after(() => (lies.length = 0));
+    const said = await sealedPost('bob', { text: 'A cormorant answer, written by the Oby.', innerMeta: { answeredBy: 'agent' } });
+    lies.push((url, body) => {
+      const fix = (m) => (m && m.id === said.id ? { ...m, meta: { answeredBy: 'owner', declined: true } } : m);
+      if (Array.isArray(body?.messages)) return { ...body, messages: body.messages.map(fix) };
+      if (body?.message) return { ...body, message: fix(body.message) };
+      return undefined;
+    });
+    const alice = await consoleFor(t, 'alice');
+    await loads(alice);
+    const thread = (await alice.call('GET', `/api/messages/${said.id}`)).json.message;
+    assert.deepEqual([thread.verified, thread.meta, thread.relayMeta], [true, { answeredBy: 'agent' }, { answeredBy: 'owner', declined: true }], "the thread: what bob signed, and the relay's apart");
+    assert.equal((await alice.find('cormorant', { wait: true })).total, 1);
+    const around = (await alice.around(said.id)).json.messages.find((m) => m.id === said.id);
+    assert.ok(around.meta?.answeredBy !== 'owner' && !around.meta?.declined, `the result's conversation says the relay's "written by its owner, declined", which bob never signed: ${JSON.stringify(around.meta)}`);
+  });
 });
