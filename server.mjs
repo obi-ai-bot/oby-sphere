@@ -3045,26 +3045,34 @@ async function channelRoute(req, res, url, me) {
 
 // ================================================================ http
 
-// handle answers every request itself; anything it still throws ends that request, never the process
-const server = http.createServer((req, res) =>
-  handle(req, res).catch((e) => {
-    console.error(e);
-    res.destroy();
-  }),
-);
-server.keepAliveTimeout = 65000;
-server.headersTimeout = 66000;
-server.requestTimeout = 120000;
-server.maxConnections = 4096;
-// Near that, the connections idle between requests are closed (keep-alive holds one up to 65 s), so
-// sockets opened and left idle can't take every connection; clients open a new one when they need it.
-// Looked at before the new connection is set up, so it's never one of them
+// Each listener the relay holds (two for this machine: see listen) is made here, the same way:
+// handle answers every request itself, and anything it still throws ends that request, never the
+// process. Near maxConnections (counted over every listener), the connections idle between requests
+// are closed on all of them (keep-alive holds one up to 65 s), so sockets opened and left idle can't
+// take every connection; clients open a new one when they need it. Looked at before the new
+// connection is set up, so it's never one of them
 let connections = 0;
-server.prependListener('connection', (socket) => {
-  connections++;
-  socket.once('close', () => connections--);
-  if (connections > server.maxConnections - 256) server.closeIdleConnections();
-});
+const listeners = [];
+function makeServer() {
+  const s = http.createServer((req, res) =>
+    handle(req, res).catch((e) => {
+      console.error(e);
+      res.destroy();
+    }),
+  );
+  s.keepAliveTimeout = 65000;
+  s.headersTimeout = 66000;
+  s.requestTimeout = 120000;
+  s.maxConnections = 4096;
+  s.prependListener('connection', (socket) => {
+    connections++;
+    socket.once('close', () => connections--);
+    if (connections > s.maxConnections - 256) for (const x of listeners) x.closeIdleConnections();
+  });
+  listeners.push(s);
+  return s;
+}
+const server = makeServer();
 
 let readyErr = null;
 let startInfo = null;
@@ -4583,8 +4591,7 @@ function listen() {
   const local = ['localhost', '127.0.0.1', '::1'].includes(host);
   const v4 = () => server.listen(CFG.port, local ? '127.0.0.1' : CFG.host);
   if (!local && host !== '0.0.0.0') return v4();
-  const v6 = http.createServer((req, res) => handle(req, res));
-  for (const k of ['keepAliveTimeout', 'headersTimeout', 'requestTimeout', 'maxConnections']) v6[k] = server[k];
+  const v6 = makeServer(); // with the first one's limits, guards and idle connections
   const failed = (e) => {
     if (['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EPROTONOSUPPORT'].includes(e.code)) return v4();
     console.error(`\n  ${e.code === 'EADDRINUSE' ? `Port ${CFG.port} is taken on ::1 (IPv6) by another program, which http://localhost reaches first: it would get the keys and tokens sent there. Pass --port <another>.` : `Can't listen on ::1: ${e.message}`}\n`);

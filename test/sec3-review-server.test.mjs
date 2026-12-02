@@ -333,6 +333,61 @@ describe('a stream opened as its token is replaced gets nothing after', () => {
   });
 });
 
+// ---- S3-R2-REVIEW-SERVER-06: the second listener (::1) a local relay now holds lost the first's guards
+//
+// S3-MACHINE-01's fix makes a relay for this machine hold both loopbacks: listen() adds a second
+// http.Server on ::1, which http://localhost reaches first. That server is made bare: no
+// closeIdleConnections() near maxConnections (S3-RELAY-06's half against sockets left open and
+// idle), and none of the .catch S3-RELAY-01 put on the first one's handler. So a program of another
+// local user that opens 4,096 keep-alive connections to [::1]:<port> and leaves them idle keeps every
+// client of http://localhost (the address the banner and demo.sh give, and members' and admins' Obys
+// on this machine) from the relay: each new connection there is accepted and dropped, and clients
+// don't fall back to 127.0.0.1 for that. Before, nothing held ::1, a refused ::1 fell back to
+// 127.0.0.1, and the IPv4 listener frees idle sockets as it nears its limit.
+describe('a relay for this machine keeps answering http://localhost while others hold idle connections', () => {
+  const procs = new Set();
+  let R;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'loopbacks') }, { tmp: T.dir, procs });
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-R2-REVIEW-SERVER-06 (4,200 connections: the test process needs that many file descriptors)
+  test('http://localhost still gets an answer while another program keeps answered connections open and idle on ::1', { timeout: 60000 }, async () => {
+    const socks = [];
+    try {
+      // in rounds of 200, each answered before the next (keep-alive: then left open and idle), until
+      // the relay takes no more there: one dropped, or refused (nothing listens on ::1)
+      let answered = 0;
+      let dropped = 0;
+      for (let round = 0; round < 25 && !dropped; round++)
+        await Promise.all(
+          Array.from(
+            { length: 200 },
+            () =>
+              new Promise((resolve) => {
+                const s = net.connect(R.port, '::1');
+                socks.push(s);
+                s.on('data', () => (answered++, resolve()));
+                s.on('error', () => (dropped++, resolve()));
+                s.on('close', () => (dropped++, resolve()));
+                s.write('GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n');
+                setTimeout(resolve, 5000);
+              }),
+          ),
+        );
+      await sleep(500);
+      const probe = await fetch(`http://localhost:${R.port}/healthz`, { signal: AbortSignal.timeout(4000) }).then(
+        (r) => r.status,
+        (e) => `no answer: ${e.cause?.code || e.message}`,
+      );
+      assert.equal(probe, 200, `http://localhost:${R.port}/healthz got: ${probe}, with ${answered} connections answered and left idle on ::1`);
+    } finally {
+      for (const s of socks) s.destroy();
+    }
+  });
+});
+
 // ---- S3-R2-REVIEW-SERVER-07: on Vercel, an encoded slash in __path still reaches /api/me/token
 //
 // S3-RELAY-08's fix takes __path after its one decoding (searchParams) and allows only [\w./-] with
