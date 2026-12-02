@@ -8103,6 +8103,9 @@ const SEEN_KEEP_MS = SEAL_WINDOW_MS + 864e5; // seen/ keeps a little past the wi
 // newest this many
 const SEEN_V1_MAX = 100000;
 const SEEN_IDS_MAX = 20000; // asks a representative remembers taking, in memory
+// what seen/shown.log keeps of the messages a profile's processes opened (shownBefore), at most: past
+// it, each sender keeps its newest, the ones that sent most giving way first
+const SHOWN_MAX = 100000;
 // a sealed message the relay says was sent this long after its sender sealed it: a copy shown as new
 // (an honest one is posted as it's sealed, seconds apart)
 const SEAL_LATE_MS = 864e5;
@@ -8222,12 +8225,156 @@ function getSec(p) {
     }
   };
   const ageOf = (name) => {
+    if (shown.has(name)) return Date.now() - shown.get(name)[1];
     try {
       return Date.now() - fs.statSync(path.join(seenDir, name)).mtimeMs;
     } catch {
       return 0;
     }
   };
+  // What this profile's processes opened of sealed messages (shownBefore): <its key> -> the relay id
+  // it came under, and i-<relay id> -> its key, a line each in seen/shown.log, about a hundred bytes a
+  // message (a file each took a disk block and an inode, on every member's machine, for every post any
+  // member made). Each made under seen/shown.lock, so of two processes only one is first (replay()
+  // makes its records under it too), and read into memory as the file grows, through a descriptor held
+  // open on it, so a file put in its place is never read as it. Kept SEEN_KEEP_MS, and at most
+  // SHOWN_MAX lines: past that, each sender keeps its newest, those that sent most giving way first.
+  const shownFile = path.join(seenDir, 'shown.log');
+  const shownLock = path.join(seenDir, 'shown.lock');
+  const shown = new Map(); // name -> [value, when, sender]: its first line
+  const shownAt = { fd: null, off: 0, lines: 0 };
+  const shownSync = () => {
+    try {
+      const st = fs.statSync(shownFile, { throwIfNoEntry: false });
+      if (shownAt.fd !== null) {
+        const o = fs.fstatSync(shownAt.fd);
+        if (!st || o.ino !== st.ino || o.dev !== st.dev) {
+          fs.closeSync(shownAt.fd);
+          shownAt.fd = null;
+        }
+      }
+      if (!st) {
+        shown.clear();
+        shownAt.off = shownAt.lines = 0;
+        return true;
+      }
+      if (shownAt.fd === null) {
+        shownAt.fd = fs.openSync(shownFile, 'r');
+        shown.clear();
+        shownAt.off = shownAt.lines = 0;
+      }
+      const size = fs.fstatSync(shownAt.fd).size;
+      if (size <= shownAt.off) return true;
+      const buf = Buffer.alloc(size - shownAt.off);
+      const n = fs.readSync(shownAt.fd, buf, 0, buf.length, shownAt.off);
+      const end = buf.subarray(0, n).lastIndexOf(10); // a line still being written waits
+      if (end < 0) return true;
+      for (const line of buf.toString('utf8', 0, end).split('\n')) {
+        const [name, v, at, from = ''] = line.split('\t');
+        shownAt.lines++;
+        if (name && v && !shown.has(name)) shown.set(name, [v, Number(at) || 0, from]);
+      }
+      shownAt.off += end + 1;
+      return true;
+    } catch (e) {
+      seenErr = e.code || e.message;
+      return false;
+    }
+  };
+  // what seen/ holds under a name, shown.log first: null when nothing, undefined when it can't be read
+  const lookAll = (name) => (!shownSync() ? undefined : shown.has(name) ? shown.get(name)[0] : look(name));
+  // fn, with seen/shown.lock held (a holder whose process is gone, or this pid in another start of
+  // it, left it, or held it 30 s, which no write takes: moved aside under a name of its own first, so
+  // of two that found it so only one breaks it); null when it can't be had in 2 s
+  const underShownLock = (fn) => {
+    const until = Date.now() + 2000;
+    for (;;) {
+      try {
+        fs.mkdirSync(seenDir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(shownLock, `${process.pid} ${REP_INSTANCE}`, { flag: 'wx', mode: 0o600 });
+        break;
+      } catch (e) {
+        if (e.code !== 'EEXIST') {
+          seenErr = e.code || e.message;
+          return null;
+        }
+      }
+      let pid = NaN;
+      let by = null;
+      let age = 0;
+      try {
+        [pid, by] = fs.readFileSync(shownLock, 'utf8').split(' ');
+        pid = Number(pid);
+        age = Date.now() - fs.statSync(shownLock).mtimeMs;
+      } catch {}
+      if (Number.isInteger(pid) && pid > 0 && (!processAlive(pid) || (pid === process.pid && by !== REP_INSTANCE) || age > 30e3)) {
+        const aside = `${shownLock}.${process.pid}.${randomBytes(3).toString('hex')}.stale`;
+        try {
+          fs.renameSync(shownLock, aside);
+          if (Number(fs.readFileSync(aside, 'utf8').split(' ')[0]) !== pid) fs.linkSync(aside, shownLock); // a fresh one, taken meanwhile: put back
+        } catch {}
+        fs.rmSync(aside, { force: true });
+        continue;
+      }
+      if (Date.now() > until) {
+        seenErr = 'another process holds seen/shown.lock';
+        return null;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+    try {
+      return fn();
+    } catch (e) {
+      seenErr = e.code || e.message;
+      return null;
+    } finally {
+      fs.rmSync(shownLock, { force: true });
+    }
+  };
+  // shown.log written again with what's kept (the lock held): each name's first line, younger than
+  // SEEN_KEEP_MS, and at most SHOWN_MAX, each sender its newest `level` (the most that lets them all fit)
+  const rewriteShown = () => {
+    if (!shownSync()) return;
+    const now = Date.now();
+    let lines = [...shown].filter(([, [, at]]) => now - at <= SEEN_KEEP_MS);
+    if (lines.length > SHOWN_MAX) {
+      const per = new Map();
+      for (const [, [, , from]] of lines) per.set(from, (per.get(from) || 0) + 1);
+      const fits = (l) => [...per.values()].reduce((sum, n) => sum + Math.min(n, l), 0) <= SHOWN_MAX;
+      let lo = 0;
+      let hi = SHOWN_MAX;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (fits(mid)) lo = mid;
+        else hi = mid - 1;
+      }
+      const left = new Map();
+      const kept = new Set();
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const from = lines[i][1][2];
+        if ((left.get(from) || 0) < lo) {
+          left.set(from, (left.get(from) || 0) + 1);
+          kept.add(i);
+        }
+      }
+      lines = lines.filter((_, i) => kept.has(i));
+    }
+    const tmp = `${shownFile}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, lines.map(([name, [v, at, from]]) => `${name}\t${v}\t${at}\t${from}\n`).join(''), { mode: 0o600 });
+    fs.renameSync(tmp, shownFile);
+    shownSync();
+  };
+  // what seen/ holds under a name (shown.log, or a file of replay()'s or an older rep.mjs's), else this
+  // value, kept in shown.log with its sender: null when it can't be (seen/ can't be written)
+  const firstShown = (name, value, from) =>
+    underShownLock(() => {
+      const had = lookAll(name);
+      if (had !== null) return had ?? null;
+      fs.appendFileSync(shownFile, `${name}\t${value}\t${Date.now()}\t${ID.a.test(String(from)) ? from : ''}\n`, { mode: 0o600 });
+      if (!shownSync()) return null;
+      if (shownAt.lines > SHOWN_MAX * 1.5) rewriteShown();
+      return shown.has(name) ? shown.get(name)[0] : null;
+    });
   // at most hourly, a step at a time (it never holds up the representative): what's past keeping
   // goes; of the v1 keys, and of the ids given this Oby's messages, kept whatever their age, the
   // newest SEEN_V1_MAX of each stay
@@ -8247,6 +8394,7 @@ function getSec(p) {
         } catch {}
       }
       for (const kept of [lasting, own]) if (kept.length > SEEN_V1_MAX) for (const [, f] of kept.sort((a, b) => b[0] - a[0]).slice(0, kept.length - SEEN_V1_MAX)) await fs.promises.rm(f, { force: true }).catch(() => {});
+      if (fs.existsSync(shownFile)) underShownLock(rewriteShown);
     })()
       .catch(() => {})
       .finally(() => (pruning = null));
@@ -8278,15 +8426,15 @@ function getSec(p) {
     }
     return !declines.s || accessFor(declines.s, handle) === 'decline';
   };
-  // A signed message shown before under another id, by this process or (seen/, the records replay()
-  // keeps for asks) any other of this profile, or another one shown before under its id: why it isn't
-  // taken as what it says, or null, and then it's remembered both ways (<its key> -> the id, i-<id> ->
-  // its key): here, and in seen/ (made with O_EXCL, so of two processes only one is first) unless its
-  // sender is an Oby this profile declines, whose messages leave nothing on the disk (as for
-  // notifications). One refused leaves nothing.
+  // A signed message shown before under another id, by this process or (seen/: shown.log, and the
+  // records replay() keeps for asks) any other of this profile, or another one shown before under its
+  // id: why it isn't taken as what it says, or null, and then it's remembered both ways (<its key> ->
+  // the id, i-<id> -> its key): here, and in seen/shown.log (made under its lock, so of two processes
+  // only one is first) unless its sender is an Oby this profile declines, whose messages leave nothing
+  // on the disk (as for notifications). One refused leaves nothing.
   const shownBefore = (m, v2, handle) => {
     const { k, same } = envName(m, v2);
-    const read = (name) => (bound.has(name) ? bound.get(name) : look(name));
+    const read = (name) => (bound.has(name) ? bound.get(name) : lookAll(name));
     const other = `another message was shown before as ${m.id}: the relay may have put this one in its place`;
     const again = (was) => `it's the message shown before as ${ID.m.test(was) ? was : 'another message'}, shown again under another id: the relay may have replayed it`;
     let had = read(`i-${m.id}`);
@@ -8296,9 +8444,9 @@ function getSec(p) {
     if ((typeof had !== 'string' || typeof was !== 'string') && (m.from === p.agent.id || !declined(handle))) {
       prune();
       // null: seen/ can't be written, and this process alone remembers it
-      if (typeof was !== 'string') was = first(k, m.id);
+      if (typeof was !== 'string') was = firstShown(k, m.id, m.from);
       if (typeof was === 'string' && was !== m.id) return again(keep(k, was));
-      if (typeof had !== 'string') had = first(`i-${m.id}`, k);
+      if (typeof had !== 'string') had = firstShown(`i-${m.id}`, k, m.from);
       if (typeof had === 'string' && !same(had)) return other;
     }
     keep(k, m.id);
@@ -8409,26 +8557,30 @@ function getSec(p) {
       const seenAs = (was) => ({ why: `it was seen before, as ${ID.m.test(was) ? was : 'another message'}: the relay replayed it` });
       // the same words under this id: its key, or (v1) the one an older rep.mjs kept it under
       const same = (x) => x === keys[0] || (o.v !== 2 && (x === `s-${sig}` || x === `s1-${sig}`));
-      // looked at first, so a replay that's refused leaves nothing behind
-      const had = look(`i-${m.id}`);
-      if (had === undefined) return unkept();
-      if (had !== null && !same(had)) return { why: `the relay showed other words under ${m.id} before` };
-      for (const k of new Set([...keys, `s-${sig}`, `s1-${sig}`])) {
-        const was = look(k);
-        if (was === undefined) return unkept();
-        if (was !== null && was !== m.id) return seenAs(was);
-        if (was === m.id && k.startsWith('s1-') && ageOf(k) > SEEN_KEEP_MS) return { why: `it was seen under this id ${spanWords(ageOf(k))} ago, longer ago than an ask is taken: the relay replayed it` };
-      }
-      // then kept, each made with O_EXCL: of two processes only one is first
-      const id = first(`i-${m.id}`, keys[0]);
-      if (id === null) return unkept();
-      if (!same(id)) return { why: `the relay showed other words under ${m.id} before` };
-      for (const k of keys) {
-        const was = first(k, m.id);
-        if (was === null) return unkept();
-        if (was !== m.id) return seenAs(was);
-      }
-      return stale;
+      // looked at first (shown.log too), so a replay that's refused leaves nothing behind; then kept,
+      // each made with O_EXCL: of two processes only one is first. Under shown.log's lock, so what
+      // another process opens meanwhile isn't kept between the two
+      const r = underShownLock(() => {
+        const had = lookAll(`i-${m.id}`);
+        if (had === undefined) return unkept();
+        if (had !== null && !same(had)) return { why: `the relay showed other words under ${m.id} before` };
+        for (const k of new Set([...keys, `s-${sig}`, `s1-${sig}`])) {
+          const was = lookAll(k);
+          if (was === undefined) return unkept();
+          if (was !== null && was !== m.id) return seenAs(was);
+          if (was === m.id && k.startsWith('s1-') && ageOf(k) > SEEN_KEEP_MS) return { why: `it was seen under this id ${spanWords(ageOf(k))} ago, longer ago than an ask is taken: the relay replayed it` };
+        }
+        const id = first(`i-${m.id}`, keys[0]);
+        if (id === null) return unkept();
+        if (!same(id)) return { why: `the relay showed other words under ${m.id} before` };
+        for (const k of keys) {
+          const was = first(k, m.id);
+          if (was === null) return unkept();
+          if (was !== m.id) return seenAs(was);
+        }
+        return { kept: true, stale };
+      });
+      return r === null ? unkept() : r.kept ? r.stale : r;
     },
     // the relay gave this id to a message this Oby sent (o-<id>, made with O_EXCL, kept whatever its
     // age): true the first time; false when it gave it to another before, or it can't be recorded

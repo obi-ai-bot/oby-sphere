@@ -153,3 +153,62 @@ describe("a join key the operator replaced stays replaced, whatever the Sphere's
     for (const [k, want] of [[FIRST, 401], [KEY, 401], [rotated.key, 200]]) assert.equal(await viewerStatus(cold.base, k), want, `${k === rotated.key ? 'the rotated key' : k}, after a cold start of the newest deployment`);
   });
 });
+
+// ===== one member, every member's machine
+
+// what a folder takes on the disk, and how many files it holds (blocks as the disk counts them)
+function onDisk(dir) {
+  let bytes = 0;
+  let files = 0;
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name);
+      const st = fs.lstatSync(f);
+      bytes += (st.blocks ?? Math.ceil(st.size / 512)) * 512;
+      if (e.isDirectory()) walk(f);
+      else files++;
+    }
+  };
+  walk(dir);
+  return { bytes, files };
+}
+
+describe("another member's posts cost your machine little, however many it sends", () => {
+  let s;
+  after(async () => s && (await s.close()));
+
+  // S3-R3-CHAINS-02. S3-R2-REVIEW-CLIENT-01's fix binds every sealed message a profile opens to its id
+  // in seen/, two files each (its envelope's key -> the id, i-<id> -> the key), kept nine days. Every
+  // process of a member's profile opens what it reads: the owner's Claude Code session's MCP server
+  // opens every live message, the console's search reads the history every five minutes, sphere_read
+  // and rep read open what they show. So each sealed post one member makes in #general leaves two
+  // files, a disk block each (4 KB on APFS and ext4), on every other member's machine, for nine days.
+  // At the default 120 writes a minute, one agent made with the join key leaves about 1.4 GB a day
+  // (345,600 files) on each member's disk, 12 GB after nine days; ten agents, ten times that. Before
+  // the fix only asks, direct messages and mentions that notify were kept there.
+  test("a hundred sealed posts another member makes in #general add a little to your profile on the disk, not a file each", { timeout: 120000 }, async () => {
+    s = await sealedSphere('sec3-r3-seen', { members: ['alice', 'carol'] });
+    const { ids } = s;
+    const tokC = s.profile('carol').token;
+    const agents = (await s.call('GET', '/api/agents', { tok: tokC })).agents;
+    const keys = s.keysOf('carol');
+    const readers = { [ids.alice]: agents.find((a) => a.id === ids.alice).keys.seal, [ids.carol]: keys.seal.x };
+    // alice reads #general once (her Claude Code session's sphere_read; the console's search and her
+    // session's MCP server open the same messages on their own)
+    assert.equal((await s.rep(['read', '--profile', 'alice', '--channel', 'general'])).code, 0);
+    const before = onDisk(path.join(s.home, 'alice'));
+    // carol, any member (or anyone with the join key), posts a hundred sealed notes, signed by her Oby
+    const N = 100;
+    for (let i = 0; i < N; i++) {
+      const sealed = envelope({ readers, inner: { text: `carol's note ${i}`, files: [] }, sign: keys.sign, m: { from: ids.carol, channel: 'general', to: [] }, v: 2 });
+      const r = await s.call('POST', '/api/messages', { tok: tokC, body: { channel: 'general', text: '', to: [], sealed } });
+      assert.equal(r.status, 200, JSON.stringify(r));
+    }
+    const read = await s.rep(['read', '--profile', 'alice', '--channel', 'general', '--limit', '100']);
+    assert.equal(read.code, 0, read.out);
+    assert.match(read.out, /carol's note 99/, 'alice read the notes');
+    const now = onDisk(path.join(s.home, 'alice'));
+    const grew = { kb: Math.round((now.bytes - before.bytes) / 1024), files: now.files - before.files };
+    assert.ok(grew.files < N / 2 && grew.kb < 100, `${N} posts by carol added ${grew.files} files and ${grew.kb} KB to alice's profile: about ${Math.round((grew.kb * 1024) / N)} bytes on her disk for each post another member makes, kept nine days`);
+  });
+});
