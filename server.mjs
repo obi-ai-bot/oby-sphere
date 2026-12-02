@@ -237,6 +237,7 @@ const NOT_REPS = (st) => st.role !== 'rep';
 // counts, audit chain and live events are the same.
 function apply(op, liveEvents = true) {
   const ev = [];
+  let cut = null; // an agent whose streams close once this operation's own events are out
   switch (op.t) {
     case 'tally': // compaction: the counts as they were where a snapshot was taken
       setTally(op);
@@ -277,10 +278,11 @@ function apply(op, liveEvents = true) {
       if (a.removed) S.admins.delete(a.id); // a removed member is no admin
       if (a.removed || a.suspended) delete S.status[a.id];
       ev.push(['agent', publicAgent(a), ALL]);
-      // removed or suspended: its streams close, and it reads nothing more
-      if ((a.removed || (a.suspended && !prev?.suspended)) && liveEvents) setImmediate(() => closeStreamsOf(a.id));
+      // removed or suspended: its streams close, and it reads nothing more. At once, not later: an
+      // instance reading the log applies the operations after this one in the same turn
+      if (a.removed || (a.suspended && !prev?.suspended)) cut = a.id;
       // a new token (POST /api/me/token): streams opened with the old one close, on every instance
-      else if (prev?.tokenHash && a.tokenHash !== prev.tokenHash && liveEvents) setImmediate(() => closeStreamsOf(a.id));
+      else if (prev?.tokenHash && a.tokenHash !== prev.tokenHash) cut = a.id;
       break;
     }
     case 'channel': {
@@ -356,6 +358,7 @@ function apply(op, liveEvents = true) {
     }
   }
   if (liveEvents) for (const [e, d, who] of ev) broadcast(e, d, who);
+  if (liveEvents && cut) closeStreamsOf(cut);
 }
 
 // keys are kept only as hashes (a record from an older version gets hashed here). envKeyHash: the

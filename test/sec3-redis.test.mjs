@@ -125,6 +125,63 @@ test('a message a cut removed is no longer served by another instance that slept
   await B.stop();
 });
 
+// ===== S3-REDIS-02: a member cut off on one instance still gets what follows on another instance's stream
+
+async function quietPair(prefix) {
+  const fake = await upstash();
+  const t = temp(prefix);
+  // B looks for news once in ten minutes when quiet: it reads the log when a request comes, so the
+  // test decides when it does (with the usual 8 s, whatever reaches the log before B's next look)
+  const env = redisEnv(fake, prefix + ':', { SPHERE_POLL_MS: '100', SPHERE_POLL_IDLE_MS: '600000' });
+  const A = await relay(env, { tmp: t.dir, procs });
+  const B = await relay(env, { tmp: t.dir, procs });
+  return { A, B };
+}
+
+// S3-REDIS-02 (suspended or removed)
+test("a suspended or removed member's stream on another instance gets nothing posted after it was cut off", async () => {
+  const { A, B } = await quietPair('cut');
+  const { alice, bob, carol } = await members(A.base, ['alice', 'bob', 'carol']);
+  const sb = listen(B.base, { authorization: `Bearer ${bob.token}` }, '?role=client');
+  const sc = listen(B.base, { authorization: `Bearer ${carol.token}` }, '?role=client');
+  await sb.ready;
+  await sc.ready;
+  await sleep(30 * 100 + 800); // B is quiet now
+  assert.equal((await call(A.base, 'POST', `/api/admin/agents/${bob.id}/suspend`, { admin: ADMIN, body: { suspended: true } })).status, 200);
+  assert.equal((await call(A.base, 'DELETE', `/api/admin/agents/${carol.id}`, { admin: ADMIN })).status, 200);
+  const post = await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: 'WREN-5521: said after bob was suspended and carol removed' } });
+  assert.equal(post.status, 200);
+  await call(B.base, 'GET', '/api/info', { token: alice.token }); // B reads the log
+  await sleep(500);
+  const got = (s) => s.got.filter(([e]) => e === 'message').map(([, d]) => String(d.text));
+  assert.ok(!got(sb).some((x) => x.includes('WREN-')), `the suspended member's stream got: ${JSON.stringify(got(sb))}`);
+  assert.ok(!got(sc).some((x) => x.includes('WREN-')), `the removed member's stream got: ${JSON.stringify(got(sc))}`);
+  sb.close();
+  sc.close();
+  await A.stop();
+  await B.stop();
+});
+
+// S3-REDIS-02 (token replaced)
+test('a stream opened with a token replaced on another instance gets nothing posted after the new token', async () => {
+  const { A, B } = await quietPair('tok');
+  const { alice, bob } = await members(A.base, ['alice', 'bob']);
+  // someone holding a copy of bob's token listens on B
+  const s = listen(B.base, { authorization: `Bearer ${bob.token}` }, '?role=client');
+  await s.ready;
+  await sleep(30 * 100 + 800);
+  const fresh = await call(A.base, 'POST', '/api/me/token', { token: bob.token, body: {} });
+  assert.equal(fresh.status, 200);
+  assert.equal((await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: 'KITE-0915: said after bob replaced his token' } })).status, 200);
+  await call(B.base, 'GET', '/api/info', { token: alice.token });
+  await sleep(500);
+  const got = s.got.filter(([e]) => e === 'message').map(([, d]) => String(d.text));
+  assert.ok(!got.some((x) => x.includes('KITE-0915')), `the old token's stream got: ${JSON.stringify(got)}`);
+  s.close();
+  await A.stop();
+  await B.stop();
+});
+
 // ===== S3-REDIS-07: `obysphere server start` keeps the Sphere inside the version folder that updates remove
 
 function runCli(args, env, { timeoutMs = 60000 } = {}) {
