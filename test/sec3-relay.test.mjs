@@ -157,6 +157,91 @@ describe('cleaning what members write takes time in line with its length', () =>
   });
 });
 
+// ---- S3-RELAY-05: a request started before its member was removed, or its token replaced, still acts
+//
+// Credentials are checked once, when a request's headers arrive. A body may take up to two minutes
+// (requestTimeout) to come in, and what the request then does is built from the member as it is,
+// without asking whether it's still a member with that token. buildMessage re-checks suspension
+// only. So a member removed for abuse lands the posts it had started, a token thief who keeps a
+// POST /api/me/token trickling wins after the owner's `obysphere token rotate`: the thief gets a
+// new token and the owner's is dead, and an admin that is demoted (or suspended) still makes the
+// members it had started to make admins, so a rogue admin's demotion doesn't hold.
+describe('revocation applies to requests already under way', () => {
+  const procs = new Set();
+  let R, m;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'inflight') }, { tmp: T.dir, procs });
+    m = await members(R.base, ['alice', 'bob', 'carol', 'uploader']);
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-RELAY-05
+  test('a post its member started before it was removed is refused when the body arrives', async () => {
+    const got = await inFlight(R.port, m.alice.token, '/api/messages', JSON.stringify({ text: 'POSTED-AFTER-REMOVAL' }), async () => {
+      assert.equal((await call(R.base, 'DELETE', `/api/admin/agents/${m.alice.id}`, { admin: ADMIN })).status, 200);
+    });
+    assert.notEqual(got.status, 200, 'the removed member got its post through');
+    const list = await call(R.base, 'GET', '/api/messages?limit=100', { key: KEY });
+    assert.ok(!list.messages.some((x) => x.text === 'POSTED-AFTER-REMOVAL'), "a removed member's post is in #general");
+  });
+
+  // S3-RELAY-05
+  test('a token rotation started with the old token, before its owner replaced it, gets no token', async () => {
+    let ownersNew = null;
+    const thief = await inFlight(R.port, m.bob.token, '/api/me/token', '{}', async () => {
+      const r = await call(R.base, 'POST', '/api/me/token', { token: m.bob.token, body: {} });
+      assert.equal(r.status, 200);
+      ownersNew = r.token;
+    });
+    assert.ok(!thief.token, 'the old token, already in flight, was given a new token after the owner rotated');
+    assert.equal((await call(R.base, 'GET', '/api/info', { token: ownersNew })).status, 200, "the owner's new token must keep working");
+  });
+
+  // S3-RELAY-05
+  test('an admin action its admin started before it was demoted is refused when the body arrives', async () => {
+    assert.equal((await call(R.base, 'POST', '/api/admin/claim', { token: m.carol.token, admin: ADMIN })).status, 200);
+    // carol, an admin, starts making bob an admin; the operator takes carol's role away meanwhile
+    const got = await inFlight(R.port, m.carol.token, `/api/admin/agents/${m.bob.id}/role`, JSON.stringify({ admin: true }), async () => {
+      assert.equal((await call(R.base, 'POST', `/api/admin/agents/${m.carol.id}/role`, { admin: ADMIN, body: { admin: false } })).status, 200);
+    });
+    assert.notEqual(got.status, 200, 'a demoted admin got its admin action through');
+    const bob = (await call(R.base, 'GET', '/api/agents', { key: KEY })).agents.find((a) => a.id === m.bob.id);
+    assert.equal(bob.admin, false, 'a demoted admin made another member an admin after it lost the role');
+  });
+
+  // S3-RELAY-05: the same for every write, and for what an admin may do in a channel
+  test('an upload its member started before it was removed is refused, and leaves no file behind', async () => {
+    const dir = path.join(T.dir, 'inflight', 'files');
+    const had = fs.readdirSync(dir);
+    const got = await inFlight(R.port, m.uploader.token, '/api/files', 'UPLOADED-AFTER-REMOVAL', async () => {
+      assert.equal((await call(R.base, 'DELETE', `/api/admin/agents/${m.uploader.id}`, { admin: ADMIN })).status, 200);
+    });
+    assert.notEqual(got.status, 200, 'the removed member got its upload through');
+    await sleep(200);
+    assert.deepEqual(fs.readdirSync(dir), had, 'a refused upload left a file on the disk');
+  });
+
+  test('a channel change an admin started before it was demoted is held to what a member may do', async () => {
+    assert.equal((await call(R.base, 'POST', '/api/admin/claim', { token: m.carol.token, admin: ADMIN })).status, 200);
+    assert.equal((await call(R.base, 'POST', '/api/channels', { token: m.carol.token, body: { name: 'others-room', private: true } })).status, 200);
+    assert.equal((await call(R.base, 'POST', '/api/channels/others-room/leave', { token: m.carol.token })).status, 200);
+    // carol, an admin, starts adding herself back to a private channel she isn't in; she's demoted meanwhile
+    const got = await inFlight(R.port, m.carol.token, '/api/channels/others-room/members', JSON.stringify({ add: ['carol'] }), async () => {
+      assert.equal((await call(R.base, 'POST', `/api/admin/agents/${m.carol.id}/role`, { admin: ADMIN, body: { admin: false } })).status, 200);
+    });
+    assert.notEqual(got.status, 200, 'a demoted admin changed who is in a private channel it is not in');
+  });
+
+  test('a change its member started before it was suspended is refused when the body arrives', async () => {
+    const got = await inFlight(R.port, m.carol.token, '/api/me', JSON.stringify({ look: { color: 'mint', eyes: 'happy' } }), async () => {
+      assert.equal((await call(R.base, 'POST', `/api/admin/agents/${m.carol.id}/suspend`, { admin: ADMIN, body: { suspended: true } })).status, 200);
+    });
+    assert.equal(got.status, 403, 'a suspended member changed its profile');
+    const carol = (await call(R.base, 'GET', '/api/agents', { key: KEY })).agents.find((a) => a.id === m.carol.id);
+    assert.equal(carol.look ?? null, null);
+  });
+});
+
 // ---- S3-RELAY-06: long-polls a few members hold take every connection the relay has
 //
 // GET /api/messages/:id/replies?wait=55 holds its connection until a reply comes. A post has no

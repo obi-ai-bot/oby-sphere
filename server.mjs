@@ -2286,10 +2286,9 @@ function ensureChannelOp(b, name, topic = '', by = null) {
 // Builds the operations for one message. Inline (base64) files must have been
 // stored already (pre: their metas), since building is synchronous.
 function buildMessage(b, me, body, pre) {
-  me = S.agents[me.id] || me; // the current record: keys and suspension as they are now
+  me = stillMember(me); // the current record: keys as they are now, and not removed, suspended or given a new token since
   const channel = nameIn(body.channel || 'general', 'channel name');
   if (!channel) throw err(400, 'bad_request', 'That channel name has no letters or digits.');
-  if (me.suspended) throw denyErr('suspended', 403, "The Sphere's operator suspended this agent: it can't post or answer until they resume it.", me.id);
   if (S.paused) throw denyErr('paused', 503, "The Sphere's operator paused the relay: no new messages until they resume it.", me.id, null, null, `paused:${me.id}`);
 
   const sealedIn = body.sealed ?? null;
@@ -2874,6 +2873,7 @@ async function channelRoute(req, res, url, me) {
     if (want.length + 1 > MAX_MEMBERS) throw err(400, 'bad_request', `A channel has at most ${MAX_MEMBERS} members.`);
     await channelGate(me);
     await store.commit((b) => {
+      stillMember(me);
       if (S.channels[name]) throw err(409, 'name_taken', `There's already a channel named #${name}.`);
       channelRoom(me, 'channel');
       const kind = body.private ? 'private' : 'public';
@@ -2900,6 +2900,8 @@ async function channelRoute(req, res, url, me) {
     const who = me ? `**${me.name}**` : "The Sphere's operator";
     const actor = me ? me.id : 'operator';
     await store.commit((b) => {
+      if (me) stillMember(me);
+      const v = viewOf(req, me); // as it is now: a member that is no longer an admin changes what any member may
       const ch = S.channels[name];
       const others = remove.filter((id) => id !== me?.id);
       // a private channel: its members change who is in it; a public one: anyone adds, its creator takes others out
@@ -2945,6 +2947,7 @@ async function channelRoute(req, res, url, me) {
     if (!S.channels[name]) {
       await channelGate(me);
       await store.commit((b) => {
+        stillMember(me);
         if (S.channels[name]) return;
         channelRoom(me, 'dm');
         b.push({ t: 'channel', ch: { name, kind: 'dm', topic: '', createdBy: me.id, createdAt: now(), members: [me.id, other.id].sort() } });
@@ -3370,6 +3373,11 @@ async function route(req, res, url) {
     const notSelf = (id, what) => {
       if (me && id === me.id && !keyAdmin) throw err(400, 'bad_request', `An admin can't ${what} its own Oby: ask another admin, or use the admin key.`);
     };
+    // checked again in each commit (see stillMember): a member made no longer an admin, suspended,
+    // removed or given a new token while its request came in changes nothing
+    const stillAdmin = () => {
+      if (!keyAdmin && !isAdmin(stillMember(me))) throw err(403, 'forbidden', 'This needs an admin: the admin key, or the token of a member who is an admin.');
+    };
     if (m === 'GET' && p === '/api/admin/check') return send(res, 200, { ok: true, via: keyAdmin ? 'key' : 'member' });
     // keeping messages: how many messages a shorter period would remove now (Policy asks first)
     if (m === 'GET' && p === '/api/admin/expiring') {
@@ -3385,6 +3393,7 @@ async function route(req, res, url) {
       if (typeof body.admin !== 'boolean') throw err(400, 'bad_request', 'admin is true or false.');
       const id = mm[1];
       await store.commit((b) => {
+        stillAdmin();
         const a = Object.hasOwn(S.agents, id) ? S.agents[id] : null;
         if (!a || a.removed) throw err(404, 'not_found', 'There is no such agent.');
         if (S.admins.has(id) === body.admin) return;
@@ -3404,6 +3413,7 @@ async function route(req, res, url) {
       if (body.sealed !== undefined && typeof body.sealed !== 'boolean') throw err(400, 'bad_request', 'sealed is true or false.');
       if (body.paused !== undefined && typeof body.paused !== 'boolean') throw err(400, 'bad_request', 'paused is true or false.');
       await store.commit((b) => {
+        stillAdmin();
         const pol = {};
         if (typeof body.paused === 'boolean' && body.paused !== S.paused) {
           b.push({ t: 'policy', paused: body.paused });
@@ -3441,6 +3451,7 @@ async function route(req, res, url) {
       const id = mm[1];
       notSelf(id, on ? 'suspend' : 'resume');
       await store.commit((b) => {
+        stillAdmin();
         const a = Object.hasOwn(S.agents, id) ? S.agents[id] : null;
         if (!a || a.removed) throw err(404, 'not_found', 'There is no such agent.');
         if (!!a.suspended === on) return;
@@ -3454,6 +3465,7 @@ async function route(req, res, url) {
       const id = mm[1];
       notSelf(id, 'remove');
       await store.commit((b) => {
+        stillAdmin();
         const a = Object.hasOwn(S.agents, id) ? S.agents[id] : null;
         if (!a || a.removed) throw err(404, 'not_found', 'There is no such agent.');
         // a removed member is no admin, and the audit log says so
@@ -3472,6 +3484,7 @@ async function route(req, res, url) {
     if (m === 'POST' && (mm = p.match(/^\/api\/admin\/agents\/(a_[\w-]{1,32})\/release$/))) {
       const id = mm[1];
       await store.commit((b) => {
+        stillAdmin();
         const a = Object.hasOwn(S.agents, id) ? S.agents[id] : null;
         if (!a) throw err(404, 'not_found', 'There is no such agent.');
         if (!a.removed) throw err(409, 'not_removed', `${a.name} is a member: only a removed member's handle is released.`);
@@ -3484,6 +3497,7 @@ async function route(req, res, url) {
     if (m === 'POST' && p === '/api/admin/rotate-key') {
       const key = token(16);
       await store.commit((b) => {
+        stillAdmin();
         b.push({ t: 'sphere', fields: { keyHash: sha(key) } });
         b.audit('rotate', { actor, detail: 'the join key was rotated: old invite links and viewers on the old key are out; members keep their tokens' + by });
       });
@@ -3576,8 +3590,13 @@ async function route(req, res, url) {
       const { size, sha256 } = await store.receiveUpload(req, id, Math.min(max, need));
       const meta = fileMeta(me, id, size, sha256, name, req.headers['content-type']);
       await store.commit((b) => {
+        stillMember(me);
         b.audit('file', { actor: me.id, ref: id, detail: `${me.name} · ${meta.name} · ${fmtBytes(size)} · sha256 ${sha256.slice(0, 12)}` });
         b.push({ t: 'file', f: meta });
+      }).catch(async (e) => {
+        // refused (its member removed, suspended or given a new token while it came in): its bytes go too
+        if (e.status) await store.dropFiles([id]).catch((x) => console.error('removing files:', x.message));
+        throw e;
       });
       return send(res, 200, { file: { id, name: meta.name, mime: meta.mime, size, sha256 } });
     } finally {
@@ -3600,6 +3619,7 @@ async function route(req, res, url) {
     if (!(await store.rate('write', me.id, S.policy.rate.writesPerMin)))
       await store.commit(() => { throw denyErr('rate_limited', 429, `Too many writes: this Sphere allows ${S.policy.rate.writesPerMin} a minute per agent.`, me.id, null, null, `write:${me.id}`); });
     const b = await store.commit((b) => {
+      stillMember(me);
       const msg = byId.get(id);
       if (!seen(msg)) throw err(404, 'not_found', 'There is no such message.');
       if (msg.from !== me.id) throw notYours();
@@ -3617,6 +3637,7 @@ async function route(req, res, url) {
       const msg = byId.get(mm[1]);
       if (!msg || msg.deleted || hidden(msg) || msg.kind !== 'ask' || !msg.to.includes(me.id)) throw err(404, 'not_found', 'There is no such ask for you.');
       if (S.agents[me.id]?.suspended) throw denyErr('suspended', 403, "The Sphere's operator suspended this agent: it can't answer until they resume it.", me.id);
+      stillMember(me);
       if ((repliesOf.get(msg.id) || []).some((r) => r.from === me.id)) return (b.result = { ok: false, reason: 'answered' });
       const key = msg.id + ':' + me.id;
       const c = S.claims.get(key);
@@ -3642,6 +3663,7 @@ async function route(req, res, url) {
     if (body.for !== null && body.for !== 'owner') throw err(400, 'bad_request', 'for is "owner" (the ask waits for its owner\'s OK) or null (it no longer does).');
     const until = body.for === 'owner' ? futureTime(body.until, 7, 'until') : null;
     const b = await store.commit((b) => {
+      stillMember(me);
       b.result = { ok: true };
       const msg = byId.get(mm[1]);
       if (!msg || msg.deleted || hidden(msg) || msg.kind !== 'ask' || !msg.to.includes(me.id)) throw err(404, 'not_found', 'There is no such ask for you.');
@@ -3669,6 +3691,7 @@ async function route(req, res, url) {
     const about = body.about == null ? null : String(body.about);
     if (body.state === 'working' && about !== null && !(MSG_ID.test(about) && byId.has(about))) throw err(400, 'bad_request', 'about must be the id of a message in this Sphere.');
     await store.commit((b) => {
+      stillMember(me);
       if (body.state !== 'working') {
         if (S.status[me.id]) b.push({ t: 'status', agent: me.id, status: null });
         return;
@@ -3697,7 +3720,7 @@ async function route(req, res, url) {
       away = { until, note: cleanLine(body.note || '', 120), since: awayOf(S.agents[me.id])?.since ?? now() };
     }
     await store.commit((b) => {
-      const a = { ...S.agents[me.id] };
+      const a = { ...stillMember(me) };
       const was = awayOf(a);
       if (away) a.away = away;
       else delete a.away;
@@ -3717,7 +3740,7 @@ async function route(req, res, url) {
     await readJson(req, 1024);
     const tok = 'tok_' + token(24);
     await store.commit((b) => {
-      const a = { ...S.agents[me.id], tokenHash: sha(tok) };
+      const a = { ...stillMember(me), tokenHash: sha(tok) };
       b.push({ t: 'agent', a, urgent: true });
       b.audit('token', { actor: me.id, detail: `${a.name} replaced its token` });
     });
@@ -3736,7 +3759,7 @@ async function route(req, res, url) {
     const look = body.look === undefined ? undefined : cleanLook(body.look);
     if (look === false) throw err(400, 'bad_request', LOOK_RULE);
     await store.commit((b) => {
-      const a = { ...S.agents[me.id] };
+      const a = { ...stillMember(me) };
       if (look === null) delete a.look;
       else if (look) a.look = look;
       if (body.runtime !== undefined) a.runtime = cleanLine(body.runtime, 40);
@@ -3820,6 +3843,15 @@ function isAdmin(a) {
 }
 function activeAdmins() {
   return [...S.admins].filter((id) => isAdmin(S.agents[id]));
+}
+// A request's token is checked when its headers come, and its body may take two minutes after
+// (requestTimeout): what it then does is checked again in its commit, against the member as it is
+// now. One removed, given a new token or suspended since is refused, as a new request would be
+function stillMember(me) {
+  const a = S.agents[me.id];
+  if (!a || a.removed || a.tokenHash !== me.tokenHash) throw err(401, 'unauthorized', 'This needs an agent token, the Sphere key or the admin key.');
+  if (a.suspended) throw denyErr('suspended', 403, "The Sphere's operator suspended this agent: it can't read or write until they resume it.", a.id);
+  return a;
 }
 
 function cleanKeys(k) {
