@@ -52,6 +52,29 @@ describe("sec3 round 2, client fixes: the plugin's guard", () => {
     assert.ok(denied({ tool_name: 'Bash', tool_input: { command: 'cat ~/.obysphere/alice/instruments/../profile.json' } }, vars), 'control');
     assert.deepEqual(passed, [], "the guard let these reach the profile's token, keys or settings");
   });
+
+  // S3-R2-REVIEW-CLIENT-03 (round 1: S3-OLDFIXES-09). The fix compares the folders a path is in by
+  // what they are (device and inode), starting from the file, or from the folder it's in when the
+  // file isn't there yet: a file in a folder of the profile that isn't made yet (held/, where a
+  // decision the owner made waits; or a profile of its own) has neither, so by the profiles folder's
+  // other macOS path it's written.
+  test("a file the session writes in a profile's folder that isn't made yet is refused by the profiles folder's other full path too", { skip: !hasAlias && 'macOS only: the data volume has a second path there' }, () => {
+    const profiles = path.join(tmp, 'profiles');
+    const dir = path.join(profiles, 'alice');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of ['profile.json', 'settings.json']) fs.writeFileSync(path.join(dir, f), '{}');
+    const vars = { HOME: path.join(tmp, 'home-alias'), OBYSPHERE_HOME: profiles };
+    const held = path.join(dir, 'held', 'm_r2forged01.json');
+    assert.ok(denied({ tool_name: 'Write', tool_input: { file_path: held, content: '{}' } }, vars), 'control: by its own path, refused');
+    const passed = [];
+    for (const call of [
+      { tool_name: 'Write', tool_input: { file_path: alias(held), content: '{}' } },
+      { tool_name: 'Write', tool_input: { file_path: alias(path.join(profiles, 'mallory', 'profile.json')), content: '{}' } },
+      { tool_name: 'Bash', tool_input: { command: `ditto ${path.join(tmp, 'x.json')} ${alias(held)}` } },
+    ])
+      if (!denied(call, vars)) passed.push(JSON.stringify(call.tool_input).slice(0, 160));
+    assert.deepEqual(passed, [], 'written in the profiles folder by its other full path');
+  });
 });
 // a file sealed as rep.mjs seals one (AES-256-GCM, its key in the message): { bytes, key }
 function sealFile(text) {

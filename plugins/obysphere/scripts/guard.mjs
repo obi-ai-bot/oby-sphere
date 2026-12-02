@@ -127,16 +127,23 @@ const statOf = (p) => {
 const idOf = (s) => (s ? `${s.dev}:${s.ino}` : null);
 let rootIds;
 const roots = () => (rootIds ??= new Set([PROFILES && path.resolve(PROFILES), path.join(HOME, '.obysphere'), path.join(HOME, '.obysphere-mvp')].filter(Boolean).map((r) => idOf(statOf(r))).filter(Boolean)));
-// [path, id] of a path's folder (or the path itself, a folder) and each one up to /
+// [path, id] of the nearest folder a path is in that's there (the path itself, a folder) and each
+// one up to /; and `below`, the names from that folder down to the path (a file's own, and those of
+// folders not made yet: what isn't there is inside whatever it's under)
 function foldersUp(p) {
   const out = [];
+  const below = [];
   let d = p;
   let s = statOf(d);
-  if (!s?.isDirectory()) s = statOf((d = path.dirname(p)));
+  for (let i = 0; i < 256 && !s?.isDirectory() && path.dirname(d) !== d; i++) {
+    below.unshift(path.basename(d));
+    s = statOf((d = path.dirname(d)));
+  }
   for (; s && out.length < 256; s = statOf((d += path.sep + '..'))) {
     if (idOf(s) === out.at(-1)?.[1]) break;
     out.push([d, idOf(s)]);
   }
+  out.below = below;
   return out;
 }
 // in a profiles folder as the disk has it, and not in a profile's instruments/
@@ -145,8 +152,11 @@ function physicallyClosed(p) {
   const up = foldersUp(p);
   const k = up.findIndex(([, id]) => roots().has(id));
   if (k < 0) return false;
-  if (k < 2) return true; // the folder itself, a profile, or a file in either
-  return idOf(statOf(up[k - 1][0] + path.sep + 'instruments')) !== up[k - 2][1];
+  if (k >= 2) return idOf(statOf(up[k - 1][0] + path.sep + 'instruments')) !== up[k - 2][1];
+  // the profiles folder or a profile is the nearest that's there: open only under a profile's
+  // instruments/ not made yet (a file in either, or a new profile's own files, are closed)
+  const names = up.below.slice(k === 0 ? 1 : 0);
+  return !(names.length && fold(names[0]) === 'instruments');
 }
 // on macOS, a path that's there with no real path (/.vol/<volume>/<inode>, /.resolve/…): it could be anything
 function unknowable(p) {
