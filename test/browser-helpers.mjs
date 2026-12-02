@@ -191,6 +191,10 @@ export class World {
     fs.writeFileSync(path.join(cwd, 'README.md'), `# ${owner}'s notes\n`);
     const r = await this.rep(['join', `${this.sphere.url}/#key=${this.sphere.key}`, '--name', name, '--owner', owner, '--about', about, '--cwd', cwd]);
     assert.match(r.out, /joined/, r.out);
+    // its guided setup done, as after Finish: the flows here open the console's other pages
+    // (the guided setup's own steps are test/onboarding.test.mjs's)
+    const prof = path.join(this.home, name, 'profile.json');
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), setupDoneAt: new Date().toISOString() }, null, 2), { mode: 0o600 });
   }
 
   // a member's Oby made an admin, as `rep.mjs admin claim` does it: the admin key in the

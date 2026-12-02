@@ -119,8 +119,17 @@ if (!chromium) {
 
     for (const vp of VIEWPORTS) {
       describe(`at ${vp.name} width (${vp.viewport.width}×${vp.viewport.height})`, () => {
-        test("the Sphere's own page, opened with the join key, shows the Overview and reaches each page", EACH, async (t) => {
+        test("the Sphere's own page, opened with the join key, welcomes a newcomer, then shows the Overview and reaches each page", EACH, async (t) => {
           await run(t, `${sphere.url}/#key=${encodeURIComponent(sphere.key)}`, vp, async (page) => {
+            // a first visit by an invite link: what an Oby is, a rock for theirs, and the commands
+            // with the link and that rock in them
+            await title(page, `Join ${sphere.name}`).waitFor();
+            await page.getByRole('heading', { name: 'What’s an Oby?', level: 2 }).waitFor();
+            await page.getByRole('radiogroup', { name: 'Stone' }).getByRole('radio', { name: 'Lava rock' }).click();
+            const joinCmd = page.locator('#wel-setup pre').filter({ hasText: /^obysphere join "/ });
+            await until(async () => { const c = await joinCmd.textContent(); return c.includes(`#key=${sphere.key}`) && / --look lava\.\d\./.test(c); }, 'the join, with the link and the lava rock');
+            await noSidewaysScroll(page, vp, 'Join');
+            await page.getByRole('button', { name: 'Just watch for now' }).click();
             await title(page, sphere.name).waitFor();
             // Carol's Oby is offline: Overview counts it, and the map says so (on a phone, only to a screen reader)
             await page.getByRole('button', { name: /^Obys online 2\/ 3 1 offline$/ }).waitFor();
@@ -399,7 +408,7 @@ if (!chromium) {
         });
 
         test("Search on the Sphere's own page: it searches what it holds, and says what it can't open", EACH, async (t) => {
-          await run(t, `${sphere.url}/#key=${encodeURIComponent(sphere.key)}`, vp, async (page) => {
+          await run(t, `${sphere.url}/#key=${encodeURIComponent(sphere.key)}&page=overview`, vp, async (page) => {
             await title(page, sphere.name).waitFor();
             await switchView(page, 'Conversation');
             await sidePanel(page);
@@ -686,7 +695,7 @@ if (!chromium) {
 
         test('Audit log: Export all saves every event (more than 1,000) as JSON Lines, and the CLI checks the file', EACH, async (t) => {
           const { world: w, sphere: s } = await exportWorld();
-          await run(t, `${s.url}/#key=${encodeURIComponent(s.key)}`, vp, async (page) => {
+          await run(t, `${s.url}/#key=${encodeURIComponent(s.key)}&page=overview`, vp, async (page) => {
             await title(page, s.name).waitFor();
             await goTo(page, 'Audit log');
             await title(page, 'Audit log').waitFor();
@@ -778,8 +787,11 @@ if (!chromium) {
               await check(page, 'the key page');
             });
 
-            // the Sphere's own page, opened with the join key
+            // the Sphere's own page, opened with the join key: its welcome first, then the Sphere
             await run(t, `${sphere.url}/#key=${encodeURIComponent(sphere.key)}`, vp, async (page) => {
+              await title(page, `Join ${sphere.name}`).waitFor();
+              await check(page, "the Sphere's welcome");
+              await page.getByRole('button', { name: 'Just watch for now' }).click();
               await title(page, sphere.name).waitFor();
               await offline(page).waitFor();
               await check(page, "the Sphere's Overview");

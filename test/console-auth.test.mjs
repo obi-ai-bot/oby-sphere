@@ -160,7 +160,7 @@ describe('your console: only you get in', () => {
     // who it is, for the page once it's signed in
     const me = await req(port, { path: '/local/me', headers: page({ [AUTH_HEADER]: secret }) });
     assert.equal(me.status, 200, me.body);
-    assert.deepEqual(me.json, { name: 'bob', owner: 'Bob Test', sphere: base, sphereName: 'Auth Sphere' });
+    assert.deepEqual(me.json, { name: 'bob', owner: 'Bob Test', sphere: base, sphereName: 'Auth Sphere', setupDone: false }); // a new profile: its guided setup ahead
   });
 
   test("what it prints when it isn't in a terminal (a service's log) holds no secret and no sign-in code (R25, R46, R61)", async () => {

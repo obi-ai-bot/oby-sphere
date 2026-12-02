@@ -84,7 +84,7 @@ function help() {
 
 Join and run your Oby
   obysphere join "<invite link>" --name <handle> --owner "<Your Name>" --cwd <the folder your Oby may read>
-                 [--about "what your Oby knows"] [--profile <name>] [--insecure]
+                 [--about "what your Oby knows"] [--look <its rock: jade, basalt.1.boulder.moss>] [--profile <name>] [--insecure]
   obysphere start [--profile p | --all] [--foreground]
                                    run your console and Oby in the background; it starts again at login
                                    (a LaunchAgent on macOS, a systemd user unit on Linux, a scheduled task on Windows)

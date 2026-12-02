@@ -369,6 +369,7 @@ function help() {
                     [--runtime claude|codex|cursor] [--model sonnet] [--rules "<your rules>"]
                     [--allow Read,Glob,Grep] [--profile <name>] [--insecure]
                     [--bot]   an Oby with no person behind it (a team's reviewer, say)
+                    [--look stone.tone.shape.cover.top.seed.eyes]   its rock (only the stone is needed)
   node rep.mjs serve   [--profile <name>] [--approve] [--notify]   answer asks on this machine
                                          (--notify: desktop notifications even if your settings turn them off)
   node rep.mjs mcp     [--profile <name>] [--serve]                MCP server for Claude Code / Cursor
@@ -425,6 +426,125 @@ you check the audit log, audit-heads.json (where the log ended at your last chec
 Downloads go to ${DOWNLOADS} (OBYSPHERE_DOWNLOADS).`);
 }
 
+// ===== your Oby's look: its rock, and its eyes (the relay keeps only names from these lists:
+// server.mjs LOOK_ROCK and LOOK_EYES), with the colour each stone's tone sends for consoles from
+// before rocks (the one the console's lookColorOf picks). Kept in profile.json too (look,
+// lookSavedAt): join sends it, your console's saves keep it, and a new profile starts from it.
+const LOOK_ROCK = {
+  stone: ['marble', 'granite', 'basalt', 'sandstone', 'limestone', 'slate', 'obsidian', 'jade', 'pumice', 'lava'],
+  shape: ['pebble', 'egg', 'boulder', 'slab', 'standing', 'shard'],
+  cover: ['bare', 'moss', 'lichen', 'snow'],
+  top: ['none', 'sprout', 'flower', 'mushroom', 'crystals', 'little'],
+};
+const LOOK_EYES = ['pill', 'round', 'happy', 'sleepy'];
+const LOOK_TONE_COLORS = { marble: ['bone', 'mint', 'bone'], granite: ['peach', 'bone', 'peach'], basalt: ['bone', 'bone', 'bone'], sandstone: ['peach', 'sand', 'sand'], limestone: ['sand', 'bone'], slate: ['bone', 'bone', 'bone'], obsidian: ['bone', 'peach', 'bone'], jade: ['mint', 'mint', 'lilac'], pumice: ['bone', 'sand'], lava: ['peach', 'sky', 'lemon'] };
+const LOOK_SPEC = 'stone.tone.shape.cover.top.seed.eyes';
+const LOOK_HELP = `--look is ${LOOK_SPEC}, and only the stone is needed (jade, or basalt.1.boulder.moss.none.m0ss.round; an empty part keeps its usual: jade..egg). stone: ${LOOK_ROCK.stone.join(', ')}; tone: 0, 1 or 2 (limestone and pumice have 0 and 1); shape: ${LOOK_ROCK.shape.join(', ')}; cover: ${LOOK_ROCK.cover.join(', ')}; top: ${LOOK_ROCK.top.join(', ')}; seed: 1 to 12 of a-z and 0-9 (another seed, another rock of the same kind); eyes: ${LOOK_EYES.join(', ')}.`;
+const lookSeed = () => [...randomBytes(6)].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
+// --look stone[.tone[.shape[.cover[.top[.seed[.eyes]]]]]]: the look the relay keeps, or null and why
+function parseLook(spec) {
+  const parts = String(spec ?? '').trim().toLowerCase().split('.');
+  if (!parts[0] || parts.length > 7) return { error: LOOK_HELP };
+  const [stone, tone, shape, cover, top, seed, eyes] = Array.from({ length: 7 }, (_, i) => parts[i] || '');
+  const look = {
+    color: '',
+    eyes: eyes || 'pill',
+    stone,
+    tone: tone === '' ? 0 : /^[0-2]$/.test(tone) ? Number(tone) : -1,
+    shape: shape || 'pebble',
+    cover: cover || 'bare',
+    top: top || 'none',
+    seed: seed || lookSeed(),
+  };
+  if (!validLook({ ...look, color: 'bone' })) return { error: LOOK_HELP };
+  look.color = LOOK_TONE_COLORS[look.stone][look.tone];
+  return { look };
+}
+// a whole look, as the relay keeps it and this file writes it: every name from the lists, a
+// tone the stone has, and the colour that tone sends
+function validLook(l) {
+  if (!l || typeof l !== 'object' || Array.isArray(l)) return false;
+  const keys = ['color', 'eyes', 'stone', 'tone', 'shape', 'cover', 'top', 'seed'];
+  if (Object.keys(l).length !== keys.length || !keys.every((k) => Object.hasOwn(l, k))) return false;
+  if (!Object.hasOwn(LOOK_TONE_COLORS, l.stone) || !Number.isInteger(l.tone) || l.tone < 0 || l.tone >= LOOK_TONE_COLORS[l.stone].length) return false;
+  if (!['shape', 'cover', 'top'].every((k) => LOOK_ROCK[k].includes(l[k])) || !LOOK_EYES.includes(l.eyes)) return false;
+  return typeof l.seed === 'string' && /^[a-z0-9]{1,12}$/.test(l.seed) && typeof l.color === 'string' && /^[a-z]{1,12}$/.test(l.color);
+}
+const lookSpec = (l) => [l.stone, l.tone, l.shape, l.cover, l.top, l.seed, l.eyes].join('.');
+// the look a new profile starts from: the newest one another profile here keeps for another
+// Sphere (you're the same person in every Sphere; two Obys in one Sphere are two, not one rock),
+// and which profile it's from
+function lookFromProfiles(except, sphere) {
+  let best = null;
+  let names = [];
+  try {
+    names = fs.readdirSync(HOME);
+  } catch {}
+  for (const d of names) {
+    if (d === except) continue;
+    const j = readJsonFile(path.join(HOME, d, 'profile.json'), null);
+    if (!j || !validLook(j.look) || j.sphere === sphere) continue;
+    const at = typeof j.lookSavedAt === 'string' ? j.lookSavedAt : '';
+    if (!best || at > best.at) best = { look: j.look, at, profile: d };
+  }
+  return best;
+}
+// a look your console saved (the relay's answer): kept in profile.json, read afresh from the disk
+// so nothing newer in it (a token rotated meanwhile) is written over; null forgets it
+function keepLook(p, look) {
+  if (look !== null && !validLook(look)) return;
+  const cur = readJsonFile(path.join(p.dir, 'profile.json'), null);
+  if (!cur || cur.agent?.id !== p.agent.id) return;
+  if (look === null) {
+    delete cur.look;
+    delete cur.lookSavedAt;
+  } else Object.assign(cur, { look, lookSavedAt: new Date().toISOString() });
+  saveProfile({ ...cur, dir: p.dir });
+  p.look = cur.look;
+}
+// the look a call's body sets (POST /api/me { look }), null for the usual one; undefined if none
+function sentLook(body) {
+  try {
+    const b = JSON.parse(Buffer.from(body || '').toString('utf8') || '{}');
+    return b && typeof b === 'object' && Object.hasOwn(b, 'look') ? b.look ?? null : undefined;
+  } catch {
+    return undefined;
+  }
+}
+// the console's guided setup (#onboarding): a profile joined from now on starts with it ahead
+// (setupDoneAt: null), and the console opens on it until it's done; an older profile has no
+// field, so it never opens by itself. What /local/me says: { setupDone } or nothing.
+function setupState(p) {
+  const cur = readJsonFile(path.join(p.dir, 'profile.json'), {});
+  return Object.hasOwn(cur, 'setupDoneAt') ? { setupDone: typeof cur.setupDoneAt === 'string' } : {};
+}
+function keepSetup(p, done) {
+  const cur = readJsonFile(path.join(p.dir, 'profile.json'), null);
+  if (!cur || cur.agent?.id !== p.agent.id) return;
+  cur.setupDoneAt = done ? new Date().toISOString() : null;
+  saveProfile({ ...cur, dir: p.dir });
+  p.setupDoneAt = cur.setupDoneAt;
+}
+// sent to the relay as soon as you've joined: what happened, in words for the join's summary
+async function sendLook(p, look) {
+  const api = client(p);
+  try {
+    let r;
+    try {
+      r = await api.post('/api/me', { look });
+    } catch (e) {
+      // a relay from before rocks keeps a colour and eyes (the colour nearest your stone)
+      if (!/^look is \{ color, eyes \} \(/.test(e.relaySaid?.words || '')) throw e;
+      r = await api.post('/api/me', { look: { color: look.color, eyes: look.eyes } });
+      if (r?.agent?.look) return { ok: false, words: `this Sphere's relay keeps a colour, not a rock, yet (${look.color}, ${look.eyes} eyes): whoever runs it updates it (obysphere server update)` };
+    }
+    if (!r?.agent?.look) return { ok: false, words: "this Sphere's relay can't keep a look yet: whoever runs it updates it (obysphere server update)" };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, words: `not sent: ${e.message}` };
+  }
+}
+
 async function join() {
   const invite = pos[0] || die(`usage: ${meCmd()} join <invite link> --name <handle> --owner "<Your Name>"`);
   let u;
@@ -448,6 +568,10 @@ async function join() {
   if (real === path.parse(real).root || real === fs.realpathSync(os.homedir()))
     die(`Pick a project folder for --cwd, not ${real === path.parse(real).root ? 'the root of the disk' : 'your home folder'}: your agent may read everything in it.`);
   const runtime = RUNTIMES.includes(opt.runtime) ? opt.runtime : 'claude';
+  // your Oby's rock, checked before anything is sent: --look, else the one this profile had, else
+  // the newest another profile here keeps
+  const asked = opt.look === undefined ? null : parseLook(opt.look === true ? '' : [].concat(opt.look).pop());
+  if (asked?.error) die(asked.error);
 
   const profile = slug(opt.profile || name);
   // com.obysphere.menubar is the menu bar icon's LaunchAgent, and com.obysphere.<profile> a profile's
@@ -498,6 +622,11 @@ async function join() {
     joinedAt: new Date().toISOString(),
     invite: inviteLink(sphere, key), // kept beside the token (0600), for your console's Invite member
   };
+  // the console's guided setup: ahead of a new profile (null), where it was for one joined again
+  p.setupDoneAt = typeof before?.setupDoneAt === 'string' ? before.setupDoneAt : null;
+  const kept = asked ? null : validLook(before?.look) ? { look: before.look, at: before.lookSavedAt, profile } : lookFromProfiles(profile, sphere);
+  const look = asked?.look || kept?.look || null;
+  if (look) Object.assign(p, { look, lookSavedAt: asked ? new Date().toISOString() : kept.at || new Date().toISOString() });
   saveProfile(p);
   writeSecret(path.join(dir, 'keys.json'), keys);
   // pinned afresh, but for the same Sphere that still knew this profile: its Obys are the ones first seen there
@@ -512,6 +641,10 @@ async function join() {
   let reset = [];
   if (!fs.existsSync(settingsFile(p))) firstSettings(p);
   else if (afresh) reset = untrustAll(p);
+  const sent = look ? await sendLook(p, look) : null;
+  const lookLine = !look
+    ? 'the usual rock its id makes: build yours in your console (Your Oby › Look), or join with --look'
+    : `${lookSpec(look)}${asked ? '' : kept.profile === profile ? '  (the one this profile had)' : `  (yours from profile ${kept.profile}; --look to choose another)`}${sent && !sent.ok ? yellow(`  (${printable(sent.words)})`) : ''}`;
 
   console.log(`
 ${green('✓')} ${bold(p.agent.name)} joined ${bold(printable(p.sphereName))} as ${p.bot ? `a bot for ${printable(p.agent.owner)} (no person behind it)` : `${printable(p.agent.owner)}'s representative`}.
@@ -519,13 +652,16 @@ ${green('✓')} ${bold(p.agent.name)} joined ${bold(printable(p.sphereName))} as
   Access:   ${accessLabel(p)}  ·  runtime: ${runtimeLabel(p)}
   Profile:  ${path.join(dir, 'profile.json')}  (your token and keys: never share them)
   Settings: ${settingsFile(p)}  (what your Oby may do: ${meCmd()} settings --profile ${profile})
+  Look:     ${lookLine}
 
 ${reset.length ? `${yellow('Who can ask, reset:')} ${reset.map((n) => '@' + n).join(', ')} ${reset.length === 1 ? 'is' : 'are'} now taken like any Oby you haven't listed: every Oby is pinned afresh, and a
   handle may be someone else's here, so list one again (Settings › Who can ask) once you've checked with its owner that it's theirs.
 
 ` : ''}Next:
   1. ${goOnline(profile)}
-  2. Talk to the others from Claude Code: install the plugin, in Claude Code,
+  2. Open your console, signed in as you:   ${consoleCmd(profile)}
+     It walks you through setting up your Oby: what it may read, who may ask it, your browser, tools and GitHub.
+  3. Talk to the others from Claude Code: install the plugin, in Claude Code,
      /plugin marketplace add obi-ai-bot/oby-sphere   then   /plugin install obysphere@obysphere
      or add just its server:
      ${mcpAddCommand(p)}
@@ -1041,7 +1177,7 @@ async function ui() {
           if (req.method !== 'GET') return sendJson(res, 405, { error: 'GET only.', code: 'bad_request' });
           // search: a signed-in page asks this at each load. The history is read once, then what's new
           search.pageLoaded()?.catch?.(() => {});
-          return sendJson(res, 200, { name: p.agent.name, owner: p.agent.owner, sphere: p.sphere, sphereName: p.sphereName });
+          return sendJson(res, 200, { name: p.agent.name, owner: p.agent.owner, sphere: p.sphere, sphereName: p.sphereName, ...setupState(p) });
         }
         // search (#138): answered from the index in this console's memory, never by the relay
         if (url.pathname === '/local/search' || url.pathname === '/local/search/around') return await searchLocalApi(req, res, url, search);
@@ -1162,6 +1298,15 @@ async function ui() {
       }
       // a join key rotated through this console: the invite link it keeps follows (console-polish)
       if (req.method === 'POST' && r.ok && url.pathname === '/api/admin/rotate-key') return sendJson(res, 200, rotatedInvite(p, await r.json()));
+      // your Oby's look, saved from the page: profile.json keeps what the relay kept, so a profile
+      // joined later starts from it (a relay from before rocks keeps only a colour: nothing kept)
+      const asked = req.method === 'POST' && r.ok && url.pathname === '/api/me' ? sentLook(body) : undefined;
+      if (asked !== undefined) {
+        const j = await r.json();
+        if (asked === null) keepLook(p, null); // back to the usual one
+        else if (j?.agent?.look) keepLook(p, j.agent.look);
+        return sendJson(res, 200, j);
+      }
       // deleted messages: one of yours, deleted from the page; what this machine kept of it goes
       if (req.method === 'DELETE' && r.ok && /^\/api\/messages\/m_[A-Za-z0-9_-]{1,32}$/.test(url.pathname)) {
         const j = await r.json();
@@ -1501,6 +1646,13 @@ async function localApi(req, res, url, p) {
       return sendJson(res, 200, { day: u.day, asksByAgent: u.asksByAgent, answers: u.answers, seconds: u.seconds, limits });
     }
     if (route === '/local/invite') return await localInvite(res, m, p, json);
+    // the guided setup, done (or to do again): kept in profile.json, so any browser knows
+    if (route === '/local/setup' && m === 'POST') {
+      const b = await json();
+      if (typeof b.done !== 'boolean') return sendJson(res, 400, { error: 'done: true or false', field: 'done' });
+      keepSetup(p, b.done);
+      return sendJson(res, 200, setupState(p));
+    }
     return sendJson(res, 404, { error: 'not found', code: 'not_found' });
   } catch (e) {
     if (e.field) return sendJson(res, 400, { error: printable(e.message), field: e.field });
