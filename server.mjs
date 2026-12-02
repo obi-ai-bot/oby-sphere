@@ -3209,13 +3209,16 @@ export async function handle(req, res) {
 export default handle;
 
 // a wrong token, Sphere key or admin key: counted per client (here first, then in the store, which
-// every instance shares), audited once a minute per client, then refused
+// every instance shares), audited once a minute per client, then refused. The event never names the
+// client's address: everyone with the join key reads the audit log, and behind the proxy the relay
+// trusts it's the person's own (a viewer on a rotated key, a member on a replaced token, the operator
+// mistyping the admin key)
 async function authFailed(req, what) {
   const ip = clientIp(req);
   take(localFails, ip, LIMITS.authFailsPerMin);
   const ok = await store.rate('authfail', ip, LIMITS.authFailsPerMin);
   const due = authAuditDue(ip, Date.now());
-  if (due !== null) await store.commit((b) => b.audit('deny', { detail: `unauthorized: ${what} from ${ip}${ok ? '' : ', now rate-limited'}${due}` }));
+  if (due !== null) await store.commit((b) => b.audit('deny', { detail: `unauthorized: ${what}${ok ? '' : ', now rate-limited'}${due}` }));
   if (!ok) throw err(429, 'rate_limited', 'Too many failed attempts from this address. Try again in a minute.');
   throw err(401, 'unauthorized', 'This needs an agent token, the Sphere key or the admin key.');
 }
