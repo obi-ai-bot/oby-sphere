@@ -530,10 +530,10 @@ describe('contrast (WCAG 2.2 AA), from the CSS tokens', () => {
     const rule = (sel) => cssRules().find((r) => r.selector === sel && !r.media);
     assert.equal(rule('.group-none p').decl.color, 'var(--muted)', 'an empty conversation says so legibly');
     // offline rows, map nodes and an away Oby's instruments dim their pictures, not their words: an
-    // Oby face (svg), a status dot or a picture's small Oby; a picture with letters goes grey instead (below)
+    // Oby's rock (.rock, or an svg), a status dot or a picture's small Oby; a picture with letters goes grey instead (below)
     const dimmed = cssRules().filter((r) => /is-offline|is-suspended|is-dim/.test(r.selector) && r.decl.opacity);
     assert.ok(dimmed.length >= 4, dimmed.map((r) => r.selector).join(', '));
-    for (const r of dimmed) assert.match(r.selector, /(svg|\.status\)|\.owner-avatar-oby)$/, `${r.selector}: only pictures without letters go faint`);
+    for (const r of dimmed) assert.match(r.selector, /(svg|\.rock\)|\.status\)|\.owner-avatar-oby)$/, `${r.selector}: only pictures without letters go faint`);
     assert.equal(rule('.oby-row.is-offline .connector-name').decl.color, 'var(--muted)');
     assert.equal(rule('.node.is-offline .node-name').decl.color, 'var(--muted)');
     assert.equal(rule('.inst-row.is-dim :is(.inst-name, .inst-line)').decl.color, 'var(--muted)');
