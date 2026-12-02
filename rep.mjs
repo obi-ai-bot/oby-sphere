@@ -1016,21 +1016,25 @@ async function ui() {
     }
     keysOf.delete(id);
   };
-  // a verified message's file keys (the page's reads and search's index both keep them here)
-  const keepKeys = (id, files) => {
+  // a verified message's file keys, with when it was sent (the page's reads and search's index both
+  // keep them here)
+  const keepKeys = (id, files, ts) => {
     for (const f of files) {
       if (!fileKeys.has(f.id)) fileKeys.set(f.id, new Map());
-      fileKeys.get(f.id).set(id, f);
+      fileKeys.get(f.id).set(id, { ...f, ts: String(ts ?? '') });
     }
     keysOf.set(id, files.map((f) => f.id));
   };
-  // a file's key, when every message that names it gives the same one; two that give it different
-  // keys: 'conflict', and it isn't opened (whichever the relay says it came with)
+  // a file's keys, one per way the messages that name it give one, the earliest message's first (the
+  // one that sent it: another can attach a file only once it was sent), at most 3; null when none.
+  // The file opens only with one its bytes authenticate under (AES-GCM), so a member who names
+  // another's file with a key of her own takes nothing away, and nothing is opened with her key
   const fileKeyOf = (id) => {
     const by = fileKeys.get(id);
     if (!by?.size) return null;
-    const ways = new Set([...by.values()].map((f) => `${f.key}.${f.iv}.${f.tag}`));
-    return ways.size === 1 ? [...by.values()][0] : 'conflict';
+    const ways = new Map();
+    for (const f of [...by.values()].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0))) if (!ways.has(`${f.key}.${f.iv}.${f.tag}`)) ways.set(`${f.key}.${f.iv}.${f.tag}`, f);
+    return [...ways.values()].slice(0, 3);
   };
   const pending = new Map(); // file id -> encrypted by this console, waiting for its message
   let agentsAt = 0;
@@ -1060,7 +1064,7 @@ async function ui() {
     const relayMeta = isMap(rest.meta) && Object.keys(rest.meta).length ? { relayMeta: rest.meta } : {};
     const o = sec.open(rest, amap);
     if (!o.readable) return { ...rest, ...named, text: '', meta: {}, ...relayMeta };
-    if (o.verified && o.files.length) keepKeys(rest.id, o.files);
+    if (o.verified && o.files.length) keepKeys(rest.id, o.files, rest.ts);
     return {
       ...rest,
       ...named,
@@ -1236,12 +1240,23 @@ async function ui() {
           const meta = ((await api.get('/api/files')).files || []).find((f) => f.id === id);
           if (meta?.sealed && ID.m.test(String(meta.messageId))) await openAll([(await api.get(`/api/messages/${meta.messageId}`)).message]);
         }
-        const inner = fileKeyOf(id);
-        if (inner === 'conflict') return sendJson(res, 409, { error: 'Two messages give this file different keys: it isn\'t opened.', code: 'conflict' });
-        if (inner) {
+        const ways = fileKeyOf(id);
+        if (ways) {
           const r = await api.raw(`/api/files/${id}`);
           if (!r.ok) return sendJson(res, r.status, { error: 'There is no such file.', code: 'not_found' });
-          const plain = decryptFile(inner, Buffer.from(await r.arrayBuffer()));
+          const bytes = Buffer.from(await r.arrayBuffer());
+          // the first key its bytes authenticate under; none: the last one's error, as with one key
+          let inner = null;
+          let plain = null;
+          for (const k of ways) {
+            try {
+              plain = decryptFile(k, bytes);
+              inner = k;
+              break;
+            } catch (e) {
+              if (k === ways[ways.length - 1]) throw e;
+            }
+          }
           res.writeHead(200, {
             'content-type': safeMime(inner.mime),
             'content-length': plain.length,
@@ -5903,7 +5918,7 @@ function searchSnippet(text, terms, max = 220) {
 // ---- the index. open(m, agents): getSec(p).open; agents(force): a Map of the Sphere's agents,
 // asked of the relay (only while reading the history, or for a live message from a sender it
 // doesn't know yet); known(): the agents as last seen, which a search uses, never asking the relay;
-// onFiles(id, files): the file keys of a sealed message it opened whose signature verifies (the
+// onFiles(id, files, ts): the file keys of a sealed message it opened whose signature verifies (the
 // console decrypts files with them; a forged envelope can name any file with a key of its own);
 // onGone(ids): the ids of messages with files that left the index (deleted, cut, kept no longer, or
 // in a channel you left), whose keys go with them.
@@ -6067,7 +6082,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     }
     // a sealed message's file keys, for the console to open its files with, when it verifies (as the
     // page's reads keep them); a plain message's files have no keys, and pass through as they are
-    if (o.readable && m.sealed && o.verified && o.files?.length && onFiles) onFiles(m.id, o.files);
+    if (o.readable && m.sealed && o.verified && o.files?.length && onFiles) onFiles(m.id, o.files, m.ts);
     const e = entryOf(m, o);
     // after the last one at or before it: the newest go on the end at once
     let i = into.list.length;

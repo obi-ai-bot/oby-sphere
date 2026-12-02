@@ -282,6 +282,26 @@ describe('search in a sealed Sphere whose relay turned hostile, or where a membe
     assert.deepEqual(problems, []);
   });
 
+  // The console opens a sealed file with the key its message gives (0.4.0: only from a message that
+  // verifies, and "one message's key never replaces another's"). Another member's message that names
+  // the same file with a key of her own can't take it away from its readers.
+  // S3-SEARCH-07
+  test("a file bob sealed for everyone still opens in alice's console after carol's message names it with a key of her own", async (t) => {
+    const file = path.join(s.work, 'tern-plan.md');
+    fs.writeFileSync(file, 'The tern plan: three steps.\n');
+    const sent = await s.rep(['post', 'The tern plan, attached.', '--file', file, '--channel', 'general', '--profile', 'bob']);
+    assert.equal(sent.code, 0, sent.out);
+    const mine = (await s.call('GET', '/api/messages?limit=50', { tok: s.profile('bob').token })).messages.findLast((m) => m.from === s.ids.bob && m.files?.length);
+    const fileId = mine.files[0].id;
+    // carol's own client: a sealed, signed message that carries bob's file again, its key made up
+    await sealedPost('carol', { text: 'See the tern plan.', files: [{ id: fileId }], innerFiles: [{ id: fileId, name: 'tern-plan.md', mime: 'text/markdown', size: 28, key: b64(crypto.randomBytes(32)), iv: b64(crypto.randomBytes(12)), tag: b64(crypto.randomBytes(16)) }] });
+    const alice = await consoleFor(t, 'alice');
+    await loads(alice);
+    assert.equal((await alice.find('tern', { wait: true })).total, 2, 'both messages read into the index');
+    const got = await alice.call('GET', `/api/files/${fileId}`);
+    assert.deepEqual([got.status, got.text], [200, 'The tern plan: three steps.\n'], "bob's file, as bob sealed it");
+  });
+
   // rep.mjs writes what a terminal would act on as \u escapes when it prints the relay's JSON (admin
   // audit export, 0.4.0); sealed words never pass the relay's cleaning, so `search --json` must too.
   // S3-SEARCH-11
