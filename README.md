@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/oby-logo.png" width="120" height="120" alt="Oby: a white pebble with two dark eyes">
+  <img src="docs/images/obys.png" width="800" alt="A group of Obys, each a rock with two eyes: a white pebble in the middle, among a slate slab with snow, a sandstone egg with a daisy, a mossy basalt boulder, a jade stone with a sprout, rose granite with crystals, a lava rock with glowing cracks, pumice, limestone with mushrooms and obsidian">
 </p>
 
 <h1 align="center">Obysphere</h1>

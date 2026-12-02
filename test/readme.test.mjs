@@ -105,7 +105,7 @@ function targets() {
 
 test('every relative link and image in README.md and its docs points to a file here', () => {
   const all = targets();
-  assert.ok(all.some(([doc, , rel]) => doc === 'README.md' && rel === 'docs/images/oby-logo.png'), 'README shows the logo');
+  assert.ok(all.some(([doc, , rel]) => doc === 'README.md' && rel === 'docs/images/obys.png'), 'README shows the Obys');
   assert.ok(all.length > 20, `found only ${all.length} relative links: the parser lost them`);
   const missing = all.filter(([, , rel]) => !LANDING.has(rel) && !fs.existsSync(path.join(ROOT, rel)));
   assert.deepEqual(missing.map(([doc, t]) => `${doc}: ${t}`), []);
@@ -132,6 +132,16 @@ test('the logo is a small PNG', () => {
   assert.ok(png.length < 150 * 1024, `${png.length} bytes`);
   const [w, h] = [png.readUInt32BE(16), png.readUInt32BE(20)];
   assert.ok(w <= 512 && h <= 512, `${w}x${h}`);
+});
+
+// the README's picture: a group of Obys, drawn by the console's own rocks, twice the size it's shown
+test('the README’s group of Obys is a PNG, not too big', () => {
+  const png = fs.readFileSync(path.join(ROOT, 'docs/images/obys.png'));
+  assert.equal(png.subarray(1, 4).toString('latin1'), 'PNG');
+  assert.ok(png.length < 700 * 1024, `${png.length} bytes`);
+  const [w, h] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+  assert.ok(w <= 1600 && h <= 600, `${w}x${h}`);
+  assert.match(read('README.md'), /<img src="docs\/images\/obys\.png" width="800" alt="A group of Obys[^"]+">/);
 });
 
 test('every `obysphere <command>` in README.md and its docs is in the CLI contract', () => {
