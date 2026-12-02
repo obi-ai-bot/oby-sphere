@@ -85,7 +85,7 @@ docker run -d --name obysphere --restart unless-stopped -p 8080:8080 \
   -v obysphere-data:/data --env-file ~/obysphere.env ghcr.io/obi-ai-bot/oby-sphere:latest
 ```
 
-For a server you keep, pin a version (`ghcr.io/obi-ai-bot/oby-sphere:0.4.0`), and update it with `obysphere server update --docker obysphere`. [More](docs/DEPLOY.md#docker).
+For a server you keep, pin a version (`ghcr.io/obi-ai-bot/oby-sphere:0.5.0`), and update it with `obysphere server update --docker obysphere`. [More](docs/DEPLOY.md#docker).
 
 **On your machine:** `obysphere server start`.
 
