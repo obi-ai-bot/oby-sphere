@@ -511,11 +511,14 @@ function account(m) {
   }
 }
 
-// keep the newest `retainMessages` in memory
+// keep the newest `retainMessages` in memory. The store may still hold what goes: this instance's
+// own check passes it (chain.trimmed, the newest it dropped)
 function trimMemory() {
   const keep = S.policy.retainMessages;
   if (messages.length <= keep) return;
-  dropMessages(new Set(messages.slice(0, messages.length - keep)));
+  const gone = messages.slice(0, messages.length - keep);
+  chain.trimmed = gone.findLast((m) => m.kind !== 'system')?.id ?? chain.trimmed;
+  dropMessages(new Set(gone));
 }
 
 function touch(id, ts) {
@@ -545,28 +548,36 @@ function contentHash(m) {
 //   - a delete event carries the content of its message's own event, and its message, while the
 //     relay holds it, is a tombstone (one that still holds words fails);
 //   - an expire event names the newest message it removed (its ref) that has a message event, and
-//     a message whose event comes after the last cut's must still be held: since cuts are recorded,
-//     a message removed by hand no longer passes for one trimmed.
+//     a message whose event comes after every cut that could have taken it must still be held:
+//     since cuts are recorded, a message removed by hand no longer passes for one trimmed. A cut of
+//     one member's own oldest (a share cut, or a fair cut by count) carries its target and the
+//     content of its ref's own event, and reaches only that member's messages; any other cut (and
+//     one from before cuts said whose, with no content) reaches everyone's.
 const MSG_EVENTS = new Set(['ask', 'reply', 'post']);
-const chain = { i: 0, prev: ZERO, seq: 0, ok: true, read: 0, events: new Map(), deletes: new Map(), cut: null };
+const chain = { i: 0, prev: ZERO, seq: 0, ok: true, read: 0, events: new Map(), deletes: new Map(), cut: null, line: 0, lines: new Map(), trimmed: null };
 // what all the events say, the ones not checked yet too: a tombstone's delete event comes after its
-// message's. Cuts read it too: chain.cut is the message the last cut named
+// message's. Cuts read it too: chain.cut is the message the last cut named, chain.line the seq of the
+// newest message a cut of everyone's named, chain.lines the same for each member's own cuts
 function indexChain() {
   for (; chain.read < auditEvents.length; chain.read++) {
     const e = auditEvents[chain.read];
     if (!e?.ref) continue;
-    if (MSG_EVENTS.has(e.type) && e.content && !chain.events.has(e.ref)) chain.events.set(e.ref, { seq: e.seq, content: e.content });
+    if (MSG_EVENTS.has(e.type) && e.content && !chain.events.has(e.ref)) chain.events.set(e.ref, { seq: e.seq, content: e.content, actor: e.actor });
     else if (e.type === 'delete') chain.deletes.set(e.ref, e.content ?? null);
-    else if (e.type === 'expire') chain.cut = e.ref;
+    else if (e.type === 'expire') {
+      chain.cut = e.ref;
+      const seq = chain.events.get(e.ref)?.seq ?? Infinity; // a ref with no event fails the cut itself (eventHolds)
+      if (e.target && e.content) chain.lines.set(e.target, Math.max(chain.lines.get(e.target) ?? 0, seq));
+      else chain.line = Math.max(chain.line, seq);
+    }
   }
 }
 function verifyChain() {
   indexChain();
-  const cutSeq = chain.cut ? (chain.events.get(chain.cut)?.seq ?? Infinity) : 0; // no cut yet: older relays trimmed without a trace
   while (chain.ok && chain.i < auditEvents.length) {
     const e = auditEvents[chain.i];
     let ok = !!e && e.seq === chain.seq + 1 && e.prev === chain.prev && e.hash === hashEvent(e);
-    if (ok) ok = eventHolds(e, cutSeq);
+    if (ok) ok = eventHolds(e);
     if (!ok) chain.ok = false;
     else {
       chain.prev = e.hash;
@@ -577,11 +588,11 @@ function verifyChain() {
   return chain.ok;
 }
 // does the relay hold what this event says (the rules above)?
-function eventHolds(e, cutSeq) {
+function eventHolds(e) {
   if (!e.ref) return true;
   const m = byId.get(e.ref);
   if (MSG_EVENTS.has(e.type) && e.content) {
-    if (!m) return !chain.cut || e.seq <= cutSeq;
+    if (!m) return !chain.cut || e.seq <= chain.line || e.seq <= (chain.lines.get(e.actor) ?? 0) || e.seq <= (chain.events.get(chain.trimmed)?.seq ?? 0); // no cut yet: older relays trimmed without a trace
     if (m.deleted) return chain.deletes.get(e.ref) === e.content;
     return contentHash(m) === e.content;
   }
@@ -591,7 +602,7 @@ function eventHolds(e, cutSeq) {
   }
   if (e.type === 'expire') {
     const own = chain.events.get(e.ref);
-    return !!own && own.seq < e.seq;
+    return !!own && own.seq < e.seq && (!e.content || (own.content === e.content && (!e.target || own.actor === e.target)));
   }
   return true;
 }
@@ -1529,6 +1540,14 @@ function redisStore() {
     snapCount = read.ptr.count;
     if (!(forceAt > read.ptr.pos) && !(countAt > read.ptr.pos && snapOld(read.raw ? read.ptr : null)) && at.pos - read.ptr.pos < Math.max(CFG.compactEvery, read.ptr.count)) return false; // another instance just did it
     const folded = foldOps(read.entries, at.retain);
+    // messages past retainMessages that no cut removed (the cut above came from an instance that
+    // trimmed its memory, or the log is from before cuts were recorded): a cut records them first,
+    // as the oldest of all, and the next compaction folds them away. A fold drops nothing unrecorded
+    if (folded.untracked.length) {
+      const words = `past the newest ${Number(at.retain).toLocaleString('en-US')}`;
+      await lock(() => commitLocked((b) => (indexChain(), pushCut(b, folded.untracked, { why: 'count', words, soon: true }, now(), { taken: new Set(), gone: new Set(), named: false }))));
+      return false;
+    }
     folded.push([at.pos - 1, at.tally]);
     const id = token(9);
     const key = K.snapList(id);
@@ -1871,6 +1890,8 @@ function foldOps(entries, retain = Infinity) {
       out.push(op.t === 'file' && deletedFiles.has(op.f?.id) ? [e[0], { t: 'file', f: { id: op.f.id, deleted: true } }] : e);
     } else out.push([p, withoutKeys(op)]);
   });
+  // the messages past `retain` that no cut removed, the oldest first (see compact)
+  out.untracked = alive.slice(0, alive.length - kept.size).map((id) => entries[msgAt.get(id)][1].m);
   return out;
 }
 
@@ -2618,24 +2639,49 @@ function dropMessages(gone) {
 
 // one cut: the messages `list` and their files (and files whose message is gone already), as an
 // expire operation and its audit event. A cut by time or count removes a prefix of what's held
-// (named by its newest, `upto`); a share cut, one member's own oldest (`who`, by their `ids`).
-// `c`: what this commit's cuts took so far (messages, files, and the newest message any cut removed).
+// (named by its newest, `upto`); a share cut, or a fair cut by count, one member's own oldest
+// (`who`, by their `ids`). `c`: what this commit's cuts took so far (messages and files), and
+// whether one named a message.
 function pushCut(b, list, { why, words, who = null, soon = false, byIds = false, what: said = null }, at, c) {
   for (const m of list) c.gone.add(m);
   const ids = new Set(list.map((m) => m.id));
   const files = Object.values(S.files).filter((f) => f.messageId && !c.taken.has(f.id) && (ids.has(f.messageId) || !byId.has(f.messageId))).map((f) => f.id);
   for (const id of files) c.taken.add(id);
-  // the event names the newest message removed that has its own event (system messages have none),
-  // or the one an earlier cut named when that one is newer: so every message after the last cut's
-  // is still held (API.md, "Verifying the chain", rule 5), a share cut's too
-  const own = list.findLast((m) => m.kind !== 'system')?.id ?? null;
-  const ref = own ? (c.ref = newerRef(c.ref, own)) : null;
+  // the event names the newest message removed that has its own event (system messages have none).
+  // A cut of one member's own oldest also carries that message's content: it reaches only its
+  // target's messages, and any other cut everyone's (API.md, "Verifying the chain", rule 5). The
+  // first cut to name a message, when it's one member's, comes after one naming what an older
+  // relay trimmed without a trace
+  const ref = list.findLast((m) => m.kind !== 'system')?.id ?? null;
+  const mine = why === 'share' || byIds;
+  if (ref && !chain.cut && !c.named) {
+    c.named = true;
+    if (mine) untraced(b);
+  }
   const n = list.length;
   const k = files.length;
   const what = said ?? (why === 'share' ? `${n.toLocaleString('en-US')} of ${S.agents[who]?.name ?? 'the system'}'s messages removed: it held ${words}` : `${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} ${words} removed`);
-  b.audit('expire', { ref, target: who, detail: `${what}${ref ? `, up to ${ref}` : ''}${k ? ` · ${k} file${k === 1 ? '' : 's'}` : ''}` });
-  if (why === 'share' || byIds) b.push({ t: 'expire', why, ids: [...ids], who, upto: null, at, files, ...(soon ? { soon: true } : {}) });
+  b.audit('expire', { ref, target: who, content: ref && mine ? chain.events.get(ref)?.content : null, detail: `${what}${ref ? `, up to ${ref}` : ''}${k ? ` · ${k} file${k === 1 ? '' : 's'}` : ''}` });
+  if (mine) b.push({ t: 'expire', why, ids: [...ids], who, upto: null, at, files, ...(soon ? { soon: true } : {}) });
   else b.push({ t: 'expire', why, upto: list[n - 1].id, at, files, ...(soon ? { soon: true } : {}) });
+}
+
+// Before cuts were recorded, a relay trimmed the oldest messages without a trace, which the check
+// passed until the first cut. That cut, when it's one member's, reaches no one else's: so the
+// newest message event older than every message held, whose message is gone, is named first.
+function untraced(b) {
+  const oldest = messages.find((m) => chain.events.has(m.id));
+  const upto = oldest ? chain.events.get(oldest.id).seq : Infinity;
+  let ref = null;
+  let n = 0;
+  for (const [id, x] of chain.events) {
+    if (x.seq >= upto) break;
+    if (!byId.has(id)) {
+      ref = id;
+      n++;
+    }
+  }
+  if (ref) b.audit('expire', { ref, detail: `${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} removed before cuts were recorded, up to ${ref}` });
 }
 
 // Fair cuts: the most messages each member may keep for all of them to fit in `retain`, the newest
@@ -2657,13 +2703,6 @@ function fairLevel(counts, retain) {
   return lo;
 }
 
-// the newer of two messages by their own audit event (either may be null)
-function newerRef(a, b) {
-  if (!a || !b) return a || b;
-  indexChain();
-  return (chain.events.get(b)?.seq ?? -1) > (chain.events.get(a)?.seq ?? -1) ? b : a;
-}
-
 // The cuts due now, into a commit. force: a policy change (keep for less time, or fewer): at
 // once, down to exactly retainMessages; exact: down to exactly retainMessages (before a
 // compaction). policy: the policy the cut is for (a change not applied yet).
@@ -2678,7 +2717,7 @@ function cutOps(b, { force = false, exact = false, policy = S.policy } = {}) {
   const at = now();
   const t = Date.parse(at);
   indexChain();
-  const c = { taken: new Set(), gone: new Set(), ref: chain.cut };
+  const c = { taken: new Set(), gone: new Set(), named: false };
   let i = 0;
   const keep = keepMs(policy);
   if (keep && (force || t - cuts.days >= CUT_EVERY_MS)) {
@@ -2702,14 +2741,15 @@ function cutOps(b, { force = false, exact = false, policy = S.policy } = {}) {
     const words = `past the newest ${Number(retain).toLocaleString('en-US')}`;
     if (gone.length && gone.at(-1) === messages[i + gone.length - 1]) pushCut(b, gone, { why: 'count', words, soon: force }, at, c); // the oldest of all, as they are
     else if (gone.length) {
-      // not the oldest of all: named by their ids, and the audit event says whose went
+      // not the oldest of all: named by their ids, one cut for each member whose messages went (its
+      // own oldest), so the audit log says whose went, and up to which of theirs
       const lost = new Map();
-      for (const m of gone) lost.set(m.from ?? '', (lost.get(m.from ?? '') || 0) + 1);
-      const most = [...lost].sort((x, y) => y[1] - x[1]);
-      const who = most.find(([id]) => id)?.[0] ?? null;
-      const whose = most.slice(0, 4).map(([id, n]) => `${id ? (S.agents[id]?.name ?? '?') : 'system'} ${n}`).join(', ') + (most.length > 4 ? ', …' : '');
-      const what = `${gone.length.toLocaleString('en-US')} messages ${words} removed, the oldest first but none of a member's newest ${level.toLocaleString('en-US')} (${whose})`;
-      pushCut(b, gone, { why: 'count', words, who, byIds: true, what }, at, c);
+      for (const m of gone) pushTo(lost, m.from ?? '', m);
+      for (const [id, mine] of lost) {
+        const n = mine.length;
+        const what = `${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} ${words} removed, the oldest first but none of a member's newest ${level.toLocaleString('en-US')} (${id ? (S.agents[id]?.name ?? '?') : 'system'} ${n})`;
+        pushCut(b, mine, { why: 'count', words, who: id || null, byIds: true, what }, at, c);
+      }
     }
   }
   const cap = policy.maxAgentBytes;

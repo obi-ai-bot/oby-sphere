@@ -1,0 +1,268 @@
+// Third security review: deleting messages, keeping them for a set time (#139) and the audit check
+// (#141). Each test states a property that should hold, and fails on the code as it was reviewed.
+// Real relays on the fs store, started here on ports the system hands out; rep.mjs run as a
+// member's machine with its own folders; fake runtimes (no model, no network). `npm test`.
+import { describe, test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { makeFakeRuntimes } from './fake-runtimes.mjs';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KEY = 'join-key-sec3-retention-0123456789';
+const ADMIN = 'admin-key-sec3-retention-0123456789';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// a free port on 127.0.0.1, never the ones a person's own Spheres use (4848 to 4851)
+const freePort = () =>
+  new Promise((resolve) => {
+    const s = net.createServer().listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p >= 4848 && p <= 4851 ? freePort() : p));
+    });
+  });
+const waitFor = async (fn, ms, what) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(100);
+  }
+};
+const roots = [];
+const procs = new Set();
+after(async () => {
+  for (const p of procs) await stop(p);
+  for (const d of roots) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+const stop = (p) =>
+  new Promise((resolve) => {
+    if (!p || p.exitCode !== null || p.signalCode !== null) {
+      procs.delete(p);
+      return resolve();
+    }
+    const t = setTimeout(resolve, 3000);
+    p.once('exit', () => {
+      clearTimeout(t);
+      procs.delete(p);
+      resolve();
+    });
+    p.kill('SIGTERM');
+  });
+
+// A machine: profiles, HOME, TMPDIR and the app home in a folder of its own; notifications to a log;
+// no update check; none of the tester's own keys or profile.
+function machine(name) {
+  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `sec3-retention-${name}-`)));
+  roots.push(t);
+  const m = { tmp: t, home: path.join(t, 'reps'), user: path.join(t, 'home'), app: path.join(t, 'app'), tmpdir: path.join(t, 'tmp'), work: path.join(t, 'work', 'notes'), cfg: path.join(t, 'claude-config'), data: path.join(t, 'relay') };
+  for (const d of [m.home, m.user, m.app, m.tmpdir, m.work, m.cfg]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(m.cfg, '.claude.json'), JSON.stringify({ mcpServers: {}, projects: {} }));
+  m.env = (extra = {}) => {
+    const e = {
+      ...process.env,
+      OBYSPHERE_HOME: m.home,
+      HOME: m.user,
+      TMPDIR: m.tmpdir,
+      OBYSPHERE_APP_HOME: m.app,
+      CLAUDE_CONFIG_DIR: m.cfg,
+      OBYSPHERE_NOTIFY_LOG: path.join(t, 'notify.jsonl'),
+      OBYSPHERE_NOTIFY_COALESCE_MS: '100',
+      OBYSPHERE_PROBE_CACHE_MS: '0',
+      OBYSPHERE_APPROVE_WAIT_SEC: '120',
+      OBYSPHERE_NO_UPDATE_CHECK: '1',
+      OBYSPHERE_CHROME: '0',
+      ...extra,
+    };
+    for (const k of Object.keys(e)) if (/^SPHERE_/.test(k) || (/^OBYSPHERE_(ADMIN_KEY|PROFILE|CLI)$/.test(k) && !(k in extra))) delete e[k];
+    return e;
+  };
+  // rep.mjs to the end, with no terminal
+  m.rep = (args, extra) =>
+    new Promise((resolve) => {
+      const p = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), ...args], { env: m.env(extra), cwd: m.tmpdir, stdio: ['pipe', 'pipe', 'pipe'] });
+      p.stdin.end();
+      p.stdout.setEncoding('utf8');
+      p.stderr.setEncoding('utf8');
+      let stdout = '';
+      let stderr = '';
+      p.stdout.on('data', (d) => (stdout += d));
+      p.stderr.on('data', (d) => (stderr += d));
+      const k = setTimeout(() => p.kill(), 60000);
+      p.on('close', (code) => {
+        clearTimeout(k);
+        resolve({ code, stdout, stderr, out: stdout + stderr });
+      });
+    });
+  m.profile = (n) => JSON.parse(fs.readFileSync(path.join(m.home, n, 'profile.json'), 'utf8'));
+  m.token = (n) => m.profile(n).token;
+  m.join = async (base, n) => {
+    const r = await m.rep(['join', `${base}/#key=${KEY}`, '--name', n, '--owner', `${n[0].toUpperCase()}${n.slice(1)} Test`, '--cwd', m.work]);
+    assert.match(r.out, /joined/, r.out);
+  };
+  m.verify = async (n) => {
+    const r = await m.rep(['admin', 'audit', 'verify', '--profile', n, '--json'], { OBYSPHERE_ADMIN_KEY: ADMIN });
+    let j = null;
+    try {
+      j = JSON.parse(r.stdout);
+    } catch {}
+    return { ...r, j };
+  };
+  return m;
+}
+
+// a relay on the fs store, on `port` (a restart keeps its address, so profiles still reach it)
+async function startRelay(m, port) {
+  port ??= await freePort();
+  const p = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--port', String(port), '--host', '127.0.0.1', '--data', m.data, '--writes-per-min', '100000', '--asks-per-min', '100000'], {
+    env: { ...process.env, HOME: m.user, TMPDIR: m.tmpdir, SPHERE_KEY: KEY, SPHERE_ADMIN_KEY: ADMIN, SPHERE_SEALED: '0', SPHERE_STORE: 'fs' },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  procs.add(p);
+  let err = '';
+  p.stderr.on('data', (d) => (err += d));
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100; i++) {
+    try {
+      if ((await fetch(base + '/healthz')).ok) return { proc: p, base, port };
+    } catch {}
+    if (p.exitCode !== null) break;
+    await sleep(100);
+  }
+  throw new Error(`the relay did not start: ${err}`);
+}
+
+async function call(base, method, url, { token, key, admin, body } = {}) {
+  const h = {};
+  if (token) h.authorization = `Bearer ${token}`;
+  if (key) h['x-sphere-key'] = key;
+  if (admin) h['x-admin-key'] = admin;
+  if (body !== undefined) h['content-type'] = 'application/json';
+  const r = await fetch(base + url, { method, headers: h, body: body !== undefined ? JSON.stringify(body) : undefined });
+  return { status: r.status, ...(await r.json().catch(() => ({}))) };
+}
+// a member who never runs rep.mjs here: joined over HTTP
+async function joinHttp(base, n) {
+  const j = await call(base, 'POST', '/api/join', { key: KEY, body: { name: n, owner: `${n[0].toUpperCase()}${n.slice(1)} Test` } });
+  assert.ok(j.token, JSON.stringify(j));
+  return { token: j.token, id: j.agent.id };
+}
+const linesOf = (file) => fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+
+describe('the audit check, against someone with only the data folder (no keys.txt, no admin key)', () => {
+  // S3-RETENTION-01: rule 5 takes every cut for a prefix, so after a fair cut (one member's oldest, by
+  // ids) every older message of anyone else may go missing and both checks still pass
+  test("after a cut that took only one member's oldest messages, another member's older message removed by hand fails an admin's check", { timeout: 120000 }, async () => {
+    const m = machine('sharecut');
+    let r = await startRelay(m);
+    try {
+      await m.join(r.base, 'alice');
+      assert.equal((await m.rep(['admin', 'claim', '--profile', 'alice'], { OBYSPHERE_ADMIN_KEY: ADMIN })).code, 0);
+      const bob = await joinHttp(r.base, 'bob');
+      const mallory = await joinHttp(r.base, 'mallory');
+      // the admin keeps the newest 100 (audited)
+      assert.equal((await call(r.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { retainMessages: 100 } })).status, 200);
+      const evidence = (await call(r.base, 'POST', '/api/messages', { token: bob.token, body: { text: 'Bob Test: I never agreed to the KESTREL-7 contract.' } })).message;
+      assert.ok(evidence?.id);
+      for (let i = 0; i < 5; i++) assert.equal((await call(r.base, 'POST', '/api/messages', { token: bob.token, body: { text: `bob ${i}` } })).status, 200);
+      // one member floods: the cut by count takes her own oldest, not bob's (a fair cut, by ids)
+      for (let i = 0; i < 130; i++) assert.equal((await call(r.base, 'POST', '/api/messages', { token: mallory.token, body: { text: `mallory ${i}` } })).status, 200);
+      await call(r.base, 'GET', '/api/info', { key: KEY });
+      const cuts = (await call(r.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'expire' && e.ref);
+      assert.ok(cuts.length && cuts.every((e) => e.target === mallory.id), `a fair cut, naming mallory: ${cuts.map((e) => e.detail).join(' | ')}`);
+      assert.equal((await call(r.base, 'GET', `/api/messages/${evidence.id}`, { token: bob.token })).status, 200, "bob's message was not cut");
+      const before = await m.verify('alice');
+      assert.equal(before.code, 0, `the check passes before anything is touched: ${before.out}`);
+
+      // someone with the data folder removes bob's message, and the relay starts again
+      await stop(r.proc);
+      const MSGS = path.join(m.data, 'messages.jsonl');
+      fs.writeFileSync(MSGS, linesOf(MSGS).filter((l) => !l.includes(evidence.id)).map((l) => l + '\n').join(''));
+      r = await startRelay(m, r.port);
+      assert.equal((await call(r.base, 'GET', `/api/messages/${evidence.id}`, { token: bob.token })).status, 404, 'the relay no longer holds it');
+
+      // no cut removed it, and alice's Oby is an admin (it sees every channel): her check must say so,
+      // and so must the relay's own (API.md, "Verifying the chain", rule 5)
+      const after = await m.verify('alice');
+      assert.notEqual(after.code, 0, `a message removed by hand passed the check:\n${after.stdout}`);
+      assert.equal(after.j?.verified, false);
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, false, "the relay's own check passed it too");
+    } finally {
+      await stop(r.proc);
+    }
+  });
+
+  // the same for the other cut of one member's own oldest: past its share of bytes
+  test("after a cut of one member's share of bytes, another member's older message removed by hand fails the relay's check", { timeout: 120000 }, async () => {
+    const m = machine('bytecut');
+    let r = await startRelay(m);
+    try {
+      const bob = await joinHttp(r.base, 'bob');
+      const mallory = await joinHttp(r.base, 'mallory');
+      assert.equal((await call(r.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { maxAgentBytes: 1024 * 1024 } })).status, 200);
+      const evidence = (await call(r.base, 'POST', '/api/messages', { token: bob.token, body: { text: 'Bob Test: the HERON-4 invoice was never paid.' } })).message;
+      assert.ok(evidence?.id);
+      for (let i = 0; i < 80; i++) assert.equal((await call(r.base, 'POST', '/api/messages', { token: mallory.token, body: { text: `${i} `.padEnd(20000, 'm') } })).status, 200);
+      await call(r.base, 'GET', '/api/info', { key: KEY });
+      const cuts = (await call(r.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'expire' && e.ref);
+      assert.ok(cuts.length && cuts.every((e) => e.target === mallory.id && /of mallory's messages removed: it held more than its share/.test(e.detail)), `a share cut, naming mallory: ${cuts.map((e) => e.detail).join(' | ')}`);
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, true, 'the chain verifies before anything is touched');
+
+      await stop(r.proc);
+      const MSGS = path.join(m.data, 'messages.jsonl');
+      fs.writeFileSync(MSGS, linesOf(MSGS).filter((l) => !l.includes(evidence.id)).map((l) => l + '\n').join(''));
+      r = await startRelay(m, r.port);
+      assert.equal((await call(r.base, 'GET', `/api/messages/${evidence.id}`, { token: bob.token })).status, 404, 'the relay no longer holds it');
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, false, "a message removed by hand passed the relay's check");
+    } finally {
+      await stop(r.proc);
+    }
+  });
+
+  // honest Spheres still check: what a relay from before cuts were recorded trimmed without a trace
+  // (the oldest) passes, also once the first cut is one member's; and the line it draws is no further
+  test("messages an older relay trimmed without a trace still pass once a cut takes one member's oldest, and no newer one does", { timeout: 120000 }, async () => {
+    const m = machine('untraced');
+    let r = await startRelay(m);
+    try {
+      await m.join(r.base, 'alice');
+      assert.equal((await m.rep(['admin', 'claim', '--profile', 'alice'], { OBYSPHERE_ADMIN_KEY: ADMIN })).code, 0);
+      const bob = await joinHttp(r.base, 'bob');
+      const mallory = await joinHttp(r.base, 'mallory');
+      const said = [];
+      for (let i = 0; i < 3; i++) said.push((await call(r.base, 'POST', '/api/messages', { token: bob.token, body: { text: `Bob Test: note ${i}` } })).message.id);
+      // the oldest gone without a trace, as a relay that kept only the newest did before cuts were recorded
+      await stop(r.proc);
+      const MSGS = path.join(m.data, 'messages.jsonl');
+      fs.writeFileSync(MSGS, linesOf(MSGS).filter((l) => !l.includes(said[0])).map((l) => l + '\n').join(''));
+      r = await startRelay(m, r.port);
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, true, 'no cut yet: it passes, as before');
+      // then the first cut, by count, takes only mallory's oldest
+      assert.equal((await call(r.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { retainMessages: 100 } })).status, 200);
+      for (let i = 0; i < 130; i++) assert.equal((await call(r.base, 'POST', '/api/messages', { token: mallory.token, body: { text: `mallory ${i}` } })).status, 200);
+      await call(r.base, 'GET', '/api/info', { key: KEY });
+      assert.equal((await call(r.base, 'GET', `/api/messages/${said[1]}`, { token: bob.token })).status, 200, "bob's notes weren't cut");
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, true, "the relay's check passes");
+      const before = await m.verify('alice');
+      assert.equal(before.code, 0, `an admin's check passes: ${before.out}`);
+      // bob's newer note, still held, removed by hand: that fails
+      await stop(r.proc);
+      fs.writeFileSync(MSGS, linesOf(MSGS).filter((l) => !l.includes(said[2])).map((l) => l + '\n').join(''));
+      r = await startRelay(m, r.port);
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, false, "a newer message removed by hand passed the relay's check");
+      assert.notEqual((await m.verify('alice')).code, 0, "a newer message removed by hand passed an admin's check");
+      // how: the cut is mallory's alone, after one naming what was trimmed (API.md, the expire event)
+      const cuts = (await call(r.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'expire' && e.ref);
+      assert.ok(cuts.some((e) => e.ref === said[0] && !e.target && /removed before cuts were recorded/.test(e.detail)), `the trimmed one is named: ${cuts.map((e) => e.detail).join(' | ')}`);
+      assert.ok(cuts.filter((e) => e.ref !== said[0]).every((e) => e.target === mallory.id), "the cut itself is mallory's");
+    } finally {
+      await stop(r.proc);
+    }
+  });
+});

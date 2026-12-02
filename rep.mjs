@@ -2433,8 +2433,9 @@ function auditOlder(file) {
 // A message it doesn't serve is counted: not held any more, or, for an Oby that doesn't see every
 // channel, held in a channel it isn't in when it's newer than one it was served. Once cuts are
 // recorded (#139: an expire event names the newest message each cut removed), a message at or
-// before the last cut's is not held any more, for anyone; after it, an admin's Oby (which sees
-// every channel) fails a missing one, unless it's older than the Sphere keeps messages (hidden, cut
+// before the newest a cut of everyone's named, or the newest a cut of its own sender's named, is
+// not held any more, for anyone; past both, an admin's Oby (which sees every channel) fails a
+// missing one, unless it's older than the Sphere keeps messages (hidden, cut
 // within the hour: by its event's time, give or take an hour for clocks that differ). Every
 // rule about a message's content is here, so later events about messages are checked here too.
 // `events` is the log as read before the messages; `later`, the log from there on, read after them.
@@ -2459,16 +2460,22 @@ function auditContent(events, held, { all, later = null, keepDays = 0 }) {
     out.fail = { seq, message, ...(maybeLater && !later ? { later: true } : {}) };
     return out;
   };
-  // cuts (#139): each expire event that names a message comes after that message's own event; the
-  // last one in the whole log says how far cuts reached
+  // cuts (#139): each expire event that names a message comes after that message's own event. One
+  // with a target and that message's content took only its target's own oldest (a share cut, or a
+  // fair cut by count), and says how far that member's messages went; any other (and one from
+  // before cuts said whose, with no content), how far everyone's went
   let cutRef = null;
+  let line = 0;
+  const lines = new Map(); // member id -> the seq of the newest of its messages a cut of its own named
   for (const e of [...events, ...(later ?? [])]) {
     if (e.type !== 'expire' || !e.ref) continue;
     const own = posted.get(e.ref) ?? since.posted.get(e.ref);
     if (!own || own.seq >= e.seq) return failed(e.seq, `The cut #${auditN(e.seq)} (${auditWhen(e.ts)}) names message ${printable(e.ref)}, but the log never recorded it being posted before.`);
+    if (e.content != null && (e.content !== own.content || (e.target != null && e.target !== own.actor))) return failed(e.seq, `The cut #${auditN(e.seq)} (${auditWhen(e.ts)}) names message ${printable(e.ref)}, but not as the log recorded it being posted.`);
     cutRef = e.ref;
+    if (e.target != null && e.content != null) lines.set(e.target, Math.max(lines.get(e.target) ?? 0, own.seq));
+    else line = Math.max(line, own.seq);
   }
-  const cutSeq = cutRef ? (posted.get(cutRef) ?? since.posted.get(cutRef)).seq : 0;
   const keepMs = Number.isInteger(keepDays) && keepDays > 0 ? keepDays * 864e5 : 0;
   const expired = (e) => !!keepMs && Date.parse(e.ts) < Date.now() - keepMs + 3600e3; // hidden by the relay now, cut within the hour
   // retention drops the oldest first: a message posted after one the relay served is still held
@@ -2479,7 +2486,7 @@ function auditContent(events, held, { all, later = null, keepDays = 0 }) {
     const del = deletes.get(id);
     const name = `The ${e.type} ${printable(id)} (#${auditN(e.seq)}, ${auditWhen(e.ts)})`; // "The post m_… (#2, 20 Nov 14:01)"
     if (!m) {
-      if (e.seq <= cutSeq || expired(e)) out.notHeld++;
+      if (e.seq <= line || e.seq <= (lines.get(e.actor) ?? 0) || expired(e)) out.notHeld++;
       else if (!cutRef) {
         if (all || e.seq < oldest) out.notHeld++; // an older relay trimmed without a trace
         else out.hidden++;
