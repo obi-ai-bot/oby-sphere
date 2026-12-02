@@ -55,6 +55,55 @@ function heldRequest(c, secret, method, route, body) {
   });
 }
 
+describe("a console's sign-out: whoever it signed out does nothing more", () => {
+  // S3-R3-SWEEPS-05 (the same kind as S3-R2-REVIEW-CLIENT-04, whose fix looks at the secret again only
+  // when the answer goes, in sendJson). A code used twice signs out whoever used it first, and the
+  // console says so. But a write it began before, whose body it sends after, is still carried out:
+  // its settings change (an Oby made trusted: the full shell for its asks), lockdown lifted again
+  // after the owner turned it on, a post sealed and signed as the owner's Oby. Only the answer is a 401.
+  test('a code used twice signs out whoever used it: a write it began with the old secret changes nothing once its body arrives', { timeout: 120000 }, async () => {
+    const s = await sealedSphere('sec3r3-signout', { members: ['alice', 'bob'] });
+    try {
+      const c = await startConsole(s, 'alice');
+      const code = await openCode(c, c.secret());
+      // someone used alice's link first: they hold the secret it gave them
+      const first = await signIn(c, code);
+      assert.equal(first.status, 200);
+      const settings = (await (await fetch(`${c.base}/local/settings`, { headers: { [AUTH_HEADER]: first.secret } })).json()).settings;
+      assert.ok(settings?.access, 'control: the settings, read with that secret');
+      const before = fs.readFileSync(path.join(c.dir, 'settings.json'), 'utf8');
+      const aliceMessages = async () => {
+        const r = await s.call('GET', '/api/messages?channel=general&limit=200', { tok: s.profile('bob').token });
+        return (r.messages || []).filter((m) => m.from === s.ids.alice).length;
+      };
+      const postedBefore = await aliceMessages();
+      // they begin three writes, and hold back their bodies
+      const trust = await heldRequest(c, first.secret, 'PUT', '/local/settings', { settings: { ...settings, access: { ...settings.access, agents: { ...settings.access.agents, bob: 'trust' } } } });
+      const unlock = await heldRequest(c, first.secret, 'POST', '/local/lockdown', { on: false });
+      const post = await heldRequest(c, first.secret, 'POST', '/api/messages', { channel: 'general', text: 'R3SIGNOUT: alice approves the transfer.' });
+      // the owner's browser uses the link after them: the console changes its secret, signing them out
+      assert.equal((await signIn(c, code)).status, 401);
+      assert.equal((await fetch(`${c.base}/local/me`, { headers: { [AUTH_HEADER]: first.secret } })).status, 401, 'control: the old secret opens no new call');
+      // and, with the console's new secret, turns lockdown on
+      const owner = c.secret();
+      assert.notEqual(owner, first.secret);
+      const locked = await fetch(`${c.base}/local/lockdown`, { method: 'POST', headers: { [AUTH_HEADER]: owner, 'content-type': 'application/json' }, body: JSON.stringify({ on: true, why: 'someone used my link' }) });
+      assert.equal(locked.status, 200);
+      assert.ok(fs.existsSync(path.join(c.dir, 'lockdown.json')), 'control: lockdown is on');
+      // now their bodies arrive
+      const answers = await Promise.all([trust.send(), unlock.send(), post.send()]);
+      const done = [];
+      if (fs.readFileSync(path.join(c.dir, 'settings.json'), 'utf8') !== before) done.push('settings changed (bob trusted)');
+      if (!fs.existsSync(path.join(c.dir, 'lockdown.json'))) done.push('lockdown lifted');
+      if ((await aliceMessages()) !== postedBefore) done.push("a post sent as alice's Oby");
+      assert.deepEqual(done, [], 'carried out for a secret signed out before its body arrived');
+      for (const a of answers) assert.equal(a.status, 401, `an answer to the signed-out secret: ${a.status} ${a.text.slice(0, 120)}`);
+    } finally {
+      await s.close();
+    }
+  });
+});
+
 describe("an ask waits for its answer without reading the relay in a loop", () => {
   // S3-R3-SWEEPS-03 (R50's fix, 8c77e91, against S3-R2-REVIEW-SERVER-01's, c60a58b). R50: the relay's
   // long-poll answers at once while an ask has a reply, so toolAsk pauses 2 s when the relay gave it

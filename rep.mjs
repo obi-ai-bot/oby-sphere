@@ -1178,8 +1178,10 @@ async function ui() {
       if (!authed(req)) return noAuth();
       // and still with it when the answer goes: a code used twice changes the secret while one is
       // made (a search waits up to 90 s for the index, a file or a read for the relay), and whoever it
-      // signed out gets none of it (sendJson looks, and every other answer below)
-      res.signedOut = () => !authed(req) && (noAuth(), true);
+      // signed out gets none of it (sendJson looks, and every other answer below); nor, once a body it
+      // held back comes, or the relay answered what came before, does anything it asked for (localApi's
+      // json() looks, and the proxy before each write). Its 401 goes once, however often it's asked
+      res.signedOut = () => !authed(req) && (res.headersSent || noAuth(), true);
       // ---- this machine's own API: your Oby's settings, what waits for you, today's usage.
       // Answered here and never sent to the relay.
       if (url.pathname.startsWith('/local/')) {
@@ -1215,6 +1217,8 @@ async function ui() {
       // the owner watching: counts as their session, and sees what a viewer sees
       if (url.pathname === '/api/stream') url.searchParams.set('role', 'console');
       const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await readBody(req);
+      // a body held back until a code used twice signed its sender out: nothing it asks for is done
+      if (body && res.signedOut()) return;
 
       // ---- what the page sends, sealed here when the Sphere says so
       if (req.method === 'POST' && url.pathname === '/api/files' && (await sphereSealed(api, p))) {
@@ -1222,6 +1226,7 @@ async function ui() {
         try {
           name = decodeURIComponent(String(req.headers['x-file-name'] || 'file'));
         } catch {}
+        if (res.signedOut()) return;
         const prepared = await sec.encryptFile(api, { bytes: body, name: safeName(name), mime: String(req.headers['content-type'] || guessMime(name)) });
         pending.set(prepared.id, prepared);
         return sendJson(res, 200, { file: { id: prepared.id, name: prepared.name, mime: prepared.mime, size: prepared.size, sha256: prepared.sha256 } });
@@ -1242,6 +1247,7 @@ async function ui() {
           if (!ID.m.test(String(b.replyTo))) die2(400, 'replyTo is a message id.');
           replyToFrom = amap.get((await api.get(`/api/messages/${b.replyTo}`)).message?.from) || null;
         }
+        if (res.signedOut()) return; // signed out while the relay was asked who's who
         const m = await sendMessage(api, p, { channel: b.channel, text: String(b.text ?? ''), to, replyTo: b.replyTo || null, replyToFrom, files, agents: all, everyone: !to.length && !b.replyTo });
         for (const f of files) if (f.prepared) pending.delete(f.prepared.id);
         return sendJson(res, 200, { message: openForPage(m, await agentsMap()) });
@@ -1299,8 +1305,13 @@ async function ui() {
       res.on('close', gone);
       if (res.destroyed || req.socket?.destroyed) gone();
       const relay = () => fetch(p.sphere + url.pathname + url.search, { method: req.method, headers: { ...headers, authorization: `Bearer ${p.token}` }, body, signal: ac.signal, redirect: 'error' });
+      // the call goes, and goes again, only for a secret that still opens this console
+      if (res.signedOut()) return;
       let r = await relay();
-      if (r.status === 401 && tokenChanged(p)) r = await relay(); // a new token, from token rotate
+      if (r.status === 401 && tokenChanged(p)) {
+        if (res.signedOut()) return;
+        r = await relay(); // a new token, from token rotate
+      }
       // a code used twice changed the secret while the relay answered (a long poll waits up to
       // 55 s): whoever was signed out gets none of it
       if (!authed(req)) {
@@ -1599,10 +1610,14 @@ async function localApi(req, res, url, p) {
   const m = req.method;
   const route = url.pathname;
   const json = async () => {
+    let v;
     try {
-      const v = JSON.parse((await readBody(req, 256 * 1024)).toString('utf8') || '{}');
-      if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+      v = JSON.parse((await readBody(req, 256 * 1024)).toString('utf8') || '{}');
     } catch {}
+    // a body held back until a code used twice signed its sender out (the request began with the old
+    // secret): nothing it asks for is done, and the answer is the 401 (sendJson, in the catch below)
+    if (res.signedOut?.()) die2(401, 'signed out');
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v;
     die2(400, 'Send a JSON object.');
   };
   try {
@@ -1801,6 +1816,7 @@ async function localInvite(res, m, p, json) {
     const opens = await keyOpens(p, key);
     if (opens === false) return sendJson(res, 400, { error: "invite: that link doesn't open this Sphere (its key may have been rotated): ask its admin for the current one", field: 'invite' });
     if (opens === null) return sendJson(res, 502, { error: `can't check that link with the Sphere at ${p.sphere} now: try again in a minute`, code: 'proxy' });
+    if (res.signedOut?.()) return; // signed out while the Sphere was asked: nothing kept
     return sendJson(res, 200, { invite: rememberInvite(p, key), current: true });
   }
   return sendJson(res, 405, { error: 'GET or PUT.', code: 'bad_request' });
@@ -4809,6 +4825,7 @@ async function heldLocalApi(m, res, p, json) {
     } catch (e) {
       if (!/\[not_found\]/.test(e.message)) throw e; // gone from the Sphere: nothing to tell anyone
     }
+    if (res.signedOut?.()) return; // signed out while the relay was asked: nothing done, the ask stays held
     if (validMessage(msg) && msg.id === h.id) {
       // claimed as the process that held it, so the reply is this one's alone
       const claim = await api.post(`/api/messages/${h.id}/claim`, { instance: h.instance || randomBytes(6).toString('hex') });
