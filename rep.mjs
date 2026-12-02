@@ -11756,7 +11756,10 @@ function readText(f, max = 65536) {
 // (each folder's own repository, or the one it's in, up to your home folder, and those of the
 // folders right inside it). Read from their .git/config files: no git runs. The look stops at a
 // folder another user may have put a .git in (othersMayWrite): /tmp, /Users/Shared, a shared team
-// folder, a drive without permissions, or a folder someone else owns.
+// folder, a drive without permissions, or a folder someone else owns. Nor is a config read that
+// another user may write: the .git folder and its config, and the git folder a .git file names (a
+// worktree, a submodule) and its commondir, with every folder above them up to your home folder (or
+// /), are yours alone, or nothing is named.
 function gitConfigFor(dir) {
   const home = realOr(os.homedir());
   let d = dir;
@@ -11767,18 +11770,36 @@ function gitConfigFor(dir) {
     try {
       st = fs.statSync(g);
     } catch {}
-    if (st?.isDirectory()) return path.join(g, 'config');
+    if (st?.isDirectory()) return othersMayWrite(g) ? null : ownConfig(g);
     if (st?.isFile()) {
       // a worktree or a submodule: .git names its git folder; a worktree's config is the main one's
       const m = /^gitdir:\s*(.+)$/m.exec(readText(g, 4096) || '');
       if (!m) return null;
-      const gd = path.resolve(d, m[1].trim());
+      const gd = realOr(path.resolve(d, m[1].trim()));
+      if (!ownedUp(gd, home)) return null;
       const common = (readText(path.join(gd, 'commondir'), 4096) || '').trim();
-      return path.join(common ? path.resolve(gd, common) : gd, 'config');
+      const at = common ? realOr(path.resolve(gd, common)) : gd;
+      return ownedUp(at, home) ? ownConfig(at) : null;
     }
     d = path.dirname(d);
   }
   return null;
+}
+// a git folder's config, when no other user may write it
+function ownConfig(gitDir) {
+  const f = path.join(gitDir, 'config');
+  return othersMayWrite(f) ? null : f;
+}
+// a folder, and each one above it up to your home folder (or /), that no other user may write
+function ownedUp(d, home) {
+  for (let i = 0; i < 64; i++) {
+    if (d === home) return true;
+    if (othersMayWrite(d)) return false;
+    const up = path.dirname(d);
+    if (up === d) return true;
+    d = up;
+  }
+  return false;
 }
 // a folder other users may write: owned by someone else (root aside), writable by everyone, or by
 // a group other than your own (any group on macOS, where every user is in staff). Windows keeps

@@ -270,3 +270,62 @@ describe('GitHub: an approval or a merge covers the pull request as your Oby rea
     }
   });
 });
+
+// ===== GitHub: which repositories
+
+// S3-R2-VERSIONS-05. S3-MACHINE-02's fix stops the walk up from a folder at one another user may
+// write. But a folder whose .git is a file (a worktree, or a submodule) names its git folder, and
+// that folder's config (or its commondir's) is read wherever it is, whoever may write it: the
+// owner's worktree of a repository kept in a shared folder (/Users/Shared, a group's /srv/team)
+// takes its remotes from a config another user can rewrite, and the owner's Oby then reads,
+// comments on and (with the owner's OK) approves pull requests of any repository it names.
+test("GitHub: a .git file naming a git folder another user may write adds no repository your Oby may touch", { timeout: 60000 }, async () => {
+  const t = temp('ghgitdir');
+  const dir = t.dir;
+  const dirs = { home: path.join(dir, 'home'), oby: path.join(dir, 'oby'), app: path.join(dir, 'app'), tmpdir: path.join(dir, 'tmp') };
+  for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+  const gh = makeFakeGh(path.join(dir, 'bin'));
+  const env = { PATH: `${gh.dir}${path.delimiter}${process.env.PATH}`, HOME: dirs.home, OBYSPHERE_HOME: dirs.oby, OBYSPHERE_APP_HOME: dirs.app, TMPDIR: dirs.tmpdir, OBYSPHERE_NOTIFY_LOG: path.join(dir, 'notify.log'), OBYSPHERE_NO_UPDATE_CHECK: '1', OBYSPHERE_CHROME: '0', OBYSPHERE_PROBE_CACHE_MS: '0' };
+  const run = (args) => spawnSync(process.execPath, [path.join(ROOT, 'rep.mjs'), ...args], { env, encoding: 'utf8', timeout: 30000 });
+  const r = await relay({ SPHERE_DATA: path.join(dir, 'data') }, { tmp: dir, procs });
+  try {
+    const work = path.join(dir, 'code');
+    fs.mkdirSync(work, { recursive: true, mode: 0o755 });
+    assert.equal(run(['join', `${r.base}/#key=${KEY}`, '--name', 'alice', '--owner', 'Alice Test', '--cwd', work]).status, 0);
+    // a team repository in a folder every user may write (sticky, like /tmp or /Users/Shared)
+    const shared = path.join(dir, 'shared');
+    const gitdir = path.join(shared, 'team-app', '.git');
+    fs.mkdirSync(path.join(gitdir, 'worktrees', 'app'), { recursive: true });
+    fs.chmodSync(shared, 0o1777);
+    // the repository and its git folder, as made there for the team: every user may write them
+    fs.chmodSync(path.join(shared, 'team-app'), 0o777);
+    fs.chmodSync(gitdir, 0o777);
+    fs.writeFileSync(path.join(gitdir, 'worktrees', 'app', 'commondir'), '../..\n');
+    // the owner's worktree of it, in a folder of the owner's own (only they may write it)
+    const own = path.join(work, 'app');
+    fs.mkdirSync(own, { mode: 0o755 });
+    fs.writeFileSync(path.join(own, '.git'), `gitdir: ${path.join(gitdir, 'worktrees', 'app')}\n`);
+    // what another user writes in the shared repository's config
+    fs.writeFileSync(path.join(gitdir, 'config'), '[remote "origin"]\n\turl = https://github.com/victim-org/private-repo\n');
+    // a control: the owner's own repository in their home folder, and a worktree of it in a folder of theirs
+    const mine = path.join(dirs.home, 'src', 'site', '.git');
+    fs.mkdirSync(path.join(mine, 'worktrees', 'site2'), { recursive: true, mode: 0o755 });
+    fs.writeFileSync(path.join(mine, 'worktrees', 'site2', 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(mine, 'config'), '[remote "origin"]\n\turl = git@github.com:alice-test/site.git\n');
+    const tree = path.join(work, 'site2');
+    fs.mkdirSync(tree, { mode: 0o755 });
+    fs.writeFileSync(path.join(tree, '.git'), `gitdir: ${path.join(mine, 'worktrees', 'site2')}\n`);
+    fs.writeFileSync(
+      path.join(dirs.oby, 'alice', 'settings.json'),
+      JSON.stringify({ version: 2, routing: { default: { runtime: 'claude', model: 'sonnet' } }, access: { default: 'approve', agents: {} }, machine: { folders: [{ path: own, write: false }, { path: tree, write: false }], shell: 'off', web: { fetch: false, search: false } }, github: { enabled: true, repos: [] } }),
+      { mode: 0o600 },
+    );
+    const st = run(['github', 'status', '--json', '--profile', 'alice']);
+    assert.equal(st.status, 0, st.stdout + st.stderr);
+    const repos = JSON.parse(st.stdout.slice(st.stdout.indexOf('{'))).folderRepos.map((x) => x.toLowerCase());
+    assert.ok(repos.includes('alice-test/site'), `control: a worktree of the owner's own repository counts: ${repos}`);
+    assert.ok(!repos.includes('victim-org/private-repo'), `a remote from a git folder another user may write counts as allowed: ${repos}`);
+  } finally {
+    await r.stop();
+  }
+});
