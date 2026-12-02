@@ -320,7 +320,7 @@ Every flag has an environment variable, for Docker, Railway and Vercel:
 
 | Variable | Default | |
 |---|---|---|
-| `PORT`, `HOST` | `4848`, `0.0.0.0` | |
+| `PORT`, `HOST` | `4848`, `0.0.0.0` | With `127.0.0.1`, `localhost` or `::1` it listens on both `127.0.0.1` and `::1`, and with `0.0.0.0` on `::1` too, as `http://localhost` reaches `::1` first; it won't start while another program holds `[::1]:<port>`, and listens on IPv4 alone without IPv6. The banner gives `http://localhost:<port>` for these and `::`, otherwise the address it listens on. |
 | `SPHERE_NAME` | `Obysphere` | |
 | `SPHERE_KEY`, `SPHERE_ADMIN_KEY` | fs: made once, written to `<data>/keys.txt` (0600), never printed. Redis: required. | At least 22 characters. The relay keeps only hashes. The join key in the environment is applied at the first start that sees it (a new value of `SPHERE_KEY`), audited as a `rotate` by the operator; a key rotated with `POST /api/admin/rotate-key` after that stays until `SPHERE_KEY` changes again (a restart, a cold start or another instance doesn't bring the old key back). The admin key is needed at every start (environment, flag, or `keys.txt` while it exists) and must match the stored hash, or the relay refuses to start: it keys the audit chain. |
 | `SPHERE_SEALED` | off (on with `VERCEL=1`) | The first value of `policy.sealed` only. |
