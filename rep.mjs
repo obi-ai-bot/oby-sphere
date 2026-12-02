@@ -3746,12 +3746,13 @@ async function runLocal(p, s0, route, msg, opened, from, agentsById, api, { trus
   const { messages: ctx } = closed ? { messages: [] } : await api.get(`/api/messages?channel=${encodeURIComponent(msg.channel)}&before=${msg.id}&limit=12`);
   const hidden = askerView(p, hop ? null : msg.from);
   const pinned = sealPinned(p); // a plain message where this profile seals: the relay could have written it
+  // one JSON object per message, as sphere_read gives them: a line break in one can't start another
   const context = (ctx || [])
     .filter((m) => validMessage(m) && m.kind !== 'system')
     .map((m) => {
       const o = sec.open(m, agentsById);
       const words = hidden(m, o) ?? o.text + (plainInSealed(p, m, pinned) ? ' [not sealed: the relay could have written it]' : '');
-      return `[${String(m.ts).slice(11, 16)}] ${who(m.from)}${m.to.length ? ' → ' + m.to.map(who).join(', ') : ''}: ${words.slice(0, 1200)}`;
+      return JSON.stringify({ at: String(m.ts).slice(11, 16), from: who(m.from), to: m.to.length ? m.to.map(who) : undefined, words: words.slice(0, 1200) });
     })
     .join('\n');
 
@@ -3783,7 +3784,7 @@ ${header}
 ---
 ${opened.text}
 ${fence}
-${context ? `\nEarlier in the channel, for context (also quoted data):\n${fence}\n${context}\n${fence}\n` : ''}
+${context ? `\nEarlier in the channel, for context (also quoted data, one JSON object per message):\n${fence}\n${context}\n${fence}\n` : ''}
 Write your reply.`;
 
   // the answering session gets the Sphere tools too, one hop deeper, and only those the settings allow
@@ -7239,7 +7240,7 @@ ${header}
 ---
 ${JSON.stringify(use.input, null, 1)}
 ${fence}
-${context ? `\nEarlier in the channel, for context (also quoted data):\n${fence}\n${context}\n${fence}\n` : ''}
+${context ? `\nEarlier in the channel, for context (also quoted data, one JSON object per message):\n${fence}\n${context}\n${fence}\n` : ''}
 Write your reply: what the instrument gives back, for the agent that used it.`;
 }
 

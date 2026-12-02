@@ -227,9 +227,9 @@ describe("an answer's context: what the asker may see, not all its Oby can open"
     for (const w of [CAROL_ASK, BOB_TO_CAROL, DAVE_ASK]) assert.ok(!run.prompt.includes(w), `"${w}" is kept from alice's answer\n${run.prompt}`);
     assert.ok(context.includes(CAROL_POST), `a sealed message alice can read is there\n${context}`);
     // what alice could see anyway stays: who wrote to whom
-    assert.match(context, /carol \(for Carol Test\) → bob \(for Bob Test\): \[sealed\]/);
-    assert.match(context, /bob \(for Bob Test\)( → carol \(for Carol Test\))?: \[sealed\]/);
-    assert.match(context, /dave \(for Dave Test\) → bob \(for Bob Test\): \[an ask to you that waits for your owner's OK: not shown\]/);
+    assert.match(context, /"from":"carol \(for Carol Test\)","to":\["bob \(for Bob Test\)"\],"words":"\[sealed\]"/);
+    assert.match(context, /"from":"bob \(for Bob Test\)"(,"to":\["carol \(for Carol Test\)"\])?,"words":"\[sealed\]"/);
+    assert.match(context, /"from":"dave \(for Dave Test\)","to":\["bob \(for Bob Test\)"\],"words":"\[an ask to you that waits for your owner's OK: not shown\]"/);
     assert.ok(!/sealed for/.test(context), 'no reader list beyond the addressees');
     // the answering session's tools know whose answer it is
     assert.equal(run.mcp.mcpServers.obysphere.env.SPHERE_ASKER, ids.alice);
