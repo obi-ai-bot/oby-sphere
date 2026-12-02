@@ -130,6 +130,8 @@ const roots = () => (rootIds ??= new Set([PROFILES && path.resolve(PROFILES), pa
 // [path, id] of the nearest folder a path is in that's there (the path itself, a folder) and each
 // one up to /; and `below`, the names from that folder down to the path (a file's own, and those of
 // folders not made yet: what isn't there is inside whatever it's under)
+// (each folder's own walk up is kept: a command over many files of one project walks a few)
+const upFrom = new Map(); // folder id -> [path, id] of it and each one up to /
 function foldersUp(p) {
   const out = [];
   const below = [];
@@ -140,9 +142,15 @@ function foldersUp(p) {
     s = statOf((d = path.dirname(d)));
   }
   for (; s && out.length < 256; s = statOf((d += path.sep + '..'))) {
-    if (idOf(s) === out.at(-1)?.[1]) break;
-    out.push([d, idOf(s)]);
+    const id = idOf(s);
+    if (id === out.at(-1)?.[1]) break;
+    if (upFrom.has(id)) {
+      out.push(...upFrom.get(id));
+      break;
+    }
+    out.push([d, id]);
   }
+  for (let i = 0; i < out.length && !upFrom.has(out[i][1]); i++) upFrom.set(out[i][1], out.slice(i));
   out.below = below;
   return out;
 }
@@ -411,8 +419,9 @@ function touchesProfiles(text, cwd) {
     }
   }
   if (named && fromAbove) return true;
-  // read where a link leads: a few at most, so a command can't be made too long to judge in time
-  if (links.size > 64 || paths.size > 256) return true;
+  // read where a link leads: a few at most, and other paths by the thousand (a command over a
+  // project's files), so a command can't be made too long to judge in time
+  if (links.size > 64 || paths.size > 4096) return true;
   return [...links].some(([abs, named]) => (named || fs.existsSync(abs)) && closed(abs)) || [...paths].some((abs) => closed(abs));
 }
 

@@ -75,6 +75,20 @@ describe("sec3 round 2, client fixes: the plugin's guard", () => {
       if (!denied(call, vars)) passed.push(JSON.stringify(call.tool_input).slice(0, 160));
     assert.deepEqual(passed, [], 'written in the profiles folder by its other full path');
   });
+
+  // S3-R2-REVIEW-CLIENT-05 (a regression from S3-OLDFIXES-09's fix). To follow every other spelling
+  // of a profile's file in a command, the fix looks at each word with a `/` on the disk, at most 256
+  // of them, and refuses a command with more as touching the Oby's own files. A command over a long
+  // list of the project's own files names no profile at all.
+  test("a command over many of the project's own files, none of them a profile's, isn't refused as touching the Oby's files", () => {
+    const home = path.join(tmp, 'home-many');
+    fs.mkdirSync(path.join(home, '.obysphere', 'alice'), { recursive: true });
+    const vars = { HOME: home };
+    const files = Array.from({ length: 300 }, (_, i) => `src/part${i}/index.js`);
+    for (const command of [`npx prettier --write ${files.join(' ')}`, `git add ${files.join(' ')}`]) assert.ok(!denied({ tool_name: 'Bash', tool_input: { command } }, vars), command.slice(0, 60));
+    // control: a profile's file among them is still refused
+    assert.ok(denied({ tool_name: 'Bash', tool_input: { command: `git add ${files.slice(0, 10).join(' ')} ~/.obysphere/alice/profile.json` } }, vars), 'control');
+  });
 });
 // a file sealed as rep.mjs seals one (AES-256-GCM, its key in the message): { bytes, key }
 function sealFile(text) {
