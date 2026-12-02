@@ -248,6 +248,26 @@ describe('a look in the console', () => {
     assert.deepEqual(Object.keys(none), []);
   });
 
+  test('a dark rock keeps a light edge and a halo, so it shows on a dark page; a light one needs neither', () => {
+    const pic = (stone, tone) => run(PICS, 'obyPic({ id: "a_1", look: L }, 30)', { L: { ...ROCK_LOOK, stone, tone, cover: 'bare', top: 'none' } }, LOOK);
+    for (const [stone, tone] of [['obsidian', 0], ['lava', 0], ['marble', 2], ['basalt', 0]]) {
+      const p = pic(stone, tone);
+      assert.match(p, /<path d="M[^"]+" fill="#fff" opacity="0\.14" filter="url\(#rk\w+s\)"\/><g filter=/, `${stone}: a halo behind it`);
+      assert.match(p, /stroke="#fff" stroke-opacity="\.22"/, `${stone}: an edge`);
+    }
+    for (const [stone, tone] of [['granite', 0], ['marble', 0], ['jade', 1]]) assert.doesNotMatch(pic(stone, tone), /stroke-opacity="\.22"|opacity="0\.14" filter/, stone);
+  });
+
+  test('in a conversation each Oby’s rock is big, in a gutter beside its words, once for a run of its messages', () => {
+    const m = fnSource('messageHtml');
+    assert.match(m, /const pic = cont \? '' : `<span class="room-pic">\$\{picture\(a, 44\)\}<\/span>`;/);
+    assert.match(m, /\$\{pic\}\$\{by\}/);
+    assert.doesNotMatch(m, /peer-by">\$\{picture/, 'not a small one beside its name');
+    const page = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+    assert.match(page, /\.msg\.is-oby \{ display: grid; grid-template-columns: 44px minmax\(0, 1fr\);/);
+    assert.match(page, /<span class="pic">\$\{picture\(a, 52\)\}<\/span>/, 'the map’s are bigger too');
+  });
+
   test('every rock is lit, small ones too, with only their bigger marks', () => {
     const small = run(PICS, 'obyPic({ id: "a_1", look: L }, 22)', { L: { ...ROCK_LOOK, stone: 'granite', tone: 0 } }, LOOK);
     const big = run(PICS, 'obyPic({ id: "a_1", look: L }, 112)', { L: { ...ROCK_LOOK, stone: 'granite', tone: 0 } }, LOOK);

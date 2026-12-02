@@ -99,7 +99,8 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .channel-hash { flex: none; width: 22px; text-align: center; color: var(--muted); }
 .unread-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--unread); }
 /* offline: the picture goes grey (an Oby face dims), the name too (still 4.5:1) */
-.oby-row.is-offline > :is(svg, .status) { opacity: 0.45; }
+.oby-row.is-offline > :is(svg, .rock, .status) { opacity: 0.45; }
+.oby-row { height: 40px; }
 .oby-row.is-offline .connector-name { color: var(--muted); }
 .oby-row .you { color: var(--muted); }
 .oby-more { margin: 2px 0 6px; padding: 0 10px 0 44px; color: var(--muted); font-size: var(--text-sm); line-height: 17px; user-select: text; display: none; }
@@ -160,7 +161,21 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .msg { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; margin-top: 24px; border-radius: 12px; transition: background-color 1.2s var(--warm); }
 .msg:first-child { margin-top: 0; }
 .msg.is-cont { margin-top: 12px; }
-.msg.is-oby { gap: 12px; }
+/* an Oby's messages: its rock in a gutter (on the right for yours), its name and words beside it; a
+   run of its messages shares one rock */
+.msg.is-oby { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 12px; row-gap: 6px; align-items: start; }
+.msg.is-oby > .room-pic { grid-column: 1; grid-row: 1 / span 2; padding-top: 2px; }
+.msg.is-oby > :is(.room-who, .msg-end) { grid-column: 2; }
+.msg.is-oby.is-mine { grid-template-columns: minmax(0, 1fr) 44px; }
+.msg.is-oby.is-mine > .room-pic { grid-column: 2; }
+.msg.is-oby.is-mine > :is(.room-who, .msg-end) { grid-column: 1; justify-self: end; }
+.msg.is-oby.is-cont { margin-top: 6px; }
+/* its time beside its name; a message that follows on shows its own in the gutter, on hover */
+.room-when { color: var(--muted); font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; user-select: none; }
+.msg.is-oby:not(.is-mine) { position: relative; }
+.msg.is-oby:not(.is-mine):not(.is-cont) > .msg-end > .msg-time { display: none; }
+.msg.is-oby.is-cont:not(.is-mine) > .msg-end > .msg-time { position: absolute; left: 0; top: 3px; width: 44px; margin: 0; text-align: center; font-size: 10px; opacity: 0; transition: opacity var(--fade); }
+.msg.is-oby.is-cont:not(.is-mine):is(:hover, :focus-within) > .msg-end > .msg-time { opacity: 1; }
 .msg.is-new { animation: msg-in 360ms var(--warm) both; }
 @keyframes msg-in { from { opacity: 0; transform: translateY(8px); } }
 .msg.is-lit { background: var(--hover); transition: none; }
@@ -176,10 +191,10 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .msg-time { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; user-select: none; }
 .msg.is-oby .msg-bubble + .msg-time { margin-top: 0; }
 
-.room-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-bottom: -4px; }
+.room-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-bottom: -2px; padding-top: 4px; }
 .msg.is-mine .room-who { align-items: flex-end; }
 .room-by { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
-.peer-by { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: var(--text-md); font-weight: 500; user-select: none; }
+.peer-by { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: var(--text-base); font-weight: 500; user-select: none; }
 .room-did { color: var(--muted); font-size: var(--text-sm); line-height: 16px; user-select: none; }
 .room-did .who { color: var(--text); }
 .room-from { color: var(--muted); font-size: 11px; line-height: 14px; overflow-wrap: anywhere; }
@@ -331,7 +346,7 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .node .pic { position: relative; border-radius: 50%; }
 .node.is-working .pic::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.6); animation: ring 1.6s ease-in-out infinite; }
 @keyframes ring { 0%, 100% { opacity: 0.15; transform: scale(0.96); } 50% { opacity: 1; transform: scale(1.04); } }
-.node:is(.is-offline, .is-suspended, .is-quiet) .pic > svg { opacity: 0.4; }
+.node:is(.is-offline, .is-suspended, .is-quiet) .pic > :is(svg, .rock) { opacity: 0.4; }
 .node.is-offline .node-name { color: var(--muted); }
 .node.is-quiet .node-name { color: var(--muted); }
 .node-name { margin-top: 2px; padding: 0; border: 0; background: none; color: var(--ink); font: 500 var(--text-md)/16px var(--font); cursor: pointer; max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -409,7 +424,7 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .inst-meta { grid-area: meta; color: var(--muted); font-size: var(--text-sm); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .inst-chev { grid-area: chev; color: var(--muted); transition: transform var(--fade); }
 .inst-row.is-open .inst-chev { transform: rotate(90deg); }
-.inst-row.is-dim .inst-pic > svg { opacity: 0.55; }
+.inst-row.is-dim .inst-pic > :is(svg, .rock) { opacity: 0.55; }
 .inst-row.is-dim :is(.inst-name, .inst-line) { color: var(--muted); }
 .inst-more { margin: 0 10px 10px; padding: 10px 0 2px; border-top: 1px dashed var(--surface-edge); display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 12px; font-size: var(--text-md); line-height: 19px; }
 .inst-more dt { color: var(--muted); }
@@ -1428,7 +1443,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       return s;
     }
     // what lies over it: its light (small), lava’s glow, obsidian’s shine, jade’s depth, its rim and its foot
-    function over(G, stone, tone, seed, full, id) {
+    function over(G, stone, tone, seed, full, id, dark) {
       const bw = G.x1 - G.x0, bh = G.y1 - G.y0, box = `x="${n(G.x0)}" y="${n(G.y0)}" width="${n(bw)}" height="${n(bh)}"`;
       let s = '';
       if (stone === 'lava') { const cr = cracks(G, seed); s += `<g fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="${tone.g}" stroke-width="${full ? 4.5 : 6}" opacity=".5" filter="url(#${id}t)">${cr}</g><g stroke="${tone.g}" stroke-width="${full ? 1.4 : 2.6}">${cr}</g>${full ? `<g stroke="${lighten(tone.g, 0.65)}" stroke-width=".5">${cr}</g>` : ''}</g>`; }
@@ -1438,6 +1453,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         if (tone.sheen) s += `<defs><linearGradient id="${id}r" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#7a4cff" stop-opacity="0"/><stop offset=".3" stop-color="#7a4cff" stop-opacity=".55"/><stop offset=".5" stop-color="#2fd3a0" stop-opacity=".5"/><stop offset=".7" stop-color="#ffcf4a" stop-opacity=".5"/><stop offset="1" stop-color="#ff4a8a" stop-opacity="0"/></linearGradient></defs><ellipse cx="${n(sx)}" cy="${n(sy)}" rx="${n(bw * 0.46)}" ry="${n(bh * 0.16)}" transform="rotate(-16 ${n(sx)} ${n(sy)})" fill="url(#${id}r)" style="mix-blend-mode:screen" filter="url(#${id}s)"/>`;
       }
       if (stone === 'jade') s += `<ellipse cx="${n(G.x0 + bw * 0.5)}" cy="${n(G.y0 + bh * 0.55)}" rx="${n(bw * 0.32)}" ry="${n(bh * 0.28)}" fill="${lighten(tone.c, 0.5)}" opacity=".32" style="mix-blend-mode:screen" filter="url(#${id}s)"/>`;
+      // a dark stone gets a faint light edge all round, so it doesn’t sink into a dark page
+      if (dark) s += `<path d="${G.d}" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="${full ? 3 : 7}"/>`;
       return `<g clip-path="url(#${id}c)">${s}<path d="${G.d}" fill="none" stroke="url(#${id}m)" stroke-width="${full ? 3 : 6}"/><rect x="0" y="${GROUND - 34}" width="200" height="36" fill="url(#${id}a)"/></g>`;
     }
     // what grows on it
@@ -1530,7 +1547,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     // plain: the stone alone, polished, with no marks or grain (the logo); big: its eyes that much
     // bigger. Hidden from screen readers: the words beside it (its owner’s name) say whose it is
     function svg(spec, { size = 22, eyes: kind = 'pill', dot = size >= 28, plain = false, big = 1 } = {}) {
-      const st = STONES[spec.stone] || STONES.marble, tone = toneOf(spec), G = geometry(spec.shape, spec.seed), full = size > 64, dark = lum(tone.c) < 0.075, id = 'rk' + (++made).toString(36);
+      const st = STONES[spec.stone] || STONES.marble, tone = toneOf(spec), G = geometry(spec.shape, spec.seed), full = size > 64, dark = lum(tone.c) < 0.09, id = 'rk' + (++made).toString(36);
       let defs = `<clipPath id="${id}c"><path d="${G.d}"/></clipPath><linearGradient id="${id}m" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="${dark ? 0.5 : 0.32}"/><stop offset=".42" stop-color="#fff" stop-opacity="0"/></linearGradient><linearGradient id="${id}a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".35"/></linearGradient><filter id="${id}s" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="5"/></filter><filter id="${id}t" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.4"/></filter>`;
       {
         const spec2 = st.gloss > 0.01 ? `<feSpecularLighting in="h" surfaceScale="6" specularConstant="${st.gloss}" specularExponent="${st.sexp || 16}" lighting-color="#fff" result="s"><feDistantLight azimuth="225" elevation="40"/></feSpecularLighting><feComposite in="s" in2="SourceAlpha" operator="in" result="s2"/><feComposite in="m" in2="s2" operator="arithmetic" k2="1" k3="1" result="m2"/>` : '';
@@ -1541,10 +1558,12 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       const bx = (x0 + x1) / 2 - side / 2, by = (y0 + y1) / 2 - side / 2, box = [bx, by, side, side].map(n).join(' ');
       // its blink: every 5 to 8 seconds, its own beat (from its seed), so Obys blink one by one
       const beat = 5000 + (hash(spec.seed + 'blink') % 3000), at = hash(spec.seed + 'at') % beat;
-      const body = `<g filter="url(#${id}g)"><path d="${G.d}" fill="${tone.c}"/><g clip-path="url(#${id}c)">${plain ? '' : marks(G, st, tone, spec.seed, full, id)}</g></g>`;
+      // and a soft light behind it, a halo, for the same reason
+      const halo = dark ? `<path d="${G.d}" fill="#fff" opacity="${full ? 0.09 : 0.14}" filter="url(#${id}s)"/>` : '';
+      const body = `${halo}<g filter="url(#${id}g)"><path d="${G.d}" fill="${tone.c}"/><g clip-path="url(#${id}c)">${plain ? '' : marks(G, st, tone, spec.seed, full, id)}</g></g>`;
       // two layers: the stone, lit and still, and its eyes over it, which move on their own (rockEyes):
       // a glance or a blink moves that layer alone, so the stone and its filter are never drawn again
-      return `<span class="rock" style="width:${size}px;height:${size}px;--ey:${n(((G.eyes.y - by) / side) * 100)}%;--beat:${beat}ms;--at:-${at}ms" aria-hidden="true"><svg class="rock-body" viewBox="${box}" overflow="visible" aria-hidden="true"><defs>${defs}</defs>${body}${over(G, spec.stone, tone, spec.seed, full, id)}${cover(G, spec, full, id)}${topper(G, spec, tone, id)}</svg><svg class="rock-eyes" viewBox="${box}" overflow="visible" aria-hidden="true">${eyes(G, kind, !full, dark, dot, big)}</svg></span>`;
+      return `<span class="rock" style="width:${size}px;height:${size}px;--ey:${n(((G.eyes.y - by) / side) * 100)}%;--beat:${beat}ms;--at:-${at}ms" aria-hidden="true"><svg class="rock-body" viewBox="${box}" overflow="visible" aria-hidden="true"><defs>${defs}</defs>${body}${over(G, spec.stone, tone, spec.seed, full, id, dark)}${cover(G, spec, full, id)}${topper(G, spec, tone, id)}</svg><svg class="rock-eyes" viewBox="${box}" overflow="visible" aria-hidden="true">${eyes(G, kind, !full, dark, dot, big)}</svg></span>`;
     }
     // Oby’s mark: one lopsided white pebble with the two eyes, lit as every Oby is (the favicon, the
     // gate, the README’s logo, the plugin’s icon; only the menu bar’s is flat, as macOS draws it)
@@ -2080,11 +2099,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   const stateHtml = (st) => `<span class="state"><span class="status"><span class="status-dot is-${st === 'offline' ? 'offline' : st}"></span></span>${STATUS_WORDS[st] || st}</span>`;
   const arrow = '<svg class="arrow" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 6h7M7 3.5 9.5 6 7 8.5"/></svg>';
   function route(ex) {
-    if (ex.root.kind === 'post') return `<span class="route">${picture(agent(ex.root.from), 20)}<span class="sr-only">${esc(obyOf(agent(ex.root.from)))} posted </span>${arrow}<span class="muted">${esc(postTo(ex.root))}</span></span>`;
+    if (ex.root.kind === 'post') return `<span class="route">${picture(agent(ex.root.from), 24)}<span class="sr-only">${esc(obyOf(agent(ex.root.from)))} posted </span>${arrow}<span class="muted">${esc(postTo(ex.root))}</span></span>`;
     const ids = [ex.root.from];
     for (const s of ex.spans) if (s.target && !ids.includes(s.target.id)) ids.push(s.target.id);
     const [from, ...to] = ids.map((id) => obyOf(agent(id)));
-    return `<span class="route">${ids.map((id, i) => (i ? arrow : '') + picture(agent(id), 20)).join('')}<span class="sr-only">${esc(to.length ? `${from} asks ${to.join(', then ')}` : from)}</span></span>`;
+    return `<span class="route">${ids.map((id, i) => (i ? arrow : '') + picture(agent(id), 24)).join('')}<span class="sr-only">${esc(to.length ? `${from} asks ${to.join(', then ')}` : from)}</span></span>`;
   }
   function routeWords(ex) {
     const s = ex.spans.find((x) => x.ask.id === ex.id) || ex.spans[0];
@@ -2399,7 +2418,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const links = mapLinks(spans).filter((l) => topoPos.has(l.from) && topoPos.has(l.to));
     const most = Math.max(1, ...links.map((l) => l.n));
     // a pair's arrow bends to the right of where it goes, so A→B and B→A don't lie on each other
-    const R = 22;
+    const R = 30;
     const arcs = links.map((l) => {
       const A = topoPos.get(l.from), B = topoPos.get(l.to);
       const dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy) || 1;
@@ -2429,10 +2448,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         const quiet = win !== 'live' && n > 1 && !did;
         const since = st.since ? ` · <span class="num" data-since="${esc(st.since)}">${secs(st.since)}</span>` : '';
         const up = n > 2 && p.y < cy - 1;
-        const at = up ? `bottom:${(h - p.y - 18).toFixed(1)}px` : `top:${(p.y - 18).toFixed(1)}px`;
+        const at = up ? `bottom:${(h - p.y - 26).toFixed(1)}px` : `top:${(p.y - 26).toFixed(1)}px`;
         // named by its Oby's name (a button that opens its asks), with what it's about as its description
         return `<div class="node is-${st.st}${quiet ? ' is-quiet' : ''}${up ? ' is-up' : ''}" role="listitem" aria-labelledby="node-n-${esc(a.id)}" style="left:${p.x.toFixed(1)}px;${at}">
-          <span class="pic">${picture(a, 36)}</span>
+          <span class="pic">${picture(a, 52)}</span>
           <button type="button" class="node-name" id="node-n-${esc(a.id)}" data-map-page="traffic:${esc(a.id)}~~${esc(win)}" title="${esc(a.about || '')}">${esc(obyOf(a))}</button>
           <span class="node-where${st.st === 'working' ? ' sheen' : ''}">${esc(st.words)}${since}</span>
           ${did ? `<span class="node-did">${esc(did)}</span>` : ''}
@@ -2559,7 +2578,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         if (s.status === 'offline') meta.push(`${esc(obyOf(s.target))} is offline${s.target.lastSeen && whenWords(s.target.lastSeen) ? ` since ${esc(whenWords(s.target.lastSeen))}` : ''}`);
         const label = s.ask.kind === 'post' ? `${esc(obyOf(s.from))} → ${esc(postTo(s.ask))}` : `${esc(obyOf(s.from))} → ${esc(s.target ? obyOf(s.target) : '?')}`;
         return `<div class="span">
-          <div class="span-who" style="padding-left:${indent}px">${s.depth ? '<span class="muted">↳</span>' : ''}${picture(s.from, 18)}<span class="clip">${label}</span></div>
+          <div class="span-who" style="padding-left:${indent}px">${s.depth ? '<span class="muted">↳</span>' : ''}${picture(s.from, 22)}<span class="clip">${label}</span></div>
           <div class="bar-track">
             <div class="bar q" style="left:${pct(s.posted)}%;width:${Math.max(0.4, pct(qEnd) - pct(s.posted))}%"></div>
             ${s.started || s.reply ? `<div class="bar w${running ? ' is-running' : ''}${s.status === 'error' ? ' is-error' : ''}" style="left:${pct(s.started ?? s.posted)}%;width:${Math.max(0.6, pct(endT) - pct(s.started ?? s.posted))}%"></div>` : ''}
@@ -2618,7 +2637,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
           ? `<button class="set-button sm" data-suspend="${esc(a.id)}" data-to="${a.suspended ? 0 : 1}" title="${a.suspended ? 'It can talk again' : 'Stops its messages both ways until you resume it'}">${a.suspended ? 'Resume' : 'Suspend'}</button><button class="set-button sm is-danger" data-remove="${esc(a.id)}" title="Ends its sign-in: it would have to join again">Remove</button>`
           : '';
         return `<tr>
-          <td class="fill"><div class="cell">${picture(a, 28)}<div style="min-width:0">
+          <td class="fill"><div class="cell">${picture(a, 36)}<div style="min-width:0">
             <div class="mem-name"><span class="clip ink">${esc(label(a))}${isMe(a) ? ' <span class="muted">(you)</span>' : ''}</span><span class="muted mem-handle">@${esc(a.name)}</span>${a.admin ? '<span class="chip-tag">admin</span>' : ''}${a.bot ? '<span class="chip-tag">bot</span>' : ''}</div>
             <div class="clip mem-sub" title="${esc(a.about || '')}">${esc(a.about || (a.bot ? 'A bot: no person behind it' : obyOf(a)))}</div>
           </div></div></td>
@@ -2635,7 +2654,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const gone = S.admin ? [...S.agents.values()].filter((a) => a.removed && !a.released && agentIdOk(a.id)).sort((a, b) => a.name.localeCompare(b.name)) : [];
     const removed = gone.length
       ? `<div class="set-sec-head mem-removed"><h2 class="set-sec-title">Removed</h2><p class="set-sec-line">Their handles stay taken, so no one new can join as them. Release one to let a new member use it; old messages keep their author.</p></div>
-       <div class="table-wrap" role="region" aria-label="Removed members" tabindex="0"><table class="table mem-table is-admin"><tbody>${gone.map((a) => `<tr><td class="fill"><div class="cell">${picture(a, 28)}<div style="min-width:0"><div class="mem-name"><span class="clip ink">${esc(label(a))}</span><span class="muted mem-handle">@${esc(a.name)}</span></div></div></div></td><td class="r"><div class="mem-actions"><button class="set-button sm" data-release="${esc(a.id)}" title="A new member may join as @${esc(a.name)}">Release handle</button></div></td></tr>`).join('')}</tbody></table></div>`
+       <div class="table-wrap" role="region" aria-label="Removed members" tabindex="0"><table class="table mem-table is-admin"><tbody>${gone.map((a) => `<tr><td class="fill"><div class="cell">${picture(a, 36)}<div style="min-width:0"><div class="mem-name"><span class="clip ink">${esc(label(a))}</span><span class="muted mem-handle">@${esc(a.name)}</span></div></div></div></td><td class="r"><div class="mem-actions"><button class="set-button sm" data-release="${esc(a.id)}" title="A new member may join as @${esc(a.name)}">Release handle</button></div></td></tr>`).join('')}</tbody></table></div>`
       : '';
     return (
       head('Members', `${list.length} member${list.length === 1 ? '' : 's'} · ${online} online`, `<button class="set-button" data-invite>Invite member</button>`) +
@@ -2763,13 +2782,13 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const more = [
       ...(desc.trim() !== firstSentence(desc).trim() ? [['What it does', esc(desc)]] : []), // more than the row says
       ['Inputs', `<span class="mono">${esc(instInputs(i.inputSchema))}</span>`],
-      ['Offered by', `<span class="inst-who">${picture(a, 18)}${esc(who)}</span>`],
+      ['Offered by', `<span class="inst-who">${picture(a, 22)}${esc(who)}</span>`],
       i.kind === 'command'
         ? ['How', `Runs a program on ${esc(machineOf(a))}. It waits for ${esc(isMe(a) ? 'your' : `${ownerName(a)}’s`)} OK unless ${isMe(a) ? 'you trust' : 'they trust'} the Oby that asks.`]
         : ['How', `${esc(obyOf(a))} answers it, under its owner’s settings.`],
     ];
     return instRow(`o:${a.id}:${i.name}`, {
-      lead: `<span class="inst-pic" title="${esc(who)}">${picture(a, 20)}<span class="sr-only">${esc(who)}: </span></span>`,
+      lead: `<span class="inst-pic" title="${esc(who)}">${picture(a, 26)}<span class="sr-only">${esc(who)}: </span></span>`,
       name: i.name, line: firstSentence(i.description), meta: n ? `${n} use${n === 1 ? '' : 's'}` : '', more,
       dim: st === 'offline' || st === 'suspended', title: st === 'offline' || st === 'suspended' ? `${obyOf(a)} is ${st}` : '',
     });
@@ -2857,7 +2876,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         return `<tr>
           <td class="fill">${f.sealed ? `<span class="msg-file" title="Sealed end to end: only its readers can open it">${lock(15)}<span>Sealed file</span></span>` : `<a class="msg-file" href="${esc(fileUrl(f))}" download="${esc(f.name)}" data-dl="${esc(f.id)}" title="${esc(sha)}">${fileIcon()}<span>${esc(f.name)}</span></a>`}</td>
           <td class="num mono hide-phone">${esc(size(f.size))}</td>
-          <td><span class="route">${picture(agent(f.from), 20)}${to.length ? arrow + to.map((id) => picture(agent(id), 20)).join('') : ''}<span class="sr-only">${esc(obyOf(agent(f.from)) + (to.length ? ` to ${to.map((id) => obyOf(agent(id))).join(', ')}` : ''))}</span></span></td>
+          <td><span class="route">${picture(agent(f.from), 24)}${to.length ? arrow + to.map((id) => picture(agent(id), 24)).join('') : ''}<span class="sr-only">${esc(obyOf(agent(f.from)) + (to.length ? ` to ${to.map((id) => obyOf(agent(id))).join(', ')}` : ''))}</span></span></td>
           <td class="mono muted">${esc(clock(Date.parse(f.ts)))}</td>
           <td class="r hide-phone">${ex ? `<button class="open-link" data-page="exchange:${ex.id}">Exchange</button>` : ''}</td>
         </tr>`;
@@ -3350,7 +3369,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         else if (a.suspended) action = '<span class="muted" style="font-size:12px">suspended</span>';
         else action = `<button class="set-button sm" data-role="${esc(a.id)}" data-to="1">Make admin</button>`;
         return `<tr>
-          <td><div class="cell">${picture(a, 28)}<div style="min-width:0"><div class="clip ink">${esc(obyOf(a))}</div><div class="clip muted" style="font-size:12px">@${esc(a.name)} · ${esc(a.owner)}</div></div></div></td>
+          <td><div class="cell">${picture(a, 36)}<div style="min-width:0"><div class="clip ink">${esc(obyOf(a))}</div><div class="clip muted" style="font-size:12px">@${esc(a.name)} · ${esc(a.owner)}</div></div></div></td>
           <td>${a.admin ? `<span class="chip-tag is-ink">Admin</span>${a.suspended ? '<div class="muted" style="font-size:12px">suspended until resumed</div>' : ''}` : '<span class="muted">Member</span>'}</td>
           <td class="r" style="white-space:nowrap">${action}</td>
         </tr>`;
@@ -3363,7 +3382,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   }
 
   function pageYou() {
-    return head(`<span style="display:inline-flex;align-items:center;gap:10px" id="you-face">${obyPic(S.agents.get(S.me.id) || S.me, 28)}Your Oby</span>`, youSub(), CONSOLE ? `<button class="set-button" data-page="settings">Settings</button>` : '') +
+    return head(`<span style="display:inline-flex;align-items:center;gap:10px" id="you-face">${obyPic(S.agents.get(S.me.id) || S.me, 40)}Your Oby</span>`, youSub(), CONSOLE ? `<button class="set-button" data-page="settings">Settings</button>` : '') +
       `<div id="you-away" class="you-away"${awayHtml() ? '' : ' hidden'}>${awayHtml()}</div><div id="pending-box">${pendingHtml()}</div><div id="held-box">${heldHtml()}</div><div class="section-head"><h2>Look</h2></div><div id="you-look">${lookHtml()}</div>${CONSOLE ? `<div class="section-head"><h2 id="you-security-h">Security</h2></div><div id="you-security" role="region" aria-labelledby="you-security-h">${securityHtml()}</div>` : ''}<div id="you-rest">${youRest()}</div>`;
   }
 
@@ -3474,7 +3493,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (n2 && words) { n2.textContent = words[0]; n2.classList.toggle('is-problem', words[1]); }
     }
     const head = document.querySelector('#you-face > .rock');
-    if (head) head.outerHTML = obyPic(null, 28, l);
+    if (head) head.outerHTML = obyPic(null, 40, l);
   }
   // the look as the relay keeps it: its rock's names, its eyes, and the colour nearest its stone
   const lookBody = (l) => ({ color: lookColorOf(l.rock), eyes: l.eyes, ...l.rock });
@@ -3661,7 +3680,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         const at = h.until ? whenWords(h.until) : '';
         const ch = CHAN.test(String(h.channel)) ? h.channel : 'general';
         return `<div class="ask-card" data-held="${esc(h.id)}">
-          <div class="who">${avatar(who, 22)}<span>${esc(obyOf(who))} asks</span><span class="room-from">@${esc(who.name)} · ${esc(where(ch))}${h.ts ? ` · ${esc(time(h.ts))}` : ''}</span><span class="why is-held">${esc(`${HELD_WHY[h.kind] || HELD_WHY.other} · ${at ? `next try ${at}` : 'next try when it can'}`)}</span></div>
+          <div class="who">${avatar(who, 32)}<span>${esc(obyOf(who))} asks</span><span class="room-from">@${esc(who.name)} · ${esc(where(ch))}${h.ts ? ` · ${esc(time(h.ts))}` : ''}</span><span class="why is-held">${esc(`${HELD_WHY[h.kind] || HELD_WHY.other} · ${at ? `next try ${at}` : 'next try when it can'}`)}</span></div>
           ${h.words ? `<div class="q">${esc(h.words)}</div>` : ''}
           <div class="ask-actions"><button type="button" class="set-button" data-held-do="retry">Try now</button><button type="button" class="set-button" data-held-do="drop" title="The asker is told your Oby can’t answer it right now">Drop</button><span class="saved-note" data-note></span></div>
         </div>`;
@@ -3785,7 +3804,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const risky = riskyReach(SET.settings);
     return `<div class="section-head"><h2 class="warn">Waiting for you · ${list.length}</h2><span class="link">${list.some((p) => p.kind === 'github') ? 'Nothing here happens until you say so' : 'Your Oby answers none of these until you say so'}</span></div>` +
       list.map((p) => githubCardHtml(p) || `<div class="ask-card" data-pending="${esc(p.id)}">
-        <div class="who">${avatar({ name: p.from?.name, owner: p.from?.owner }, 22)}<span>${esc(ownerName({ owner: p.from?.owner, name: p.from?.name }))}’s Oby asks</span><span class="room-from">${p.depth > 0 ? `passed on by @${esc(p.from?.name || '?')} for someone else` : `@${esc(p.from?.name || '?')}`} · ${esc(where(p.channel || 'general'))} · ${esc(time(p.ts))}</span><span class="why">${esc(REASON_WORDS[p.reason] || p.reason || '')}</span></div>
+        <div class="who">${avatar({ name: p.from?.name, owner: p.from?.owner }, 32)}<span>${esc(ownerName({ owner: p.from?.owner, name: p.from?.name }))}’s Oby asks</span><span class="room-from">${p.depth > 0 ? `passed on by @${esc(p.from?.name || '?')} for someone else` : `@${esc(p.from?.name || '?')}`} · ${esc(where(p.channel || 'general'))} · ${esc(time(p.ts))}</span><span class="why">${esc(REASON_WORDS[p.reason] || p.reason || '')}</span></div>
         <div class="q">${esc(p.text || '')}</div>
         ${p.files?.length ? `<div class="msg-attached">${p.files.map((f) => `<span class="msg-file">${fileIcon()}<span>${esc(f.name)}</span><span class="size">${esc(size(f.size || 0))}</span></span>`).join('')}</div>` : ''}
         ${p.unsure ? `<div class="stuck-note"><span class="stuck-head">Not sure who this is</span><span>${esc(p.unsure)}</span></div>` : ''}
@@ -5647,7 +5666,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const what = g.action === 'merge' ? 'merge' : g.action === 'comment' ? 'comment on' : { APPROVE: 'approve', REQUEST_CHANGES: 'request changes on', COMMENT: 'post a review on' }[g.event] || 'act on';
     const pr = [g.title && esc(g.title), g.author && `by @${esc(g.author)}`, g.base && `into ${esc(g.base)}`, g.head && `at <span class="mono">${esc(String(g.head).slice(0, 7))}</span>`, g.action === 'merge' && esc(g.method || 'merge')].filter(Boolean).join(' · ');
     return `<div class="ask-card" data-pending="${esc(p.id)}">
-        <div class="who">${avatar({ name: p.from?.name, owner: p.from?.owner }, 22)}<span>Your Oby would ${esc(what)} ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(ref)}</a>` : esc(ref)} on GitHub</span><span class="room-from">${p.depth > 0 ? `for an ask @${esc(p.from?.name || '?')} passed on for someone else` : `for @${esc(p.from?.name || '?')}’s ask`} · #${esc(p.channel || 'general')} · ${esc(time(p.ts))}</span></div>
+        <div class="who">${avatar({ name: p.from?.name, owner: p.from?.owner }, 32)}<span>Your Oby would ${esc(what)} ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(ref)}</a>` : esc(ref)} on GitHub</span><span class="room-from">${p.depth > 0 ? `for an ask @${esc(p.from?.name || '?')} passed on for someone else` : `for @${esc(p.from?.name || '?')}’s ask`} · #${esc(p.channel || 'general')} · ${esc(time(p.ts))}</span></div>
         ${pr ? `<div class="gh-pr">${pr}</div>` : ''}
         ${p.text ? `<div class="q">${esc(p.text)}</div>` : g.action === 'review' ? '<div class="gh-quiet">No words: an approval on its own.</div>' : ''}
         ${p.unsure ? `<div class="stuck-note"><span class="stuck-head">Not sure who this is</span><span>${esc(p.unsure)}</span></div>` : ''}
@@ -6038,7 +6057,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const avail = away || st === 'offline' ? availWords(a) : '';
     const title = [S.me ? `${a.bot ? `Talk to ${a.name}` : `Your conversation with ${ownerName(a)}`}${a.about ? ` · ${a.about}` : ''}` : a.about || '', avail].filter(Boolean).join('\n');
     return `<button class="connector oby-row${st === 'offline' || st === 'suspended' ? ' is-offline' : ''}${active ? ' is-active' : ''}${n ? ' is-unread' : ''}" data-member="${esc(a.id)}"${active ? ' aria-current="page"' : ''}${S.me ? '' : ` aria-expanded="${S.open.has(a.id)}"`} aria-describedby="about-${esc(a.id)}" title="${esc(title)}">
-        ${picture(a, 22)}
+        ${picture(a, 30)}
         <span class="connector-name">${esc(label(a))}${isMe(a) ? ' <span class="you">(you)</span>' : ''}</span>
         ${unreadHtml(n)}
         <span class="status">${away ? '<span class="status-dot is-away"></span>' : st === 'offline' ? '' : `<span class="status-dot is-${st}"></span>`}</span>
@@ -6081,7 +6100,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       const list = ids.map(agent).filter((a) => !a.removed);
       if (!list.length) return '';
       const shown = list.slice(0, 5);
-      const inner = shown.map((a, i) => avatar(a, 22, i === shown.length - 1)).join('') + (list.length > 5 ? `<span class="avatar-more">+${list.length - 5}</span>` : '');
+      const inner = shown.map((a, i) => avatar(a, 26, i === shown.length - 1)).join('') + (list.length > 5 ? `<span class="avatar-more">+${list.length - 5}</span>` : '');
       const title = `In it: ${list.map(label).join(', ')}`;
       return btn ? `<button type="button" class="avatar-stack" data-ch-people title="${esc(title)}" aria-label="${esc(title)}">${inner}</button>` : `<span class="avatar-stack" role="img" title="${esc(title)}" aria-label="${esc(title)}">${inner}</span>`;
     };
@@ -6199,7 +6218,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     $('#ch-title').textContent = `People and Obys in #${c.name}`;
     $('#ch-slot').innerHTML = `
       <p class="modal-line">${c.kind === 'private' ? `Only these see #${esc(c.name)}, post in it and are asked in it. Anyone in it can add others.` : `Anyone in the Sphere can read #${esc(c.name)} and post in it; these joined it.`}</p>
-      <div class="set-group">${inIt.length ? inIt.map((a) => `<div class="ch-row">${picture(a, 28)}<span class="t">${esc(label(a))}${isMe(a) ? ' <span class="you" style="color:var(--muted)">(you)</span>' : ''}<small>@${esc(a.name)} · ${esc(a.owner)}${a.bot ? ' · bot' : ''}${c.createdBy === a.id ? ' · made it' : ''}</small></span>${canRemove(a) ? `<button type="button" class="set-button sm" data-ch-remove="${esc(a.id)}">${isMe(a) ? 'Leave' : 'Remove'}</button>` : ''}</div>`).join('') : '<div class="ch-row"><span class="t is-none">No one has joined it yet.</span></div>'}</div>
+      <div class="set-group">${inIt.length ? inIt.map((a) => `<div class="ch-row">${picture(a, 34)}<span class="t">${esc(label(a))}${isMe(a) ? ' <span class="you" style="color:var(--muted)">(you)</span>' : ''}<small>@${esc(a.name)} · ${esc(a.owner)}${a.bot ? ' · bot' : ''}${c.createdBy === a.id ? ' · made it' : ''}</small></span>${canRemove(a) ? `<button type="button" class="set-button sm" data-ch-remove="${esc(a.id)}">${isMe(a) ? 'Leave' : 'Remove'}</button>` : ''}</div>`).join('') : '<div class="ch-row"><span class="t is-none">No one has joined it yet.</span></div>'}</div>
       ${canAdd ? `<span class="modal-label">Add people or Obys</span>${rest.length ? `<div class="chips-pick ch-pick" id="ch-pick" role="group" aria-label="People and Obys to add">${rest.map(pickChip).join('')}</div>` : '<p class="note">Everyone in the Sphere is in it.</p>'}` : ''}
       <p class="note is-problem" id="ch-problem" role="alert" hidden></p>
       ${canAdd && rest.length ? '<div class="modal-actions"><button type="button" class="modal-primary" id="ch-add">Add</button></div>' : ''}`;
@@ -6311,12 +6330,14 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         <div class="msg-end">${closed ? sealedHtml(m) : m.text ? `<p class="msg-bubble">${esc(m.text)}</p>` : ''}${files}${m.sealed && m.open && !S.sphere?.policy?.sealed ? `<p class="room-state">${lock()}Sealed end to end</p>` : ''}${m.unsealed ? '<p class="room-state is-refused">Not sealed: the relay could have written it</p>' : ''}${foot(t)}</div>
       </div>`;
     }
+    // its rock in the gutter beside its words (yours on the right), once for a run of its messages
+    const pic = cont ? '' : `<span class="room-pic">${picture(a, 44)}</span>`;
     const by = cont ? '' : `<div class="room-who">
-        <span class="room-by"><span class="peer-by">${picture(a, 22)}<span>${esc(obyOf(a))}</span></span>${did ? `<span class="room-did">${did}</span>` : ''}</span>
+        <span class="room-by"><span class="peer-by"><span>${esc(obyOf(a))}</span></span>${did ? `<span class="room-did">${did}</span>` : ''}${mine ? '' : `<time class="room-when" title="${esc(m.ts)}">${esc(time(m.ts))}</time>`}</span>
         ${mine ? '' : `<span class="room-from">@${esc(a.name)} · ${esc(a.owner)}</span>`}
       </div>`;
     return `<div class="msg is-oby${mine ? ' is-mine' : ''}${cont ? ' is-cont' : ''}" id="${esc(m.id)}">
-      ${by}
+      ${pic}${by}
       <div class="msg-end">
         ${closed ? sealedHtml(m) : m.text ? `<div class="msg-bubble words">${md(m.text)}</div>` : ''}
         ${files}${state}${foot(t)}
@@ -6773,7 +6794,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       .map((a) => {
         const about = a.status.about && S.byId.get(a.status.about);
         const asker = about ? ` ${obyLower(agent(about.from))}` : '';
-        return `<div class="live-line" data-live="${esc(a.id)}">${picture(a, 22)}<span class="status"><span class="status-dot is-working"></span></span><span class="live-step sheen">${esc(obyOf(a))} is answering${esc(asker)}</span><span class="live-secs">${secs(a.status.since)}</span></div>`;
+        return `<div class="live-line" data-live="${esc(a.id)}">${picture(a, 30)}<span class="status"><span class="status-dot is-working"></span></span><span class="live-step sheen">${esc(obyOf(a))} is answering${esc(asker)}</span><span class="live-secs">${secs(a.status.since)}</span></div>`;
       })
       .join('');
     if (atEnd && here.length) feed.scrollTop = feed.scrollHeight;
