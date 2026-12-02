@@ -91,3 +91,43 @@ describe('sec3 old fixes: on members\' machines', () => {
     assert.deepEqual(sent, [], 'went to the Sphere by their other full path');
   });
 });
+
+// ---- the plugin's PreToolUse guard (plugins/obysphere/scripts/guard.mjs), run as Claude Code runs a hook
+describe("sec3 old fixes: the plugin's guard", () => {
+  const tmp = tempDir('sec3-oldfixes-guard');
+  after(() => tmp.remove());
+  const GUARD = path.join(ROOT, 'plugins', 'obysphere', 'scripts', 'guard.mjs');
+  const denied = (call, vars) => {
+    const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ session_id: 's', hook_event_name: 'PreToolUse', cwd: tmp.dir, ...call }), encoding: 'utf8', env: { PATH: process.env.PATH, ...vars }, timeout: 10000 });
+    return !!r.stdout.trim() && JSON.parse(r.stdout).hookSpecificOutput?.permissionDecision === 'deny';
+  };
+
+  // S3-OLDFIXES-09. The deeper review: the guard "goes by what a call would reach, not how it's spelled". A
+  // profiles folder OBYSPHERE_HOME names (one not called .obysphere) is known by its path alone.
+  test("the Oby's own files in an OBYSPHERE_HOME folder are refused by their other full path on macOS too", { skip: !hasAlias && 'macOS only: the data volume has a second path there' }, () => {
+    const profiles = path.join(tmp.dir, 'profiles');
+    const dir = path.join(profiles, 'alice');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of ['profile.json', 'settings.json']) fs.writeFileSync(path.join(dir, f), '{}');
+    fs.mkdirSync(path.join(dir, 'instruments'));
+    fs.writeFileSync(path.join(dir, 'instruments', 'standup.json'), '{}');
+    const vars = { HOME: path.join(tmp.dir, 'home'), OBYSPHERE_HOME: profiles };
+    const folder = fs.statSync(profiles);
+    for (const f of ['profile.json', 'settings.json']) {
+      const file = path.join(dir, f);
+      assert.ok(denied({ tool_name: 'Read', tool_input: { file_path: file } }, vars), `${f}, by its own path: refused`);
+      // the data volume's path, the kernel's own prefix, and the profiles folder by its volume and inode
+      for (const other of [alias(file), `/.nofollow${file}`, `/.vol/${folder.dev}/${folder.ino}/alice/${f}`]) {
+        assert.equal(fs.readFileSync(other, 'utf8'), '{}', `${other}: the same file`);
+        assert.ok(denied({ tool_name: 'Read', tool_input: { file_path: other } }, vars), `Read ${other}`);
+        assert.ok(denied({ tool_name: 'Edit', tool_input: { file_path: other, old_string: 'a', new_string: 'b' } }, vars), `Edit ${other}`);
+        assert.ok(denied({ tool_name: 'Bash', tool_input: { command: `cat ${other}` } }, vars), `cat ${other}`);
+      }
+    }
+    // a search for a profile's files from a folder above, by its other path
+    assert.ok(denied({ tool_name: 'Bash', tool_input: { command: `find ${alias(tmp.dir)} -name profile.json` } }, vars), 'find from above, by its other path');
+    // and an instrument stays Claude's to read, by either path
+    const instrument = path.join(dir, 'instruments', 'standup.json');
+    for (const p of [instrument, alias(instrument)]) assert.ok(!denied({ tool_name: 'Read', tool_input: { file_path: p } }, vars), `Read ${p}: an instrument`);
+  });
+});
