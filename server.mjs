@@ -682,6 +682,7 @@ function fsStore() {
   const AUDIT = path.join(CFG.data, 'audit.jsonl');
   const KEYS = path.join(CFG.data, 'keys.txt');
   const FILES = path.join(CFG.data, 'files');
+  const OPS = path.join(CFG.data, 'ops.jsonl'); // changes to members and channels sphere.json doesn't hold yet (see saveOp)
   let msgOut = null;
   let auditOut = null;
   let msgLines = 0;
@@ -702,11 +703,21 @@ function fsStore() {
     snapDirty = false;
     fs.writeFileSync(SNAP + '.tmp', JSON.stringify(snapshot(), null, 1), { mode: 0o600 });
     fs.renameSync(SNAP + '.tmp', SNAP);
+    fs.rmSync(OPS, { force: true }); // what it held is in sphere.json now
   }
   function save(urgent = false) {
     snapDirty = true;
     if (urgent) return saveNow();
     if (!snapTimer) snapTimer = setTimeout(saveNow, 1000);
+  }
+  // A change to a member or a channel that must survive a crash (who is in a private channel, a
+  // member suspended or removed, a token replaced): a line in ops.jsonl at once, and sphere.json,
+  // which holds every member and channel whole, rewritten on the timer, never for each request
+  // (members with the join key change channels 120 times a minute each, and can make it megabytes).
+  // A start replays what sphere.json didn't hold yet
+  function saveOp(op) {
+    fs.appendFileSync(OPS, JSON.stringify(op) + '\n', { mode: 0o600 });
+    save();
   }
   // a line in the log; once it holds twice what's kept, it's rewritten (logGrown), when the commit
   // that wrote the line ends: counting every file record for each line a cut writes (one for each
@@ -795,9 +806,9 @@ function fsStore() {
       case 'role':
         return save(true);
       case 'agent':
-        return save(!!op.urgent);
+        return op.urgent ? saveOp(op) : save();
       case 'channel':
-        return save(true); // who is in a private channel must survive a crash
+        return saveOp(op); // who is in a private channel must survive a crash
       default:
         return; // claims, status and presence live in this process only
     }
@@ -889,6 +900,13 @@ function fsStore() {
       for (const a of Object.values(snap.agents || {})) apply({ t: 'agent', a }, false);
       for (const id of [].concat(snap.admins || [])) if (typeof id === 'string') apply({ t: 'role', id, admin: true }, false);
       for (const ch of Object.values(snap.channels || {})) apply({ t: 'channel', ch }, false);
+      // changes to members and channels made after sphere.json was last written (a crash before the timer's rewrite)
+      readLog(OPS, (line) => {
+        try {
+          const op = JSON.parse(line);
+          if ((op?.t === 'agent' && op.a?.id) || (op?.t === 'channel' && op.ch?.name)) apply(op, false);
+        } catch {}
+      });
       const oldFiles = Object.values(snap.files || {}); // an older version kept file records in the snapshot
       for (const f of oldFiles) apply({ t: 'file', f }, false);
 

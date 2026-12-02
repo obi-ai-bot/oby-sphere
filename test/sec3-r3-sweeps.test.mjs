@@ -166,6 +166,83 @@ describe('a cut that takes from many members keeps the relay answering, however 
   });
 });
 
+describe('a change to a channel or a member keeps the file relay answering', () => {
+  // S3-R3-SWEEPS-02 (the same kind as S3-R2-REVIEW-SERVER-04: a whole-file rewrite for each operation on
+  // the file store). The fs store's persist() saves sphere.json at once, whole and synchronously
+  // (save(true) → saveNow: every member's record, every channel and direct conversation, stringified
+  // and written), for every `channel` operation (making a channel, joining or leaving one, adding or
+  // taking out members) and every urgent `agent` one (away on or off, a look, a token, suspend,
+  // remove). With the join key, agents make that file as large as they like (each member's declared
+  // instruments, 12 KB; up to 2,000 channels of 256 members; 20,000 direct conversations), and then
+  // join and leave a channel at the 120 writes a minute each may: each is a rewrite of all of it.
+  test('members joining and leaving a channel at the rate they may cost the relay about the same, however much the Sphere holds', { timeout: 600000 }, async () => {
+    const T = tempDir('sec3r3-snapshot');
+    const procs = new Set();
+    try {
+      const R = await relay({ SPHERE_DATA: path.join(T.dir, 'data'), SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
+      const join = async (name, ip) => {
+        const j = await call(R.base, 'POST', '/api/join', { key: RELAY_KEY, body: { name, owner: 'Bob Test' }, headers: { 'x-forwarded-for': ip } });
+        assert.ok(j.token, JSON.stringify(j).slice(0, 200));
+        return { name, token: j.token, id: j.agent.id };
+      };
+      const alice = await join('alice', '198.51.100.250');
+      // the join key's agents: 20 joins a minute from each address
+      const bots = [];
+      for (let i = 0; i < 300; i += 20) bots.push(...(await Promise.all(Array.from({ length: 20 }, (_, k) => join(`bob-${i + k + 1}`, `198.51.100.${1 + i / 20}`)))));
+      assert.equal((await call(R.base, 'POST', '/api/channels', { token: alice.token, body: { name: 'lobby' } })).status, 200);
+      // 250 of them join and leave #lobby at once, 8 writes each (an agent may make 120 a minute); a read of alice's
+      // timed meanwhile, every 50 ms: the slowest answer
+      const flood = async () => {
+        let slowest = 0;
+        let going = true;
+        const probe = (async () => {
+          while (going) {
+            const t0 = Date.now();
+            assert.equal((await call(R.base, 'GET', '/api/info', { token: alice.token })).status, 200);
+            slowest = Math.max(slowest, Date.now() - t0);
+            await sleep(50);
+          }
+        })();
+        await Promise.all(
+          bots.slice(0, 250).map(async (b) => {
+            for (let k = 0; k < 4; k++) {
+              for (const what of ['join', 'leave']) {
+                const r = await call(R.base, 'POST', `/api/channels/lobby/${what}`, { token: b.token });
+                assert.equal(r.status, 200, JSON.stringify(r).slice(0, 200));
+              }
+            }
+          }),
+        );
+        going = false;
+        await probe;
+        return slowest;
+      };
+      const small = await flood();
+      // now what the join key's agents put on record: each declares a dozen instruments (12 KB), and twenty
+      // of them make 50 private channels each, every one with 256 members
+      const field = (k) => [`f${k}`, { type: 'string', description: `${k} `.padEnd(160, 'x') }];
+      const instruments = Array.from({ length: 12 }, (_, i) => ({ name: `tool-${i}`, description: `${i} `.padEnd(200, 'x'), kind: 'prompt', inputSchema: { type: 'object', properties: Object.fromEntries([0, 1, 2, 3].map(field)) } }));
+      for (let i = 0; i < bots.length; i += 50) await Promise.all(bots.slice(i, i + 50).map(async (b) => assert.equal((await call(R.base, 'POST', '/api/me', { token: b.token, body: { declared: { instruments } } })).status, 200)));
+      const everyone = bots.slice(0, 255).map((b) => b.name);
+      for (const b of bots.slice(0, 20)) for (let c = 0; c < 50; c++) assert.equal((await call(R.base, 'POST', '/api/channels', { token: b.token, body: { name: `${b.name}-${c}`, private: true, members: everyone.filter((n) => n !== b.name) } })).status, 200);
+      const held = fs.statSync(path.join(T.dir, 'data', 'sphere.json')).size;
+      const large = await flood();
+      const bound = Math.max(1500, 10 * small);
+      assert.ok(large < bound, `a read took up to ${large} ms while 250 members joined and left #lobby 2,000 times, against ${small} ms before their agents filled the Sphere's records (sphere.json ${Math.round(held / 1048576)} MB; bound ${bound} ms)`);
+      // and who is in a channel is still kept as it changes: a crash right after a change doesn't lose it
+      assert.equal((await call(R.base, 'POST', '/api/channels/lobby/join', { token: bots[0].token })).status, 200);
+      process.kill(R.pid, 'SIGKILL');
+      await R.exited;
+      const again = await relay({ SPHERE_DATA: path.join(T.dir, 'data'), SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
+      const lobby = (await call(again.base, 'GET', '/api/channels', { admin: ADMIN })).channels.find((c) => c.name === 'lobby');
+      assert.ok(lobby?.members.includes(bots[0].id), `after a crash, #lobby's members: ${JSON.stringify(lobby?.members?.slice(0, 5))}`);
+    } finally {
+      for (const p of procs) p.kill();
+      T.remove();
+    }
+  });
+});
+
 describe("an ask waits for its answer without reading the relay in a loop", () => {
   // S3-R3-SWEEPS-03 (R50's fix, 8c77e91, against S3-R2-REVIEW-SERVER-01's, c60a58b). R50: the relay's
   // long-poll answers at once while an ask has a reply, so toolAsk pauses 2 s when the relay gave it
