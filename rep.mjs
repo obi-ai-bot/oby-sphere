@@ -1284,6 +1284,12 @@ async function ui() {
       const relay = () => fetch(p.sphere + url.pathname + url.search, { method: req.method, headers: { ...headers, authorization: `Bearer ${p.token}` }, body, signal: ac.signal, redirect: 'error' });
       let r = await relay();
       if (r.status === 401 && tokenChanged(p)) r = await relay(); // a new token, from token rotate
+      // a code used twice changed the secret while the relay answered (a long poll waits up to
+      // 55 s): whoever was signed out gets none of it
+      if (!authed(req)) {
+        ac.abort();
+        return noAuth();
+      }
       const out = {};
       for (const h of ['content-type', 'content-disposition', 'cache-control', 'x-content-sha256']) {
         const v = r.headers.get(h);
@@ -1351,7 +1357,9 @@ async function ui() {
             while ((i = buf.indexOf('\n\n')) >= 0) {
               const block = buf.slice(0, i);
               buf = buf.slice(i + 2);
-              res.write((await openBlock(block)) + '\n\n');
+              const opened = await openBlock(block);
+              if (!authed(req)) return res.end(); // signed out since it opened (a code used twice): not one event more
+              res.write(opened + '\n\n');
             }
           }
         } catch {

@@ -122,6 +122,78 @@ describe('what the relay sends live reaches the page only as the console passed 
   });
 });
 
+describe('the one-time code and the console secret', () => {
+  // S3-CONSOLE-03
+  test('a code used twice signs out whoever used it: a stream opened with the old secret gets nothing said after', { timeout: 120000 }, async () => {
+    const s = await sealedSphere('sec3c-twice', { members: ['alice', 'bob'] });
+    try {
+      const c = await startConsole(s, 'alice');
+      const before = c.secret();
+      const code = await openCode(c, before);
+      // someone else used the link first: they hold the secret, and a live stream with it
+      const first = await signIn(c, code);
+      assert.equal(first.status, 200);
+      const theirs = openStream(c, first.secret);
+      await waitFor(() => theirs.status === 200, 10000, 'their stream');
+      // the owner's browser uses it after them: the console changes its secret
+      const second = await signIn(c, code);
+      assert.equal(second.status, 401);
+      const now = c.secret();
+      assert.notEqual(now, before, 'the secret changed');
+      assert.equal((await fetch(`${c.base}/local/me`, { headers: { [AUTH_HEADER]: first.secret } })).status, 401, 'the old secret opens no new call');
+      // the owner signs in again with a new link, and watches
+      const mine = openStream(c, (await signIn(c, await openCode(c, now))).secret);
+      await waitFor(() => mine.status === 200, 10000, "the owner's new stream");
+      await sleep(300);
+      const words = 'said after the secret changed';
+      const post = await s.rep(['post', words, '--profile', 'bob']);
+      assert.equal(post.code, 0, post.out);
+      await waitFor(() => mine.text.includes(words), 15000, "bob's post in the owner's new stream");
+      await sleep(1000); // both streams come from the same relay on this machine: a second is plenty
+      assert.ok(!theirs.text.includes(words), 'the stream opened with the old secret still gets what members say');
+      theirs.close();
+      mine.close();
+    } finally {
+      await s.close();
+    }
+  });
+
+  // S3-CONSOLE-03, the same for a call that waits at the relay (replies?wait= holds up to 55 s)
+  test('a code used twice signs out whoever used it: a long poll opened with the old secret gets no answer after', { timeout: 90000 }, async () => {
+    const s = await sealedSphere('sec3c-poll', { members: ['alice', 'bob'] });
+    try {
+      // the relay holds the replies to an ask until the test lets it answer
+      let release;
+      const held = new Promise((r) => (release = r));
+      let waiting = false;
+      const late = 'a reply that came after the secret changed';
+      s.h.request = async (req, url, body) => {
+        if (req.method === 'GET' && url.pathname === '/api/messages/m_waitsforreplies/replies') {
+          waiting = true;
+          await held;
+          return { json: { replies: [{ id: 'm_latereply', ts: new Date().toISOString(), channel: 'general', from: s.ids.bob, kind: 'reply', to: [], text: late, replyTo: 'm_waitsforreplies', cause: null, files: [], depth: 0, meta: {} }] } };
+        }
+        return s.serveForged(req, url, body);
+      };
+      const c = await startConsole(s, 'alice');
+      const code = await openCode(c, c.secret());
+      const first = await signIn(c, code);
+      assert.equal(first.status, 200);
+      // they wait for replies with it
+      const poll = fetch(`${c.base}/api/messages/m_waitsforreplies/replies?wait=30`, { headers: { [AUTH_HEADER]: first.secret } }).then(async (r) => ({ status: r.status, text: await r.text() }));
+      await waitFor(() => waiting, 10000, 'the long poll at the relay');
+      // the owner's browser uses the link after them: the console changes its secret; then the relay answers
+      assert.equal((await signIn(c, code)).status, 401);
+      release();
+      const got = await poll;
+      assert.ok(!got.text.includes(late), 'the long poll opened with the old secret got a reply that came after');
+      assert.equal(got.status, 401);
+    } finally {
+      await s.close();
+    }
+  });
+});
+
 // ---- in a real browser
 const REQUIRED = process.env.OBYSPHERE_BROWSER_TESTS === '1';
 const { chromium, reason } = await loadChromium();
