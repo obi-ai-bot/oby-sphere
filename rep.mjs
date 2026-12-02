@@ -2691,6 +2691,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
 
   // the newest ask seen, kept in cursor.json while online and caught up: the next catch-up starts there
   let newest = { id: readCursor(p)?.after || null, at: 0 };
+  let deletesAt = readCursor(p)?.deletes ?? null; // the audit log read for deletions up to this seq (null: not yet)
   let online = false;
   let opens = 0;
   let catching = Promise.resolve(); // the catch-up running, if one is
@@ -2698,7 +2699,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     if (m && Date.parse(m.ts) >= newest.at) newest = { id: m.id, at: Date.parse(m.ts) };
     if (!online) return;
     try {
-      writeSecret(cursorFile(p), { after: newest.id, ts: new Date().toISOString() });
+      writeSecret(cursorFile(p), { after: newest.id, ts: new Date().toISOString(), ...(deletesAt != null ? { deletes: deletesAt } : {}) });
     } catch {}
   };
   setInterval(() => keepCursor(), CURSOR_BEAT_MS).unref();
@@ -2780,6 +2781,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     const lastOnline = cur ? Date.parse(cur.ts) : now;
     const mine = (replies) => (replies || []).some((r) => r.from === p.agent.id);
     pendingEntries(p); // another of this profile's processes may have stopped: its waits are remembered now
+    await catchUpDeletes().catch((e) => log(yellow("  couldn't read the Sphere's deletions: ") + printable(e.message)));
     // asks a stopped process of this profile was waiting on you for: back in Waiting for you with what
     // was left of the wait (claimed as that process did), or the timeout decline once it has passed
     for (const l of pendingLeft(p)) {
@@ -2845,6 +2847,35 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     }
     const last = asks.filter(isForMe).at(-1);
     if (last) keepCursor(last);
+  }
+
+  // Deletions this Oby's stream missed (#139: stopped, or between streams): the audit log's delete
+  // events after the last one a catch-up read (cursor.json's `deletes`), each forgotten here as a
+  // live message-delete is: notifications, an ask waiting for you, one held, one in the queue. The
+  // first time, it starts where the log is now. The relay isn't trusted: an event only ever makes
+  // this machine forget its own copies.
+  async function catchUpDeletes() {
+    if (deletesAt == null) {
+      const seq = (await api.get('/api/audit?limit=1'))?.head?.seq;
+      if (Number.isSafeInteger(seq) && seq >= 0) deletesAt = seq;
+      return;
+    }
+    for (let n = 0; n < 100; n++) {
+      const j = await api.get(`/api/audit?after=${deletesAt}&limit=1000`);
+      const head = j?.head?.seq;
+      if (Number.isSafeInteger(head) && head >= 0 && head < deletesAt) return void (deletesAt = head); // a new log: the Sphere was started again from nothing
+      const events = Array.isArray(j?.events) ? j.events.slice(0, 1000) : [];
+      const from = deletesAt;
+      for (const e of events) {
+        if (!e || typeof e !== 'object' || !Number.isSafeInteger(e.seq) || e.seq <= deletesAt) continue;
+        if (e.type === 'delete') {
+          const d = forgetMessage(p, { id: e.ref, deleted: { at: e.ts, by: e.actor } });
+          if (d) deletedHere.add(d.id);
+        }
+        deletesAt = e.seq;
+      }
+      if (events.length < 1000 || deletesAt === from) return;
+    }
   }
 
   // each look at held/: an ask older than the longest hold gets the "expired" reply, one past its
@@ -4637,14 +4668,15 @@ function pausedWords(runtime, kind, until, av, held) {
   return `${RUNTIME_LABEL[runtime]} can't answer ${when} (${KIND_WORDS[kind]}); ${then}`;
 }
 
-// ---- cursor.json: { after: the newest ask to this Oby it has seen, ts: when it was last online and caught up }
+// ---- cursor.json: { after: the newest ask to this Oby it has seen, ts: when it was last online and caught up,
+// deletes: the seq of the last audit event a catch-up read for deletions (#139) }
 function cursorFile(p) {
   return path.join(p.dir, 'cursor.json');
 }
 function readCursor(p) {
   const c = readJsonFile(cursorFile(p), null);
   if (!c || typeof c.ts !== 'string' || !Number.isFinite(Date.parse(c.ts))) return null;
-  return { after: ID.m.test(String(c.after)) ? c.after : null, ts: c.ts };
+  return { after: ID.m.test(String(c.after)) ? c.after : null, ts: c.ts, deletes: Number.isSafeInteger(c.deletes) && c.deletes >= 0 ? c.deletes : null };
 }
 
 // ---- the console: GET /local/held { held: [{ id, from, channel, ts, heldAt, until, tries, kind, words }] }
@@ -9574,7 +9606,8 @@ function redactPaths(text, s) {
 // drops what this machine kept of that message: its notifications (notify/recent.jsonl, and
 // any not sent yet), an ask that waits for you (Waiting for you says who took it back), one held
 // for its runtime (held/), and the console's file keys. A deleted ask still in the queue isn't
-// answered. The relay isn't trusted: a deletion it announces only makes this machine forget its
+// answered. One `serve` missed (stopped, or between streams) it reads from the audit log when it's
+// back (catchUpDeletes). The relay isn't trusted: a deletion it announces only makes this machine forget its
 // own copies (a false one could drop an ask that waits for you, which it could withhold anyway).
 // It can't reach what's gone already: a desktop, phone or Slack notification sent, an answering
 // session's own history, an ask's files the answering Oby saved (asks/, a day).

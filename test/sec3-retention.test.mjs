@@ -268,6 +268,130 @@ describe('the audit check, against someone with only the data folder (no keys.tx
 });
 
 describe("a deleted message leaves its readers' machines", () => {
+  // S3-RETENTION-04: a deletion reaches an Oby only as a live message-delete event; one it missed
+  // (offline, or between streams) is never caught up, so its notification keeps the words
+  test("an ask deleted while the asked Oby is offline leaves that machine's notifications once it's back", { timeout: 60000 }, async () => {
+    const m = machine('offline');
+    const r = await startRelay(m);
+    let bob = null;
+    let bobOut = '';
+    try {
+      for (const n of ['alice', 'bob']) await m.join(r.base, n);
+      const fake = makeFakeRuntimes(path.join(m.tmp, 'bin'));
+      fake.control({ text: 'The fake answer.' });
+      const prof = path.join(m.home, 'bob', 'profile.json');
+      fs.writeFileSync(prof, JSON.stringify({ ...m.profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+      // every ask waits for bob (his settings say "Ask me first")
+      fs.writeFileSync(
+        path.join(m.home, 'bob', 'settings.json'),
+        JSON.stringify({ version: 2, routing: { default: { runtime: 'claude', model: null, effort: null, timeLimitMin: 120 }, rules: [] }, access: { default: 'approve', agents: {} }, machine: { folders: [{ path: m.work, write: false }], shell: 'off', web: { fetch: false, search: false }, browser: 'off', mcp: [] } }),
+        { mode: 0o600 },
+      );
+      const recent = () => {
+        try {
+          return fs.readFileSync(path.join(m.home, 'bob', 'notify', 'recent.jsonl'), 'utf8');
+        } catch {
+          return '';
+        }
+      };
+      const serve = async () => {
+        const p = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'serve', '--profile', 'bob'], { env: m.env(), stdio: ['ignore', 'pipe', 'pipe'] });
+        procs.add(p);
+        const mark = bobOut.length;
+        p.stdout.on('data', (d) => (bobOut += d));
+        p.stderr.on('data', (d) => (bobOut += d));
+        await waitFor(() => /is online[\s\S]*settings: /.test(bobOut.slice(mark)), 15000, `bob online\n${bobOut}`);
+        return p;
+      };
+      bob = await serve();
+      await sleep(300);
+      const bobId = m.profile('bob').agent.id;
+      const ask = (await call(r.base, 'POST', '/api/messages', { token: m.token('alice'), body: { to: [bobId], text: 'Could you check PELICAN-23 for me? The door code is 4471.' } })).message;
+      assert.ok(ask?.id);
+      await waitFor(() => recent().includes('PELICAN-23'), 15000, "the ask in bob's notifications");
+
+      // bob's laptop closes; alice takes her ask back; bob's laptop opens again
+      await stop(bob);
+      assert.equal((await call(r.base, 'DELETE', `/api/messages/${ask.id}`, { token: m.token('alice') })).status, 200);
+      bob = await serve();
+      const gone = await waitFor(async () => !recent().includes('PELICAN-23') || (await sleep(200), false), 8000, 'the notification to go').catch(() => false);
+      assert.ok(gone, `alice deleted her ask, but bob's machine still keeps its words in notify/recent.jsonl:\n${recent()}`);
+    } finally {
+      await stop(bob);
+      await stop(r.proc);
+    }
+  });
+
+  // S3-RETENTION-04: the same gap while the Oby keeps running: a deletion missed between streams leaves
+  // the ask in Waiting for you, and approving it runs the model on the deleted words
+  test("an ask deleted while the asked Oby's connection was down leaves Waiting for you once it's back, and isn't run", { timeout: 60000 }, async () => {
+    const m = machine('reconnect');
+    let r = await startRelay(m);
+    let bob = null;
+    let bobOut = '';
+    try {
+      for (const n of ['alice', 'bob']) await m.join(r.base, n);
+      const fake = makeFakeRuntimes(path.join(m.tmp, 'bin'));
+      fake.control({ text: 'The fake answer.' });
+      const prof = path.join(m.home, 'bob', 'profile.json');
+      fs.writeFileSync(prof, JSON.stringify({ ...m.profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+      fs.writeFileSync(
+        path.join(m.home, 'bob', 'settings.json'),
+        JSON.stringify({ version: 2, routing: { default: { runtime: 'claude', model: null, effort: null, timeLimitMin: 120 }, rules: [] }, access: { default: 'approve', agents: {} }, machine: { folders: [{ path: m.work, write: false }], shell: 'off', web: { fetch: false, search: false }, browser: 'off', mcp: [] } }),
+        { mode: 0o600 },
+      );
+      const pendingDir = path.join(m.home, 'bob', 'pending');
+      const waiting = () => {
+        try {
+          return fs
+            .readdirSync(pendingDir)
+            .filter((n) => /^w_[0-9a-f]{12}\.json$/.test(n) && !fs.existsSync(path.join(pendingDir, n.replace(/\.json$/, '.decision.json'))))
+            .map((n) => fs.readFileSync(path.join(pendingDir, n), 'utf8'))
+            .join('\n');
+        } catch {
+          return '';
+        }
+      };
+      bob = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'serve', '--profile', 'bob'], { env: m.env(), stdio: ['ignore', 'pipe', 'pipe'] });
+      procs.add(bob);
+      bob.stdout.on('data', (d) => (bobOut += d));
+      bob.stderr.on('data', (d) => (bobOut += d));
+      await waitFor(() => /is online[\s\S]*settings: /.test(bobOut), 15000, `bob online\n${bobOut}`);
+      await sleep(300);
+      const ask = (await call(r.base, 'POST', '/api/messages', { token: m.token('alice'), body: { to: [m.profile('bob').agent.id], text: 'Please run the CORMORANT-9 cleanup on the shared folder.' } })).message;
+      await waitFor(() => waiting().includes('CORMORANT-9'), 15000, `the ask waiting for bob\n${bobOut}`);
+
+      // bob's connection drops (the relay goes away for a few seconds: his Oby keeps running and retries);
+      // alice takes her ask back the moment the relay is there again, before his Oby is back on it
+      await stop(r.proc);
+      await waitFor(() => /disconnected/.test(bobOut), 10000, 'bob to notice');
+      await sleep(3500);
+      const down = bobOut.length;
+      r = await startRelay(m, r.port);
+      assert.equal((await call(r.base, 'DELETE', `/api/messages/${ask.id}`, { token: m.token('alice') })).status, 200);
+      // the case this is about: the deletion came while bob's Oby was not on the relay yet
+      assert.doesNotMatch(bobOut.slice(down), /reconnected/, 'bob was back before the deletion (a slow start of the relay): not the case this tests');
+      const mark = bobOut.length;
+      await waitFor(() => /reconnected/.test(bobOut.slice(mark)), 15000, `bob back online\n${bobOut.slice(-1500)}`);
+      const gone = await waitFor(async () => !waiting().includes('CORMORANT-9') || (await sleep(200), false), 4000, 'the ask to leave Waiting for you').catch(() => false);
+      const offered = waiting();
+      // bob, who sees it in Waiting for you, lets his Oby answer (what his console's button writes; an
+      // ask already taken back has its decision, and nothing is written)
+      let approved = false;
+      for (const n of fs.readdirSync(pendingDir).filter((x) => /^w_[0-9a-f]{12}\.json$/.test(x)))
+        try {
+          fs.writeFileSync(path.join(pendingDir, n.replace(/\.json$/, '.decision.json')), JSON.stringify({ decision: 'answer', at: new Date().toISOString() }), { flag: 'wx', mode: 0o600 });
+          approved = true;
+        } catch {}
+      const ran = approved && (await waitFor(() => fake.calls().some((c) => String(c.prompt).includes('CORMORANT-9')), 5000, 'a run').catch(() => false));
+      assert.ok(gone, `alice deleted her ask, but bob's Waiting for you still offers it, words and all (and, approved, it ran: ${!!ran}):\n${offered}`);
+      assert.ok(!ran, `alice deleted her ask, and bob's Oby ran it anyway:\n${bobOut.slice(mark)}`);
+    } finally {
+      await stop(bob);
+      await stop(r.proc);
+    }
+  });
+
   // S3-RETENTION-05: the console's search takes every cut for a prefix, so a fair cut of one member's
   // oldest takes everyone's older messages, still held, out of the search
   test("a cut that took only one member's oldest messages leaves everyone else's, still held, in a console's search", { timeout: 60000 }, async () => {

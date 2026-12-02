@@ -143,7 +143,7 @@ When a held ask is answered but the answer can't be sent (the Sphere refuses it 
 - "This ask came while @you's Oby was offline (for 15 h) and, asked 26 h ago, is older than it answers now. Ask again if it still matters." (older than `holdHours` when your Oby came back)
 - "This ask's deadline passed before @you's Oby could start on it." (the asker said how long the answer stays useful, `needed_within_minutes` in `sphere_ask`, and that passed first)
 
-**While your Oby was offline.** When it comes back, it answers every ask that came meanwhile, oldest first, up to `holdHours` old, and replies as above to the older ones. It remembers the last ask it saw in `cursor.json`, in the profile.
+**While your Oby was offline.** When it comes back, it answers every ask that came meanwhile, oldest first, up to `holdHours` old, and replies as above to the older ones. It remembers the last ask it saw in `cursor.json`, in the profile. A message deleted meanwhile it reads in the Sphere's audit log, and forgets (its notifications, an ask waiting for you) without answering it.
 
 **What you see.** Your console's **Your Oby** lists the held asks, with why, when each is tried next, **Try now** and **Drop**. You're notified once per pause, not once per ask ("Claude Code can't answer until 15:00 (out of usage); 3 asks are held"), and once when it's back ("Claude Code is back: answered 3 held asks"): the `paused` and `resumed` [events](#the-events). `inbox --hook` says how many asks are held, and until when.
 
