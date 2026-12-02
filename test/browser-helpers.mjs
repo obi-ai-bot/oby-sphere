@@ -392,8 +392,9 @@ export async function sidePanel(page) {
 }
 
 // What the side panel offers: a page of the console ("Traffic", "Your Oby", …), or in the
-// Conversation view a channel or a person ("general", "Bob Test"). A count may follow the name.
-const inSide = (page, name) => page.getByRole('complementary').getByRole('button', { name: new RegExp(`^${reEscape(name)}(\\s\\d+\\+?( new| waiting for you)?)?$`) });
+// Conversation view a channel or a person ("general", "Bob Test"). A count may follow the name
+// ("2 in progress", "1 waiting for you", "3 new").
+const inSide = (page, name) => page.getByRole('complementary').getByRole('button', { name: new RegExp(`^${reEscape(name)}(\\s\\d+\\+?( new| waiting for you| in progress)?)?$`) });
 export async function goTo(page, name) {
   const side = await sidePanel(page);
   const narrow = await page.getByRole('button', { name: 'Side panel' }).isVisible();

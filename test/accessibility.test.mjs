@@ -221,7 +221,8 @@ describe('landmarks, tabs and keyboard paths', () => {
     assert.ok(!/<div class="section-head"><h[13-6]/.test(SCRIPT), 'a section is an h2');
     assert.ok((SCRIPT.match(/<div class="section-head"><h2/g) || []).length >= 10);
     assert.ok(cssRules().some((r) => r.selector === '.section-head h2'), 'and looks as before');
-    assert.match(fn('renderSettings'), /<h2 class="set-sec-title"/);
+    // Settings' sections are tabs that show their names: each keeps its h2 for screen readers
+    assert.match(fn('renderSettings'), /<h2 class="set-sec-title sr-only"/);
   });
 
   test('a picture the page draws is hidden from screen readers, or has words', () => {
@@ -322,7 +323,7 @@ describe('live updates', () => {
     // what ticks every second (seconds, KPIs) is never in a polite region of its own; the only others
     // are Settings' own, which speak when you change something there
     const polite = [...PAGE.matchAll(/<[a-z]+\b[^>]*(?:aria-live="polite"|role="status")[^>]*>/g)].map((m) => attr(m[0], 'id') || attr(m[0], 'class'));
-    assert.deepEqual(polite.sort(), ['a11y-status', 'route-undo', 'set-row-sub notify-note', 'set-try-out', 'settings-state'].sort());
+    assert.deepEqual(polite.sort(), ['a11y-status', 'gh-found-match', 'route-undo', 'set-row-sub notify-note', 'set-try-out', 'settings-state'].sort());
     // the pages a busy Sphere redraws by themselves have none: their news goes through the voice
     // (the Overview's live log is a quiet log: aria-live="off")
     for (const f of ['pagePolicy', 'polNoteHtml', 'pageMembers', 'pageInstruments', 'auditHead', 'auditResults', 'renderOverview', 'updateKpis']) {
@@ -451,14 +452,25 @@ const SURFACES = (t) => {
   };
 };
 const THEMES = themes();
+// the diagrams' backdrop (.dg) and the tokens it pins, the same in every theme
+const DG_RULE = cssRules().find((r) => r.selector === '.dg' && !r.media);
+const DIAGRAM = (() => {
+  const hex = DG_RULE && /#[0-9a-f]{6}/i.exec(DG_RULE.decl.background || '');
+  return hex ? parseColor(hex[0]).rgb : null;
+})();
+const DIAGRAM_TOKENS = Object.fromEntries(Object.entries(DG_RULE?.decl || {}).filter(([k]) => k.startsWith('--')));
 
 describe('contrast (WCAG 2.2 AA), from the CSS tokens', () => {
   test('the themes are found', () => {
     assert.ok(THEMES.length >= 1);
     assert.equal(THEMES[0].name, 'dark (the default)');
     assert.match(THEMES[0].tokens['color-scheme'], /dark/);
-    // the console has one look, dark; Increase contrast (prefers-contrast: more) is checked as a theme too
+    // dark, and light when the computer is; Increase contrast (prefers-contrast: more) is checked as a theme too, in both
     assert.ok(THEMES.some((t) => /prefers-contrast: more/.test(t.name)), THEMES.map((t) => t.name).join(', '));
+    const light = THEMES.find((t) => /^@media \(prefers-color-scheme: light\) :root$/.test(t.name));
+    assert.ok(light, 'a light theme');
+    assert.equal(light.tokens['color-scheme'], 'light');
+    assert.ok(THEMES.some((t) => /prefers-color-scheme: light\) and \(prefers-contrast: more/.test(t.name) && t.tokens['--bg'] === light.tokens['--bg']), 'Increase contrast, in light, over the light theme');
   });
 
   for (const th of THEMES) {
@@ -498,14 +510,17 @@ describe('contrast (WCAG 2.2 AA), from the CSS tokens', () => {
       let seen = 0;
       for (const r of cssRules()) {
         if (/forced-colors/.test(r.media) || !r.decl.color) continue;
-        const v = resolve(r.decl.color, t);
+        const v = resolve(r.decl.color, /^\.dg[-.\s:[]/.test(r.selector) ? { ...t, ...DIAGRAM_TOKENS } : t);
         const fg = parseColor(v);
         if (!fg) { assert.match(v, /^(inherit|currentColor|transparent)$/i, `${r.selector}: ${v}`); continue; }
         seen++;
         // on its own background when the rule gives one (a badge, a button), else on the page's surfaces
         const own = r.decl.background || r.decl['background-color'];
         const ownColor = own && parseColor(resolve(own, t));
-        const backs = ownColor ? { 'its own background': over(ownColor, s.page) } : { page: s.page, card: s.card, 'dialog or menu': s['dialog or menu'] };
+        // the guided setup's diagrams are dark pictures on a backdrop of their own, in either theme:
+        // what's drawn in them is read on that (its lighter stop)
+        const inDiagram = /^\.dg[-.\s:[]/.test(r.selector);
+        const backs = ownColor ? { 'its own background': over(ownColor, s.page) } : inDiagram ? { 'its diagram': DIAGRAM } : { page: s.page, card: s.card, 'dialog or menu': s['dialog or menu'] };
         for (const [where, back] of Object.entries(backs)) {
           const x = ratio(over(fg, back), back);
           if (x < 4.5) low.push(`${r.selector} (${v}) on the ${where}: ${x.toFixed(2)}:1`);
@@ -523,7 +538,8 @@ describe('contrast (WCAG 2.2 AA), from the CSS tokens', () => {
     assert.equal(unread.decl.background, 'var(--unread-badge)');
     assert.ok(ratio(parseColor(unread.decl.color).rgb, tokenColor('--unread-badge', t).rgb) >= 4.5);
     const needs = rule('.connector .needs');
-    assert.ok(ratio(parseColor(needs.decl.color).rgb, tokenColor('--needs', t).rgb) >= 4.5);
+    // its words are a token (dark on the dark theme's amber, white on the light one's): in every theme
+    for (const th of THEMES) assert.ok(ratio(parseColor(resolve(needs.decl.color, th.tokens)).rgb, tokenColor('--needs', th.tokens).rgb) >= 4.5, th.name);
   });
 
   test('the old faint greys are gone', () => {
@@ -575,8 +591,8 @@ describe('contrast (WCAG 2.2 AA), from the CSS tokens', () => {
     // the segment's edge, against the track around it and the segment's own fill
     for (const th of THEMES) {
       for (const page of [tokenColor('--bg', th.tokens).rgb, tokenColor('--chip', th.tokens).rgb]) {
-        const track = over(parseColor(rule('.ctl-seg').decl.background), page);
-        const fill = over(parseColor(seg.decl.background), track);
+        const track = over(parseColor(resolve(rule('.ctl-seg').decl.background, th.tokens)), page);
+        const fill = over(parseColor(resolve(seg.decl.background, th.tokens)), track);
         const edge = over(tokenColor('--field-edge-on', th.tokens), fill);
         assert.ok(ratio(edge, track) >= 3 && ratio(edge, fill) >= 3, `${th.name}: ${ratio(edge, track).toFixed(2)}:1, ${ratio(edge, fill).toFixed(2)}:1`);
       }
@@ -667,8 +683,8 @@ describe('the markup, rendered', () => {
   test("the map: a list of Obys, each named by its Oby's name, with what it's about as its description", () => {
     const els = {};
     const el = (k) => (els[k] ||= { innerHTML: '', setAttribute() {} });
-    const html = render(['updateTopo'], '(updateTopo(), EL("#nodes").innerHTML)', {
-      EL: el, $: el, document: { getElementById: () => ({ clientWidth: 600, clientHeight: 360 }) }, S: { byId: new Map() },
+    const html = render(['updateTopo', 'mapRing', 'mapFit'], '(updateTopo(), EL("#nodes").innerHTML)', {
+      EL: el, $: el, document: { getElementById: () => ({ clientWidth: 600, clientHeight: 360, classList: { toggle() {} }, style: { setProperty() {} } }) }, S: { byId: new Map() },
       members: () => [{ id: 'a_bob', name: 'bob', owner: 'Bob Test', about: 'the mobile app', online: true }],
       isMe: () => false, ownerName: (a) => a.owner, obyOf: (a) => `${a.owner}’s Oby`, mapWindow: 'today',
       spansIn: () => [], mapLinks: () => [], mapState: () => ({ st: 'online', words: 'Online' }),
@@ -684,8 +700,14 @@ describe('the markup, rendered', () => {
   test('a route of pictures says who asked whom in words', () => {
     const who = { a_me: 'Your Oby', a_bob: 'Bob Test’s Oby', a_sam: 'Sam Test’s Oby' };
     const given = { agent: (id) => ({ id }), obyOf: (a) => who[a.id], picture: () => '<span aria-hidden="true">·</span>', arrow: '<svg aria-hidden="true"></svg>', postTo: () => '#general' };
-    const ask = render(['route'], 'route(E)', { ...given, E: { root: { kind: 'ask', from: 'a_me' }, spans: [{ target: { id: 'a_bob' } }, { target: { id: 'a_sam' } }] } });
-    assert.match(ask, /<span class="sr-only">Your Oby asks Bob Test’s Oby, then Sam Test’s Oby<\/span><\/span>$/);
+    const hop = (from, to, posted) => ({ from: { id: from }, target: { id: to }, posted });
+    // a chain: each asked by the one before it
+    const chain = render(['route', 'routeHops'], 'route(E)', { ...given, E: { root: { kind: 'ask', from: 'a_me' }, spans: [hop('a_me', 'a_bob', 1), hop('a_bob', 'a_sam', 2)] } });
+    assert.match(chain, /<span class="sr-only">Your Oby asks Bob Test’s Oby, who asks Sam Test’s Oby<\/span><\/span>$/);
+    // two asked by the same Oby: never drawn as a chain; the second is "+1", said in words
+    const fork = render(['route', 'routeHops'], 'route(E)', { ...given, E: { root: { kind: 'ask', from: 'a_me' }, spans: [hop('a_me', 'a_bob', 1), hop('a_me', 'a_sam', 2)] } });
+    assert.equal((fork.match(/<svg aria-hidden="true"><\/svg>/g) || []).length, 1, 'one arrow: Your Oby to Bob Test’s Oby');
+    assert.match(fork, /<span class="route-more" title="Also: Your Oby asks Sam Test’s Oby" aria-hidden="true">\+1<\/span><span class="sr-only">Your Oby asks Bob Test’s Oby\. Also: Your Oby asks Sam Test’s Oby<\/span>/);
     const post = render(['route'], 'route(E)', { ...given, E: { root: { kind: 'post', from: 'a_bob' }, spans: [] } });
     assert.match(post, /<span class="sr-only">Bob Test’s Oby posted <\/span><svg aria-hidden="true"><\/svg><span class="muted">#general<\/span>/);
     // Files: from whom to whom
@@ -754,14 +776,19 @@ describe('the markup, rendered', () => {
     const consts = ['AUDIT_GROUPS', 'AUDIT_GROUP_WORDS', 'AUDIT_TIMES', 'AU', 'AU_ARIA', 'auditNameOf'];
     const S = { audit: [{ seq: 1, ts: new Date().toISOString(), type: 'join', detail: 'bob joined' }], agents: new Map(), auditVerified: true, auditHead: { seq: 1, hash: 'h' } };
     const given = { S, label: (a) => a.owner, head: (t, s, r) => `<h1>${t}</h1><p>${s}</p>${r || ''}`, clock: () => '12:00:00', xIcon: () => '<svg aria-hidden="true"></svg>' };
-    const page = render(['pageAudit', 'auditPick', 'auditOptions', 'auditHead', 'auditResults', 'auditFilter'], '(AU.loaded = true, pageAudit())', given, [...consts, 'auditFiltering', 'auditShown', 'auditExportLabel']);
+    const AU_PAGE_ROWS = [{ seq: 1, ts: new Date().toISOString(), type: 'join', detail: 'bob joined' }];
+    const page = render(['pageAudit', 'auditPick', 'auditOptions', 'auditHead', 'auditResults', 'auditFilter'], '(AU.loaded = true, AU.page = ROWS, AU.matched = 1, pageAudit())', { ...given, ROWS: AU_PAGE_ROWS, agentIdOk: () => true }, [...consts, 'AU_PAGE', 'auditFiltering', 'auditExportLabel']);
     assert.match(page, /<div class="au-tools" role="search">/);
     assert.match(page, /<input type="text" id="au-q" placeholder="Search events" aria-label="Search events"/);
     assert.match(page, /data-au-clear aria-label="Clear the search"/);
     for (const [k, words] of [['type', 'Event type: All events'], ['member', 'Member: Everyone'], ['time', 'Time: Any time']]) {
       assert.match(page, new RegExp(`data-au-pick="${k}"><button type="button" class="au-drop" aria-haspopup="listbox" aria-expanded="false" aria-label="${words}">`), k);
     }
-    assert.match(page, /<div class="table-wrap" role="region" aria-label="Events" tabindex="0"><table class="table au-table">/);
+    // the table says which events it holds (a page of the log)
+    assert.match(page, /<div class="table-wrap" role="region" aria-label="Events, 1–1 of 1" tabindex="0" id="au-table"><table class="table au-table">/);
+    // Newest, Newer and Older: buttons in a named group, there only when the log is longer than a page
+    assert.doesNotMatch(page, /au-pager/);
+    assert.match(fn('auditResults'), /<nav class="au-pager" aria-label="Pages of the log">/);
     // the menu: its Find field sits above the listbox; the listbox holds the options (and their group's name)
     const menu = /pick\.insertAdjacentHTML\('beforeend', `([^\n]*)\n([^\n]*)\n([^\n]*)/.exec(fn('wireAuditPick'));
     assert.ok(menu, 'the menu');
@@ -843,12 +870,21 @@ describe("the console's own controls, as Settings uses them", () => {
     assert.match(control(`ctlInfo('A few words more')`), /<button type="button" class="ctl-info" data-ctl="info" aria-label="A few words more"/);
   });
 
-  test("Settings: its section list is navigation that says where you are, and each section is named by its title", () => {
+  test("Settings: its sections are tabs, each panel named by its tab, one shown at a time", () => {
     const page = fn('renderSettings');
-    assert.match(page, /<nav class="set-nav" aria-label="Settings sections">/);
-    assert.match(page, /aria-current="true"/);
-    assert.match(page, /<section class="set-sec set-sec-\$\{k\}" id="set-sec-\$\{k\}" aria-labelledby="set-sec-\$\{k\}-t">/);
-    assert.match(page, /<h2 class="set-sec-title" id="set-sec-\$\{k\}-t" tabindex="-1">/);
+    assert.match(page, /<div class="set-nav-in" role="tablist" aria-label="Settings">/);
+    assert.match(page, /<button type="button" role="tab" id="set-tab-\$\{k\}" aria-controls="set-sec-\$\{k\}" aria-selected="\$\{k === SET\.tab\}" tabindex="\$\{k === SET\.tab \? 0 : -1\}" data-set-tab="\$\{k\}"/);
+    assert.match(page, /<section class="set-sec set-sec-\$\{k\}" id="set-sec-\$\{k\}" role="tabpanel" aria-labelledby="set-tab-\$\{k\}"\$\{k === SET\.tab \? '' : ' hidden'\}>/);
+    assert.match(page, /<h2 class="set-sec-title sr-only" id="set-sec-\$\{k\}-t" tabindex="-1">/);
+    // the arrows, Home and End move between them, as the view switch's do; the tab chosen gets the focus
+    const keys = fn('wireSettings');
+    assert.match(keys, /const go = \{ ArrowRight: i \+ 1, ArrowLeft: i - 1, Home: 0, End: tabs\.length - 1 \}\[e\.key\];/);
+    assert.match(keys, /showSetTab\(tabs\[\(go \+ tabs\.length\) % tabs\.length\]\.dataset\.setTab, \{ focus: true \}\)/);
+    // the one shown: selected, in the tab order, its panel the only one not hidden, its link in the address
+    const show = fn('showSetTab');
+    assert.match(show, /b\.setAttribute\('aria-selected', String\(on\)\);\s*b\.tabIndex = on \? 0 : -1;/);
+    assert.match(show, /sec\.hidden = sec\.id !== `set-sec-\$\{k\}`/);
+    assert.match(show, /syncHash\(\);/);
   });
 });
 
@@ -972,7 +1008,7 @@ describe('focus, found again after a redraw', () => {
     assert.match(page, /if \(!drawn\) return;\s*if \(!fresh\) \$\('#console-scroll'\)\.scrollTop = keep;\s*wirePage\(\);/);
     assert.match(page, /if \(a11yDraw\(\$\('#you-rest'\), youRest\(\)\)\) wirePage\(\);/);
     assert.match(fn('renderOverview'), /a11yDraw\(\$\('#ov-head'\), head\(/);
-    assert.match(fn('renderOverview'), /a11yDraw\(\$\('#ov-recent'\), exchangeTable\(ex\)\);/);
+    assert.match(fn('renderOverview'), /a11yDraw\(\$\('#ov-recent'\), exchangeTable\(ex, /);
     // Overview's numbers, and the audit log's results and header as live events come in
     assert.match(fn('updateKpis'), /if \(!a11yDraw\(k, cards\.join\(''\)\)\) return;/);
     assert.match(fn('updateAudit'), /a11yDraw\(box, auditResults\(\)\);\s*if \(top\) a11yDraw\(top, auditHead\(\)\);/);

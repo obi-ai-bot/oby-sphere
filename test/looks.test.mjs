@@ -265,7 +265,9 @@ describe('a look in the console', () => {
     assert.doesNotMatch(m, /peer-by">\$\{picture/, 'not a small one beside its name');
     const page = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
     assert.match(page, /\.msg\.is-oby \{ display: grid; grid-template-columns: 44px minmax\(0, 1fr\);/);
-    assert.match(page, /<span class="pic">\$\{picture\(a, 52\)\}<\/span>/, 'the map’s are bigger too');
+    // the map's are bigger too: 52 px, smaller only on a crowded ring (the review, P2)
+    assert.match(page, /<span class="pic">\$\{picture\(a, rock\)\}<\/span>/, 'the map’s are bigger too');
+    assert.match(page, /rock: crowded \? Math\.max\(30, Math\.min\(52, Math\.round\(gap \* 0\.6\)\)\) : 52/);
   });
 
   test('every rock is lit, small ones too, with only their bigger marks', () => {

@@ -564,6 +564,9 @@ describe("the console page's admin markup", () => {
       // whether it can answer now (#160): away, offline since when, or its state
       availWords: () => 'Online',
       availDot: () => 'online',
+      // the member rows whose "…" is open (Suspend and Remove show then)
+      MEM: { open: new Set(S?.open || []) },
+      MEM_DOTS: '',
     };
     vm.createContext(ctx);
     return vm.runInContext(`${fnSource('agentIdOk')}; ${fnSource(fn)}; ${fn}()`, ctx);
@@ -581,13 +584,18 @@ describe("the console page's admin markup", () => {
     assert.equal((html.match(/data-role=/g) || []).length, 1, 'only bob gets a button (alice is the only admin)');
   });
 
-  test('Members: suspend and remove for real members only', () => {
-    const html = render('pageMembers', agents);
+  test('Members: suspend and remove for real members only, behind one "…" per row', () => {
+    const shut = render('pageMembers', agents);
+    assert.match(shut, /<button type="button" class="set-button sm mem-more" data-mem-more="a_bob" aria-expanded="false" aria-label="Manage Bob"/);
+    assert.ok(!shut.includes('data-remove'), 'shut: no Suspend or Remove yet');
+    const html = render('pageMembers', agents, { open: ['a_bob'] });
+    assert.match(html, /data-mem-more="a_bob" aria-expanded="true"/);
     assert.match(html, /data-suspend="a_bob"/);
     assert.match(html, /data-remove="a_bob"/);
     assert.ok(!html.includes('onfocus'), 'the id never reaches the markup');
     assert.equal((html.match(/data-remove=/g) || []).length, 1);
-    assert.ok(!render('pageMembers', agents, { admin: false }).includes('data-remove'), 'no actions for a member who is not an admin');
+    assert.equal((html.match(/data-mem-more=/g) || []).length, 1, 'not for yourself, nor an id the relay should never send');
+    assert.ok(!render('pageMembers', agents, { admin: false, open: ['a_bob'] }).includes('data-remove'), 'no actions for a member who is not an admin');
   });
 
   test("Members: a removed member's handle can be released, by an admin, once", () => {

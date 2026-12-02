@@ -3850,15 +3850,80 @@ function listFiles() {
     .sort((a, b) => (a.ts < b.ts ? 1 : -1));
 }
 
+// GET /api/audit: a page of the log, in seq order. The newest `limit` (default 200, at most 1000);
+// `after=<seq>`: the first `limit` after it; `before=<seq>`: the newest `limit` before it. Filters
+// run over the whole log, so a page never holds less than it could: `type` (event types, comma-
+// separated), `member` (an agent id, or `operator` for the admin key: whoever did it or whom it was
+// about), `since` (a time), `q` (words: each must appear in its type, #seq, detail, or the handle or
+// owner's name of whoever did it or whom it was about). `matched` counts what matches in the whole
+// log; `older` and `newer` how many of those come before and after this page.
+const AUDIT_TYPE = /^[a-z]{1,20}$/;
+function auditQuery(sp) {
+  const f = {};
+  const type = sp.get('type');
+  if (type) {
+    const t = type.split(',').filter(Boolean);
+    if (!t.length || t.length > 40 || !t.every((x) => AUDIT_TYPE.test(x))) throw err(400, 'bad_request', 'type: event types, comma-separated (ask,reply).');
+    f.types = new Set(t);
+  }
+  const member = sp.get('member');
+  if (member) {
+    if (member !== 'operator' && !AGENT_ID.test(member)) throw err(400, 'bad_request', 'member: an agent id, or operator.');
+    f.member = member;
+  }
+  const since = sp.get('since');
+  if (since) {
+    const t = Date.parse(since);
+    if (!Number.isFinite(t)) throw err(400, 'bad_request', 'since: a time, such as 2026-12-02T09:00:00Z.');
+    f.since = t;
+  }
+  const words = String(sp.get('q') || '').slice(0, 200).toLowerCase().split(/\s+/).filter(Boolean).slice(0, 20);
+  if (words.length) f.words = words;
+  return Object.keys(f).length ? f : null;
+}
+const auditName = (id) => (id === 'operator' ? 'admin key' : id && S.agents[id] ? `${S.agents[id].name} ${S.agents[id].owner || ''}` : '');
+function auditHit(e, f) {
+  if (f.types && !f.types.has(e.type)) return false;
+  if (f.member && e.actor !== f.member && e.target !== f.member) return false;
+  if (f.since !== undefined && !(Date.parse(e.ts) >= f.since)) return false;
+  if (f.words) {
+    const hay = [e.type, `#${e.seq}`, auditName(e.actor), auditName(e.target), e.detail].join(' ').toLowerCase();
+    if (!f.words.every((w) => hay.includes(w))) return false;
+  }
+  return true;
+}
 function auditPage(url) {
-  const limit = Math.min(1000, Number(url.searchParams.get('limit')) || 200);
-  const after = Number(url.searchParams.get('after'));
-  let list;
-  if (Number.isFinite(after) && url.searchParams.has('after')) {
-    const first = auditEvents.findIndex((e) => e && e.seq > after);
-    list = first < 0 ? [] : auditEvents.slice(first, first + limit);
-  } else list = auditEvents.slice(-limit);
-  return { events: list.filter(Boolean), head: auditHead, verified: verifyChain(), total: auditEvents.length };
+  const sp = url.searchParams;
+  const asked = Math.floor(Number(sp.get('limit')));
+  const limit = asked > 0 ? Math.min(1000, asked) : 200;
+  const cursor = (k) => {
+    if (!sp.has(k) || sp.get(k) === '') return null;
+    const n = Number(sp.get(k));
+    if (!Number.isFinite(n)) throw err(400, 'bad_request', `${k}: an event's seq.`);
+    return n;
+  };
+  const after = cursor('after');
+  const before = after === null ? cursor('before') : null;
+  const f = auditQuery(sp);
+  const hit = (e) => !!e && (!f || auditHit(e, f));
+  const list = [];
+  if (after !== null) {
+    for (let i = auditEvents.findIndex((e) => e && e.seq > after); i >= 0 && i < auditEvents.length && list.length < limit; i++) if (hit(auditEvents[i])) list.push(auditEvents[i]);
+  } else {
+    for (let i = auditEvents.length - 1; i >= 0 && list.length < limit; i--) if (hit(auditEvents[i]) && (before === null || auditEvents[i].seq < before)) list.push(auditEvents[i]);
+    list.reverse();
+  }
+  // where this page sits among what matches (an empty page: past its cursor)
+  const lo = list.length ? list[0].seq : after !== null ? after + 1 : before ?? Infinity;
+  const hi = list.length ? list[list.length - 1].seq : after !== null ? after : (before ?? Infinity) - 1;
+  let matched = 0, older = 0, newer = 0;
+  for (const e of auditEvents) {
+    if (!hit(e)) continue;
+    matched++;
+    if (e.seq < lo) older++;
+    else if (e.seq > hi) newer++;
+  }
+  return { events: list, head: auditHead, verified: verifyChain(), total: auditEvents.length, matched, older, newer };
 }
 
 // only the instruments the relay knows (and the one representatives add for their owner): a name a
