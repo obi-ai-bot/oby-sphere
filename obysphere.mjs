@@ -349,7 +349,7 @@ async function consoleSignInUrl(name, port, hash = '') {
   if (!secret) return null;
   try {
     const r = await fetch(`http://127.0.0.1:${port}/local/open-code`, { method: 'POST', headers: { [CONSOLE_AUTH_HEADER]: secret, 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000), redirect: 'error' });
-    const code = r.ok ? (await r.json())?.code : null;
+    const code = r.ok ? (await jsonUpTo(r))?.code : null;
     const url = typeof code === 'string' && /^[A-Za-z0-9_-]{43}$/.test(code) ? `${consoleUrl(name, port)}#code=${code}${hash ? `&${hash}` : ''}` : '';
     return /^http:\/\/[a-z0-9.-]+:\d{1,5}\/#[A-Za-z0-9=&:_-]+$/.test(url) ? url : null; // plain enough for osascript's quotes
   } catch {
@@ -381,7 +381,7 @@ async function consoleAnswers(name, port) {
     const nonce = randomBytes(18).toString('base64url');
     try {
       const r = await fetch(`http://${host}:${port}/console-hello?nonce=${nonce}`, { signal: AbortSignal.timeout(1500), redirect: 'error' });
-      const j = r.ok ? await r.json() : null;
+      const j = r.ok ? await jsonUpTo(r) : null;
       const want = createHmac('sha256', secret).update(`obysphere console hello ${nonce}`).digest('hex');
       return typeof j?.proof === 'string' && j.proof.length === want.length && timingSafeEqual(Buffer.from(j.proof), Buffer.from(want));
     } catch (e) {
@@ -820,7 +820,7 @@ async function consoleState(name, port) {
   const get = async (route) => {
     try {
       const r = await fetch(`http://127.0.0.1:${port}${route}`, { headers: { [CONSOLE_AUTH_HEADER]: secret }, signal: AbortSignal.timeout(3000), redirect: 'error' });
-      return r.ok ? await r.json() : null;
+      return r.ok ? await jsonUpTo(r, 32 * 1024 * 1024) : null; // what waits for you, words and all: at most what rep.mjs reads of any answer
     } catch {
       return null;
     }
@@ -1296,7 +1296,7 @@ async function relayHealth(base) {
   try {
     const r = await fetch(u, { signal: AbortSignal.timeout(5000), redirect: 'error', headers: { 'user-agent': 'obysphere' } });
     if (!r.ok) return { ok: false, error: `HTTP ${r.status}` };
-    const j = await r.json().catch(() => ({}));
+    const j = await jsonUpTo(r).catch(() => ({}));
     const v = String(j.version || '').replace(/^obysphere\//, '');
     return { ok: j.ok === true, version: /^\d{1,6}(\.\d{1,6}){0,2}$/.test(v) ? v : null, store: clean(j.store, 10) || null, sealed: !!j.sealed, paused: !!j.paused };
   } catch (e) {
@@ -1514,7 +1514,7 @@ async function latestRelease() {
     throw e;
   }
   if (!r.ok) throw new Error(`GitHub answered ${r.status} when asked for the latest release`);
-  const tag = String((await r.json().catch(() => ({}))).tag_name || '');
+  const tag = String((await jsonUpTo(r, 1024 * 1024).catch(() => ({}))).tag_name || '');
   const v = tag.replace(/^v/, '');
   if (!VER.test(v)) throw new Error(`the latest release's tag isn't a version: ${JSON.stringify(clean(tag, 40))}`);
   return { tag, version: v };
@@ -2418,6 +2418,24 @@ function shq(s) {
 // why a request failed, in a word (ECONNREFUSED, ENOTFOUND, …)
 function netWhy(e) {
   return e?.cause?.code || e?.cause?.errors?.[0]?.code || (e?.name === 'TimeoutError' ? 'timed out' : e?.cause?.message || e?.message) || 'failed';
+}
+// an answer read as JSON, up to the most it can be (as rep.mjs's jsonUpTo): more is refused, whether
+// its sender says so first or just keeps sending, and the rest is left unread
+const SMALL_ANSWER = 64 * 1024;
+async function jsonUpTo(r, max = SMALL_ANSWER) {
+  const over = () => new Error(`the answer was larger than the ${Math.round(max / 1024)} KB it could be`);
+  if (Number(r.headers.get('content-length')) > max) {
+    await r.body?.cancel().catch(() => {});
+    throw over();
+  }
+  const parts = [];
+  let n = 0;
+  for await (const c of r.body || []) {
+    n += c.length;
+    if (n > max) throw over(); // leaving the loop cancels the rest
+    parts.push(c);
+  }
+  return JSON.parse(Buffer.concat(parts, n).toString('utf8'));
 }
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
