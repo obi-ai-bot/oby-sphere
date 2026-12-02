@@ -8858,7 +8858,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const said = words.trim().toLowerCase();
     let saidHost = '';
     try { saidHost = /^https?:\/\//i.test(said) ? new URL(said).host.toLowerCase() : ''; } catch {}
-    const shows = label === null || said === href.toLowerCase() || said === host || saidHost === host;
+    // and the host as the words write it, which must be the one it goes to: a look-alike letter
+    // (gіthub.com goes to xn--gthub-n2e.com), a user name before @ or an escape says otherwise
+    const written = /^https?:\/\/([^/?#]*)/.exec(said)?.[1] ?? said;
+    const shows = (label === null || said === href.toLowerCase() || said === host || saidHost === host) && [host, `${host}:443`, `${host}:80`].includes(written);
     const where = shows ? '' : ` <span class="tok-host">(${esc(host || href)})</span>`;
     if (!host || LOCAL_HOST.test(host)) return `${esc(words)}${label === null ? '' : ` <span class="tok-host">(${esc(href)})</span>`}`;
     return `<a class="tok-url" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(words)}</a>${where}`;

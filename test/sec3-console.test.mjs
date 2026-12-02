@@ -217,6 +217,24 @@ describe('links in messages', () => {
     const clickable = ['[open](http://localhost.:4851/)', 'see http://alice.localhost.:4851/#page=you', '[x](http://[::ffff:127.0.0.1]:4851/)', '[x](http://[::ffff:7f00:1]:4851/)', 'see http://localhost%2e:4851/', '[x](http://[::ffff:0.0.0.0]:4851/)', '[x](http://127.0.0.1.:4851/)'].filter((s) => md(s).includes('href='));
     assert.deepEqual(clickable, [], `clickable links to this machine: ${clickable.join(' ')}`);
   });
+
+  // S3-CONSOLE-06
+  test('a link shows its real host when the address as written spells another one (a look-alike letter)', () => {
+    // the control: an ordinary address needs nothing more, and a label that differs says where it goes
+    assert.ok(!md('https://github.com/obi-ai-bot/oby-sphere').includes('tok-host'));
+    assert.ok(!md('https://github.com:443/obi-ai-bot/oby-sphere').includes('tok-host'), 'the default port says nothing new');
+    assert.match(md('[github.com](https://xn--gthub-n2e.com/login)'), /\(xn--gthub-n2e\.com\)/);
+    // "gіthub.com" with a Cyrillic і: the link goes to xn--gthub-n2e.com, which the words don't say
+    for (const s of ['see https://gіthub.com/login', '[https://gіthub.com/login](https://gіthub.com/login)']) {
+      const out = md(s);
+      assert.ok(!out.includes('href=') || out.includes('xn--gthub-n2e.com'), `${s} is a link that doesn't say where it goes: ${out}`);
+    }
+    // the same when the words are an address that goes to that host, or a user name stands before the host
+    for (const [s, real] of [['[https://gіthub.com/a](https://xn--gthub-n2e.com/b)', 'xn--gthub-n2e.com'], ['see https://github.com@evil.example/login', 'evil.example']]) {
+      const out = md(s);
+      assert.ok(!out.includes('href=') || out.includes(`(${real})`), `${s} is a link that doesn't say where it goes: ${out}`);
+    }
+  });
 });
 
 // ---- in a real browser
