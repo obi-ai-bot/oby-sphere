@@ -154,6 +154,28 @@ async function smallSphere(t, { count = false } = {}) {
   return { world, at, call, post, consoleFor, reads };
 }
 
+describe("search in a Sphere with alice, bob and carol: what another member's doings leave in it, and take out of it", { timeout: 120000 }, () => {
+  // The index holds "the newest 20,000 messages" (SETTINGS.md, Search), and a member "can't push
+  // everyone else's history out" of what a Sphere keeps (SECURITY.md, No flooding). The index also
+  // stops at 20 million characters, and counts each message's words folded for matching: a
+  // character such as U+FDFA folds to 18, so one member's few dozen long posts fill it.
+  // S3-SEARCH-05
+  test("a few dozen long posts by carol don't push bob's older message out of alice's search", async (t) => {
+    const { at, post, call, consoleFor } = await smallSphere(t);
+    const heron = await post('bob', 'general', 'A heron note, kept by the Sphere.');
+    const alice = await consoleFor('alice');
+    await alice.pageLoads();
+    assert.deepEqual((await alice.find('heron', { wait: true })).results.map((x) => x.id), [heron.id], 'in her search');
+    const long = 'ﷺ'.repeat(20000); // as many characters as the relay keeps of a message
+    for (let i = 0; i < 60; i++) await post('carol', 'general', long);
+    const held = (await call('GET', '/api/messages?limit=200', { tok: at.alice.token })).messages;
+    assert.ok(held.some((m) => m.id === heron.id), "the relay still keeps bob's note");
+    await alice.pageLoads(); // a page loads: a catch-up reads carol's posts into the index
+    const r = await alice.find('heron', { wait: true });
+    assert.deepEqual(r.results.map((x) => x.id), [heron.id], `carol posted 60 long messages, and alice's search no longer finds bob's note (it searched ${r.searched} messages)`);
+  });
+});
+
 // ---------------------------------------------------------------- a sealed Sphere behind a relay turned hostile
 
 // alice, bob and carol joined a sealed Sphere through test/hostile-relay.mjs, so their Obys have

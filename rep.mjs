@@ -6015,6 +6015,10 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       return typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : undefined;
     };
     const files = o.readable ? o.files.map((f) => ({ id: f.id, name: safeName(f.name), mime: safeMime(f.mime), size: Number(f.size) || 0, sha256: sha(f.id) })) : m.files.map((f) => ({ id: f.id }));
+    // what's matched: the words and file names folded, at most 3 times as long as they are. The index
+    // counts what it keeps, and a character such as U+FDFA folds to 18: one member's long posts of it
+    // would push everyone's older messages out (Hangul, the most a script needs, folds to 3)
+    const words = o.readable ? `${text}\n${files.map((f) => f.name).join('\n')}` : '';
     return {
       id: m.id,
       ts: m.ts,
@@ -6033,7 +6037,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       bytes: m.sealed ? Math.round((String(m.sealed.ct || '').length * 3) / 4) : 0,
       text,
       files,
-      hay: o.readable ? searchFold(`${text}\n${files.map((f) => f.name).join('\n')}`) : '',
+      hay: searchFold(words).slice(0, 3 * words.length),
     };
   }
 
