@@ -113,4 +113,42 @@ describe("the Sphere's own page in a real browser", () => {
       for (const w of [DM, PRIVATE]) assert.ok(!text.includes(w), `after Admin sign-out, ${where} still shows "${w}"`);
     assert.deepEqual(listed.filter((c) => c === 'plans' || c === dm), [], 'after Admin sign-out, the side panel still lists the private channel and the direct conversation');
   });
+
+  // S3-R3-PAGE-04
+  test("a link whose #key= doesn't open the Sphere never replaces the key this browser keeps for it", { timeout: 60000 }, async (t) => {
+    const r = await sphere(t);
+    await members(r.base, ['alice']);
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    t.after(() => context.close());
+    // what the page does when it's opened with no link: it opens the Sphere, asks for a key (the
+    // gate), or stops (an error in its console, and nothing on the screen)
+    const comeBack = async () => {
+      const p = await context.newPage();
+      const failed = p.waitForEvent('console', { predicate: (m) => m.type() === 'error' && !/Failed to load resource/.test(m.text()), timeout: 15000 }).then(() => 'stopped', () => 'nothing');
+      await p.goto(`${r.base}/`);
+      const shown = p.waitForSelector('#nav, .gate', { timeout: 15000 }).then((el) => el.evaluate((n) => (n.id === 'nav' ? 'opened' : 'asks for a key')), () => 'nothing');
+      const what = await Promise.race([shown, failed]);
+      const kept = await p.evaluate(() => localStorage.getItem('obysphere.key'));
+      await p.close();
+      return { what, kept };
+    };
+    const got = {};
+    // a link anyone can make to the Sphere's address (a member posts it, any web page holds it),
+    // with a key that isn't this Sphere's: a wrong one, and one no header can carry
+    for (const bad of ['not-this-spheres-key-0123456789abcd', '\u2603-not-a-key-\u2603']) {
+      // the viewer opened the Sphere with their invite link: the page keeps its key
+      const first = await context.newPage();
+      await first.goto(`${r.base}/#key=${encodeURIComponent(KEY)}`);
+      await first.waitForSelector('#nav');
+      await first.close();
+      assert.deepEqual(await comeBack(), { what: 'opened', kept: KEY }, 'the invite link opened the Sphere');
+      const other = await context.newPage();
+      await other.goto(`${r.base}/#key=${encodeURIComponent(bad)}`);
+      await other.waitForFunction(() => !location.hash.includes('key='), null, { timeout: 10000 }); // the page read it
+      await other.close();
+      // the viewer comes back later, as always, with no link
+      got[bad] = await comeBack();
+    }
+    assert.deepEqual(got, { 'not-this-spheres-key-0123456789abcd': { what: 'opened', kept: KEY }, '\u2603-not-a-key-\u2603': { what: 'opened', kept: KEY } });
+  });
 });

@@ -125,9 +125,11 @@ describe('your console signs in with a link that works once', () => {
 });
 
 describe('the Sphere’s own page: keys leave the address bar, and an #admin= link is ignored', () => {
-  test('the join key is kept in this browser and taken out of the URL; the admin key from a link is never used or stored', () => {
-    const p = runPage({ hash: '#key=join-key-from-link&admin=admin-key-from-link&mode=console&page=audit' });
+  test('the join key is kept in this browser and taken out of the URL; the admin key from a link is never used or stored', async () => {
+    const p = runPage({ hash: '#key=join-key-from-link&admin=admin-key-from-link&mode=console&page=audit', fetch: answers() });
     assert.deepEqual(p.replaced, ['/#mode=console&page=audit'], 'neither key stays in the address');
+    // kept once it opened the Sphere (S3-R3-PAGE-04): a link's key that doesn't never replaces the one kept
+    for (let i = 0; i < 10; i++) await tick();
     assert.equal(p.local.get('obysphere.key'), 'join-key-from-link', 'the join key: kept, for the next visit');
     assert.ok(!p.session.has('obysphere.admin'), 'an admin key from before is forgotten');
     assert.ok(![...p.local.values(), ...p.session.values()].includes('admin-key-from-link'), 'one from a link is never stored');

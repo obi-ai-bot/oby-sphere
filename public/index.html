@@ -1966,8 +1966,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     for (const k of ['key', 'auth', 'code', 'admin']) hp.delete(k);
     history.replaceState(null, '', location.pathname + location.search + (String(hp) ? `#${hp}` : ''));
   }
-  S.key = CONSOLE ? 'console' : hashKey || store.get('obysphere.key');
-  if (hashKey) store.set('obysphere.key', hashKey);
+  // a link's key is kept in this browser only once it opened the Sphere (boot, below): any page can
+  // link here with a key of its own, which never replaces the one kept; when it doesn't open the
+  // Sphere, the page opens with the kept one
+  const keptKey = CONSOLE ? null : store.get('obysphere.key');
+  S.key = CONSOLE ? 'console' : hashKey || keptKey;
   // the admin key lives in this page's memory only: never in the URL (an #admin= link is ignored)
   // or the browser's storage, and a reload forgets it. In your console, admins are members: no
   // admin key is ever kept in the page (Admin access… claims once).
@@ -1980,7 +1983,16 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // your console signs in first (not a return: the rest of this script runs before boot does)
   if (CONSOLE) openConsole();
   else if (!S.key) return gate();
-  else boot().catch((e) => { if (S.signedOut) return; if (String(e.message).startsWith('401')) gate('That key didn’t open this Obysphere.'); else console.error(e); });
+  // a key no header can carry (a character past Latin-1) opens nothing: as a wrong one, never a blank page
+  else if (!/^[\x20-\xff]+$/.test(S.key)) keyRefused();
+  else boot().then(() => { if (hashKey && hashKey !== keptKey) store.set('obysphere.key', hashKey); }, (e) => { if (S.signedOut) return; if (String(e.message).startsWith('401')) keyRefused(); else console.error(e); });
+
+  // the key didn't open the Sphere: a link's, while this browser keeps another, gives way to that one
+  // (the address no longer has it); else the gate
+  function keyRefused() {
+    if (hashKey && keptKey && hashKey !== keptKey) return location.reload();
+    gate('That key didn’t open this Obysphere.');
+  }
 
   function gate(err) {
     $('#root').innerHTML = `<div class="gate"><form>${obyFace(48)}<h2>Open an Obysphere</h2><p>Paste the key from your invite link.</p><input class="set-field" name="k" placeholder="Obysphere key" aria-label="Obysphere key" autocomplete="off" autofocus>${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}<button class="modal-primary">Open</button></form></div>`;
