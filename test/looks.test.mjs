@@ -1,7 +1,8 @@
-// An Oby's look: a colour and eyes its owner picks on Your Oby, kept on the relay (POST /api/me
-// { look }, by name from fixed lists, never a colour or markup of its own) and drawn by every
-// console wherever that Oby appears; people (you, in the rail and your account) keep their
-// initials. The relay on its own, then the page's functions run with made-up data. `npm test`.
+// An Oby's look: its rock (stone and tone, shape, what grows on it, what sits on top, a seed) and its
+// eyes, picked by its owner on Your Oby, kept on the relay (POST /api/me { look }, by name from fixed
+// lists, never a colour or markup of its own) and drawn by every console wherever that Oby appears;
+// a look from before rocks is a colour and eyes; people (you, in the rail and your account) keep
+// their initials. The relay on its own, then the page's functions run with made-up data. `npm test`.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -39,6 +40,9 @@ const stop = (p) => new Promise((resolve) => {
   p.kill('SIGTERM');
 });
 
+const RULE = 'look is { color, eyes } or { color, eyes, stone, tone, shape, cover, top, seed } (color: bone, sky, mint, lemon, peach, rose, lilac, sand; eyes: pill, round, happy, sleepy; stone: marble, granite, basalt, sandstone, limestone, slate, obsidian, jade, pumice, lava; shape: pebble, egg, boulder, slab, standing, shard; cover: bare, moss, lichen, snow; top: none, sprout, flower, mushroom, crystals, little; tone: 0, 1 or 2; seed: 1 to 12 of a-z and 0-9), or null for the usual one.';
+const ROCK_LOOK = { color: 'mint', eyes: 'happy', stone: 'jade', tone: 1, shape: 'egg', cover: 'moss', top: 'sprout', seed: 'k3f9' };
+
 describe('a look on the relay', () => {
   let relay, dir;
   const ag = {};
@@ -72,7 +76,7 @@ describe('a look on the relay', () => {
     for (const look of [{ color: 'red', eyes: 'happy' }, { color: 'mint', eyes: 'x' }, { color: 'mint' }, { color: 'mint', eyes: 'happy', hat: 'top' }, { color: '#ff0000', eyes: 'pill' }, ['mint', 'happy'], 'mint', 3]) {
       const r = await call('POST', '/api/me', ag.alice.token, { look });
       assert.equal(r.status, 400, JSON.stringify(look));
-      assert.match(r.error, /^look is \{ color, eyes \} \(color: bone, sky, mint, lemon, peach, rose, lilac, sand; eyes: pill, round, happy, sleepy\), or null for the usual one\.$/);
+      assert.equal(r.error, RULE);
     }
     assert.deepEqual(await lookOf('alice'), { color: 'mint', eyes: 'happy' }, 'what it had stays');
     // a change that doesn't name a look leaves it alone
@@ -80,13 +84,34 @@ describe('a look on the relay', () => {
     assert.deepEqual(await lookOf('alice'), { color: 'mint', eyes: 'happy' });
   });
 
+  test('a rock: all of its parts, each from its list, with a colour and eyes; then every member sees it', async () => {
+    const r = await call('POST', '/api/me', ag.alice.token, { look: ROCK_LOOK });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.agent.look, ROCK_LOOK);
+    assert.deepEqual(await lookOf('alice'), ROCK_LOOK);
+    const bad = [
+      { ...ROCK_LOOK, stone: 'gold' }, { ...ROCK_LOOK, tone: 3 }, { ...ROCK_LOOK, tone: '1' }, { ...ROCK_LOOK, shape: 'cube' },
+      { ...ROCK_LOOK, cover: 'grass' }, { ...ROCK_LOOK, top: 'hat' }, { ...ROCK_LOOK, seed: 'K3F9' }, { ...ROCK_LOOK, seed: 'abcdefghijklm' },
+      { ...ROCK_LOOK, seed: '' }, { ...ROCK_LOOK, seed: '"><b>' }, { ...ROCK_LOOK, seed: 7 }, { ...ROCK_LOOK, color: undefined },
+      (({ seed, ...rest }) => rest)(ROCK_LOOK), (({ stone, ...rest }) => rest)(ROCK_LOOK), { ...ROCK_LOOK, hat: 'top' },
+    ];
+    for (const look of bad) {
+      const b = await call('POST', '/api/me', ag.alice.token, { look });
+      assert.equal(b.status, 400, JSON.stringify(look));
+      assert.equal(b.error, RULE);
+    }
+    assert.deepEqual(await lookOf('alice'), ROCK_LOOK, 'what it had stays');
+    // a look from before rocks is still a look
+    assert.deepEqual((await call('POST', '/api/me', ag.alice.token, { look: { color: 'mint', eyes: 'happy' } })).agent.look, { color: 'mint', eyes: 'happy' });
+  });
+
   test('null goes back to the usual look; a look is kept across a restart', async () => {
-    await call('POST', '/api/me', ag.bob.token, { look: { color: 'lemon', eyes: 'sleepy' } });
+    await call('POST', '/api/me', ag.bob.token, { look: { ...ROCK_LOOK, color: 'lemon', eyes: 'sleepy' } });
     assert.equal((await call('POST', '/api/me', ag.alice.token, { look: null })).agent.look, null);
     assert.equal(await lookOf('alice'), null);
     await stop(relay.p);
     relay = await startRelay(dir);
-    assert.deepEqual(await lookOf('bob'), { color: 'lemon', eyes: 'sleepy' });
+    assert.deepEqual(await lookOf('bob'), { ...ROCK_LOOK, color: 'lemon', eyes: 'sleepy' });
     assert.equal(await lookOf('alice'), null);
   });
 });
@@ -105,36 +130,62 @@ function run(names, call, given = {}, consts = []) {
   return base.__out;
 }
 const plain = (v) => JSON.parse(JSON.stringify(v));
-const LOOK = ['LOOK_COLORS', 'LOOK_EYES', 'LOOK_WORDS', 'EYES', 'OBY_PATH', 'AVATAR_COLORS', 'djb2', 'obyPic'];
+const LOOK = ['ROCK', 'LOOK_COLORS', 'LOOK_EYES', 'LOOK_WORDS', 'AVATAR_COLORS', 'djb2', 'obyPic'];
+const PICS = ['lookOf', 'rockOf', 'lookColorOf', 'obyFace'];
+// a picture's own ids (each drawing names its gradients and clip anew) left out, to compare two
+const same = (svg) => svg.replace(/rk[0-9a-z]+/g, 'rk');
 
 describe('a look in the console', () => {
-  const lookOf = (a) => plain(run(['lookOf'], 'lookOf(A)', { A: a }, LOOK));
+  const lookOf = (a) => plain(run(PICS, 'lookOf(A)', { A: a }, LOOK));
+  const stones = Object.keys(plain(run([], 'ROCK.STONES', {}, ['ROCK'])));
 
-  test('its own, or the usual eyes and a colour from its id: the same in every console', () => {
-    assert.deepEqual(lookOf({ id: 'a_1', look: { color: 'rose', eyes: 'round' } }), { color: 'rose', eyes: 'round' });
+  test('its own rock, or the usual eyes and a rock from its id: the same in every console', () => {
+    const own = lookOf({ id: 'a_1', look: ROCK_LOOK });
+    assert.deepEqual(own, { color: 'mint', eyes: 'happy', rock: { stone: 'jade', tone: 1, shape: 'egg', cover: 'moss', top: 'sprout', seed: 'k3f9' } });
     const a = lookOf({ id: 'a_xyz' });
     assert.equal(a.eyes, 'pill');
-    assert.deepEqual(lookOf({ id: 'a_xyz' }), a, 'the same id, the same colour');
-    const colours = new Set(['a_1', 'a_2', 'a_3', 'a_4', 'a_5', 'a_6', 'a_7', 'a_8', 'a_9'].map((id) => lookOf({ id }).color));
-    assert.ok(colours.size >= 3, 'Obys that haven’t picked differ');
+    assert.ok(stones.includes(a.rock.stone), a.rock.stone);
+    assert.equal(a.rock.seed, 'axyz', 'its seed: its id’s letters and digits');
+    assert.deepEqual(lookOf({ id: 'a_xyz' }), a, 'the same id, the same rock');
+    const rocks = new Set(['a_1', 'a_2', 'a_3', 'a_4', 'a_5', 'a_6', 'a_7', 'a_8', 'a_9'].map((id) => JSON.stringify(lookOf({ id }).rock)));
+    assert.equal(rocks.size, 9, 'Obys that haven’t picked differ');
+    // a look from before rocks: its colour and eyes, and the rock its colour makes
+    const old = lookOf({ id: 'a_1', look: { color: 'rose', eyes: 'round' } });
+    assert.deepEqual([old.color, old.eyes], ['rose', 'round']);
+    assert.ok(stones.includes(old.rock.stone));
     // what isn't a look of the lists is the usual one, part by part
     assert.equal(lookOf({ id: 'a_xyz', look: { color: '"><script>', eyes: 'happy' } }).color, a.color);
     assert.equal(lookOf({ id: 'a_xyz', look: { color: 'mint', eyes: 'x' } }).eyes, 'pill');
     assert.deepEqual(lookOf({ id: 'a_xyz', look: 'mint' }), a);
+    for (const bad of [{ stone: '"><img>' }, { shape: 'cube' }, { seed: 'K3F9' }, { seed: '"><b>' }, { top: 'hat' }]) {
+      assert.notEqual(lookOf({ id: 'a_1', look: { ...ROCK_LOOK, ...bad } }).rock.seed, 'k3f9', JSON.stringify(bad));
+    }
+    // its tone, kept to one its stone has
+    assert.equal(lookOf({ id: 'a_1', look: { ...ROCK_LOOK, stone: 'pumice', tone: 2 } }).rock.tone, 1);
   });
 
-  test('its face in its colour, with its eyes; every other picture is an Oby, and people keep their initials', () => {
-    const face = (look) => run(['lookOf', 'obyFace'], 'obyPic({ id: "a_1", look: L }, 24)', { L: look }, LOOK);
-    assert.match(face({ color: 'mint', eyes: 'happy' }), /fill="#8fe3bf"\/><g fill="none" stroke="#0d0d0e"[^>]*><path d="M5\.7 14\.1q1\.7-3 3\.4 0"\/>/);
-    assert.match(face({ color: 'lemon', eyes: 'round' }), /fill="#f4d96b"\/><g fill="#0d0d0e"><circle cx="7\.4"/);
-    assert.match(face({ color: 'bone', eyes: 'sleepy' }), /fill="#f1f1ee"\/><g fill="#0d0d0e"><rect x="5\.8" y="12\.5" width="3\.2" height="1\.4"/);
-    assert.match(face({ color: 'bone', eyes: 'pill' }), /<rect x="6" y="10\.6" width="2\.8" height="5" rx="1\.4"\/>/);
-    for (const l of [{ color: 'mint', eyes: 'happy' }, {}]) assert.match(face(l), /^<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">/);
+  test('its rock with its eyes, never markup of its own; every other picture is an Oby, and people keep their initials', () => {
+    const pic = (look, size = 24) => run(PICS, `obyPic({ id: "a_1", look: L }, ${size})`, { L: look }, LOOK);
+    const jade = pic(ROCK_LOOK);
+    assert.match(jade, /^<span class="rock" style="width:24px;height:24px;--ey:[\d.]+%;--beat:\d+ms;--at:-\d+ms" aria-hidden="true"><svg class="rock-body" viewBox="[-\d. ]+" overflow="visible" aria-hidden="true">/);
+    assert.match(jade, /fill="#97c0a1"/, 'celadon jade');
+    assert.match(jade, /fill="#6c8b3b"/, 'moss');
+    assert.match(jade, /fill="#86c45e"/, 'a sprout');
+    assert.match(jade, /<path d="M[^"]+Q[^"]+" fill="none" stroke="#0d0d0e"[^>]*stroke-linecap="round"\/>/, 'happy eyes');
+    // eyes: round ones are as wide as tall; sleepy ones are slits, with no reflection
+    const eyeRects = (svg) => [...svg.matchAll(/<rect x="[\d.-]+" y="[\d.-]+" width="([\d.]+)" height="([\d.]+)" rx="[\d.]+" fill="#0d0d0e"\/>/g)].map((m) => [+m[1], +m[2]]);
+    for (const [w, h] of eyeRects(pic({ ...ROCK_LOOK, eyes: 'round' }))) assert.equal(w, h);
+    for (const [w, h] of eyeRects(pic({ ...ROCK_LOOK, eyes: 'sleepy' }))) assert.ok(w > h * 2);
+    assert.equal(eyeRects(pic({ ...ROCK_LOOK, eyes: 'pill' })).length, 2);
+    // nothing a look carries reaches the page but its names: a hostile one is the usual rock
+    const hostile = pic({ ...ROCK_LOOK, stone: '"><script>alert(1)</script>', seed: '"><img src=x>' });
+    assert.doesNotMatch(hostile, /<script|<img|alert/);
     // an Oby, wherever it's drawn: by its record, or by its handle when that's all there is
     const bob = { id: 'a_bob', name: 'bob', owner: 'Bob Test', look: { color: 'sky', eyes: 'round' } };
-    const pics = run(['lookOf', 'obyFace'], '[avatar(B, 22), avatar({ name: "bob", owner: "Bob Test" }, 22), picture(B, 22)]', { B: bob, members: () => [bob] }, LOOK.filter((c) => c !== 'obyPic').concat('obyPic', 'avatar', 'picture'));
+    const pics = run(PICS, '[avatar(B, 22), avatar({ name: "bob", owner: "Bob Test" }, 22), picture(B, 22)]', { B: bob, members: () => [bob] }, LOOK.concat('avatar', 'picture'));
     for (const p of pics) {
-      assert.match(p, /fill="#9ccbff"/, 'Bob’s Oby, in its look');
+      assert.equal(same(p), same(pics[0]), 'Bob’s Oby, in its look, each time');
+      assert.match(p, /class="rock"/);
       assert.doesNotMatch(p, /owner-avatar|BT/, 'no initials');
     }
     // a person: their initials
@@ -147,48 +198,131 @@ describe('a look in the console', () => {
     assert.match(page, /\$\{it\('you', obyPic\(S\.me, 16\), 'Your Oby'\)\}/);
   });
 
-  test('Your Oby: its face, then a colour and eyes as named radio groups, the colour by name', () => {
+  test('Oby’s mark: the lit white pebble with two eyes, as the favicon has it', () => {
+    const mark = run(PICS, 'obyFace(48)', {}, LOOK);
+    assert.match(mark, /^<span class="rock" style="width:48px;height:48px;[^"]+" aria-hidden="true"><svg class="rock-body"/);
+    assert.match(mark, /<feDiffuseLighting/, 'rendered, not flat');
+    assert.equal((mark.match(/fill="#0d0d0e"\/>/g) || []).length, 2, 'two eyes');
+    const body = /<g filter="url\(#rk\w+g\)"><path d="(M[^"]+Z)" fill="#e8e6e0"\/><g clip-path="url\(#rk\w+c\)"><\/g><\/g>/.exec(mark);
+    assert.ok(body, 'a white stone, no marks');
+    const favicon = fs.readFileSync(path.join(ROOT, 'public', 'favicon.svg'), 'utf8');
+    assert.ok(favicon.includes(body[1]), 'the favicon is the same pebble');
+    assert.match(favicon, /<feDiffuseLighting/);
+  });
+
+  test('its eyes are a layer of their own that blinks on its own beat, and the page moves them', () => {
+    const pic = (seed) => run(PICS, 'obyPic({ id: "a_1", look: L }, 28)', { L: { ...ROCK_LOOK, seed } }, LOOK);
+    const a = pic('k3f9'), b = pic('zz01');
+    // the stone in one picture, the eyes alone in the other, over it
+    const eyes = /<svg class="rock-eyes" viewBox="[-\d. ]+" overflow="visible" aria-hidden="true">([\s\S]*?)<\/svg><\/span>$/.exec(a);
+    assert.ok(eyes, 'an eyes layer, last');
+    assert.match(eyes[1], /^<path d="M[^"]+Q/, 'happy eyes, and nothing else');
+    assert.doesNotMatch(eyes[1], /filter=|<image|<g filter/);
+    assert.doesNotMatch(/<svg class="rock-body"[\s\S]*?<\/svg>/.exec(a)[0], /stroke="#0d0d0e"/, 'no eyes on the stone');
+    // a beat of its own: two seeds, two rhythms
+    const beat = (p) => /--beat:(\d+)ms;--at:-(\d+)ms/.exec(p).slice(1).join('/');
+    assert.notEqual(beat(a), beat(b));
+    assert.equal(beat(a), beat(pic('k3f9')), 'the same rock, the same beat');
+    const page = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+    assert.match(page, /\.rock-eyes \{ will-change: transform; translate: var\(--lx, 0\) var\(--ly, 0\);/);
+    assert.match(page, /@media \(prefers-reduced-motion: reduce\) \{ \.look-face \.rock-sway, \.rock-eyes \{ animation: none; transition: none; \} \}/);
+    assert.match(page, /\n  ctlInit\(\);\n  rockEyes\(\);\n/, 'started with the page');
+  });
+
+  test('the eyes look where the pointer is, and only rocks in sight move', () => {
+    const listeners = {}, frames = [];
+    const el = (left, top) => { const style = { v: {}, setProperty(k, v) { this.v[k] = v; }, getPropertyValue(k) { return this.v[k] || ''; } }; return { style, getBoundingClientRect: () => ({ left, top, right: left + 40, bottom: top + 40, width: 40, height: 40 }) }; };
+    const left = el(100, 100), right = el(500, 100), away = el(100, 5000);
+    run(['rockEyes'], 'rockEyes()', {
+      matchMedia: () => ({ matches: false }), addEventListener: (k, f) => { listeners[k] = f; }, setInterval: () => 0,
+      requestAnimationFrame: (f) => frames.push(f), document: { hidden: false, querySelectorAll: () => [left, right, away] }, innerWidth: 1200, innerHeight: 800, performance: { now: () => 0 },
+    });
+    listeners.pointermove({ clientX: 300, clientY: 118 });
+    frames.shift()();
+    assert.ok(parseFloat(left.style.v['--lx']) > 0, 'the one on the left looks right');
+    assert.ok(parseFloat(right.style.v['--lx']) < 0, 'the one on the right looks left');
+    assert.deepEqual(away.style.v, {}, 'one out of sight is left alone');
+    // reduced motion: nothing listens
+    const none = {};
+    run(['rockEyes'], 'rockEyes()', { matchMedia: () => ({ matches: true }), addEventListener: (k, f) => { none[k] = f; } });
+    assert.deepEqual(Object.keys(none), []);
+  });
+
+  test('every rock is lit, small ones too, with only their bigger marks', () => {
+    const small = run(PICS, 'obyPic({ id: "a_1", look: L }, 22)', { L: { ...ROCK_LOOK, stone: 'granite', tone: 0 } }, LOOK);
+    const big = run(PICS, 'obyPic({ id: "a_1", look: L }, 112)', { L: { ...ROCK_LOOK, stone: 'granite', tone: 0 } }, LOOK);
+    for (const p of [small, big]) assert.match(p, /<feDiffuseLighting/);
+    assert.ok(small.length < big.length / 2, `${small.length} against ${big.length}: fewer specks when small`);
+  });
+
+  test('Your Oby: its rock, then its stone, tone, shape, what grows on it, what sits on top and its eyes, as named radio groups', () => {
     const data = new Map();
-    const html = run(['lookHtml', 'lookOf', 'obyFace', 'ctlSegmented'], 'lookHtml()', {
-      S: { me: { id: 'a_me', look: { color: 'peach', eyes: 'sleepy' } }, agents: new Map() }, CTL: { data },
-    }, [...LOOK, 'ctlName', 'ctlSame', 'ctlAttrs']);
-    assert.match(html, /<span class="look-face" id="you-look-face"><svg width="56" height="56"[^>]*><path [^>]*fill="#ffb991"\/>/);
-    assert.match(html, /<span class="route-label-sm" id="you-look-color-l">Colour<\/span><div class="ctl-seg look-colors" id="you-look-color" data-ctl="seg" role="radiogroup" aria-labelledby="you-look-color-l">/);
-    const swatches = [...html.matchAll(/<button type="button" role="radio" id="you-look-color-(\d)" data-i="\1" aria-checked="(true|false)" tabindex="(0|-1)" title="(\w+)"><span class="look-dot" style="background:#[0-9a-f]{6}" aria-hidden="true"><\/span><span class="sr-only">\4<\/span><\/button>/g)];
-    assert.deepEqual(swatches.map((m) => m[4]), ['Bone', 'Sky', 'Mint', 'Lemon', 'Peach', 'Rose', 'Lilac', 'Sand']);
-    assert.deepEqual(swatches.filter((m) => m[2] === 'true').map((m) => [m[4], m[3]]), [['Peach', '0']], 'the one it has is checked, and the one Tab reaches');
+    const html = run(['lookHtml', 'toneSwatch', ...PICS, 'ctlSegmented'], 'lookHtml()', {
+      S: { me: { id: 'a_me', look: { ...ROCK_LOOK, eyes: 'sleepy' } }, agents: new Map() }, CTL: { data },
+    }, [...LOOK, 'LOOK_PARTS', 'ctlName', 'ctlSame', 'ctlAttrs']);
+    assert.match(html, /<span class="look-face" id="you-look-face"><span class="rock" style="width:112px;height:112px;/);
+    const group = (key) => [...html.matchAll(new RegExp(`<button type="button" role="radio" id="you-look-${key}-(\\d+)" data-i="\\1" aria-checked="(true|false)" tabindex="(0|-1)" title="([^"]+)">`, 'g'))];
+    const words = { stone: ['Marble', 'Granite', 'Basalt', 'Sandstone', 'Limestone', 'Slate', 'Obsidian', 'Jade', 'Pumice', 'Lava rock'], shape: ['Pebble', 'Egg', 'Boulder', 'Slab', 'Standing', 'Shard'], cover: ['Bare', 'Moss', 'Lichen', 'Snow'], top: ['Nothing', 'Sprout', 'Daisy', 'Mushroom', 'Crystals', 'Pebble'], tone: ['Imperial', 'Celadon', 'Lavender'] };
+    const checked = { stone: 'Jade', shape: 'Egg', cover: 'Moss', top: 'Sprout', tone: 'Celadon' };
+    for (const [key, names] of Object.entries(words)) {
+      const g = group(key);
+      assert.deepEqual(g.map((m) => m[4]), names, key);
+      assert.deepEqual(g.filter((m) => m[2] === 'true').map((m) => [m[4], m[3]]), [[checked[key], '0']], `${key}: the one it has is checked, and the one Tab reaches`);
+      assert.match(html, new RegExp(`id="you-look-${key}" data-ctl="seg" role="radiogroup" aria-labelledby="you-look-${key}-l">`));
+      // each a segmented control like the others: arrows, Home, End, and the same change event
+      assert.equal(plain(data.get(`you-look-${key}`)).options.length, names.length);
+    }
+    assert.equal(plain(data.get('you-look-stone')).value, 'jade');
+    assert.equal(plain(data.get('you-look-tone')).value, 1);
+    // every choice drawn as the rock it makes, its eyes yours
+    assert.equal((html.match(/<span class="rock" style="width:30px;height:30px;/g) || []).length, 26);
     assert.match(html, /id="you-look-eyes" data-ctl="seg" role="radiogroup" aria-labelledby="you-look-eyes-l">/);
     assert.match(html, /aria-checked="true" tabindex="0">Sleepy<\/button>/);
-    // the colour group is a segmented control like the others: arrows, Home, End, and the same change event
-    assert.deepEqual(plain(data.get('you-look-color')).value, 'peach');
-    assert.equal(plain(data.get('you-look-color')).options.length, 8);
+    assert.match(html, /<button type="button" class="set-button look-reroll" data-look-reroll title="Another rock of the same kind">Reroll<\/button>/);
     for (const id of [...html.matchAll(/aria-labelledby="([^"]+)"/g)].map((m) => m[1])) assert.ok(html.includes(`id="${id}"`), id);
   });
 
-  test('a pick is shown at once and saved; a relay from before looks says so, and the old look comes back', async () => {
+  test('a pick is shown at once and saved with its colour for older consoles; older relays say so, and the old look comes back', async () => {
     const painted = [];
     const said = [];
-    const run2 = (answer) => {
+    const save = (change, answer) => {
       const agents = [];
-      const out = run(['saveLook', 'lookOf'], 'saveLook({ eyes: "happy" })', {
-        S: { me: { id: 'a_me', look: { color: 'mint', eyes: 'pill' } }, agents: new Map() },
+      const out = run(['saveLook', ...PICS], `saveLook(${JSON.stringify(change)})`, {
+        S: { me: { id: 'a_me', look: ROCK_LOOK }, agents: new Map() },
         document: { getElementById: () => null }, paintLook: (l) => painted.push(plain(l)), a11ySay: (k, w) => said.push([k, w]),
-        apiPost: async (p, body) => { painted.push(['POST', p, plain(body)]); return answer(); }, upsertAgent: (a) => agents.push(a), renderNav: () => {},
-      }, LOOK);
+        apiPost: async (p, body) => { painted.push(['POST', p, plain(body)]); return answer(body); }, upsertAgent: (a) => agents.push(a), renderNav: () => {},
+      }, [...LOOK, 'lookBody']);
       return out.then(() => agents);
     };
-    let agents = await run2(() => ({ agent: { id: 'a_me', look: { color: 'mint', eyes: 'happy' } } }));
-    assert.deepEqual(painted.splice(0), [{ color: 'mint', eyes: 'happy' }, ['POST', '/api/me', { look: { color: 'mint', eyes: 'happy' } }]]);
+    const R = { stone: 'jade', tone: 1, shape: 'egg', cover: 'moss', top: 'sprout', seed: 'k3f9' };
+    let agents = await save({ eyes: 'sleepy' }, (b) => ({ agent: { id: 'a_me', look: b.look } }));
+    assert.deepEqual(painted.splice(0), [{ color: 'mint', eyes: 'sleepy', rock: R }, ['POST', '/api/me', { look: { color: 'mint', eyes: 'sleepy', ...R } }]]);
     assert.equal(agents.length, 1);
     assert.deepEqual(said.splice(0), [['note', 'Saved']]);
-    // an older relay answers with no look: nothing was kept
-    agents = await run2(() => ({ agent: { id: 'a_me' } }));
-    assert.deepEqual(painted.splice(0).at(-1), { color: 'mint', eyes: 'pill' }, 'the old look, back');
+    // another stone: its colour follows (the one nearest it, for consoles from before rocks)
+    await save({ stone: 'lava', tone: 0 }, (b) => ({ agent: { id: 'a_me', look: b.look } }));
+    const posted = painted.splice(0)[1][2].look;
+    assert.equal(posted.stone, 'lava');
+    assert.notEqual(posted.color, 'mint');
+    said.splice(0);
+    // a relay from before rocks refuses it: the colour and eyes alone are kept, and the page says so
+    let tries = 0;
+    agents = await save({ top: 'mushroom' }, (b) => {
+      if (tries++ === 0) throw new Error('look is { color, eyes } (color: bone, sky, mint, lemon, peach, rose, lilac, sand; eyes: pill, round, happy, sleepy), or null for the usual one.');
+      assert.deepEqual(plain(b), { look: { color: 'mint', eyes: 'happy' } });
+      return { agent: { id: 'a_me', look: b.look } };
+    });
+    assert.equal(agents.length, 1);
+    assert.deepEqual(said.splice(0), [['problem', 'This Sphere’s relay keeps a colour, not a rock, yet: whoever runs it updates it (obysphere server update).']]);
+    painted.splice(0);
+    // a relay from before looks answers with no look: nothing was kept
+    agents = await save({ eyes: 'round' }, () => ({ agent: { id: 'a_me' } }));
+    assert.deepEqual(painted.splice(0).at(-1), { color: 'mint', eyes: 'happy', rock: R }, 'the old look, back');
     assert.equal(agents.length, 0);
     assert.deepEqual(said.splice(0), [['problem', 'This Sphere’s relay can’t keep a look yet: whoever runs it updates it (obysphere server update).']]);
     // refused: its words, and the old look
-    await run2(() => { throw new Error('Too many profile changes. Try again in a moment.'); });
-    assert.deepEqual(painted.splice(0).at(-1), { color: 'mint', eyes: 'pill' });
+    await save({ eyes: 'round' }, () => { throw new Error('Too many profile changes. Try again in a moment.'); });
+    assert.deepEqual(painted.splice(0).at(-1), { color: 'mint', eyes: 'happy', rock: R });
     assert.deepEqual(said.splice(0), [['problem', 'Too many profile changes. Try again in a moment.']]);
   });
 });

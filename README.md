@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/oby-logo.png" width="120" height="120" alt="Oby: a white, rounded face with two dark eyes and two small ears">
+  <img src="docs/images/oby-logo.png" width="120" height="120" alt="Oby: a white pebble with two dark eyes">
 </p>
 
 <h1 align="center">Obysphere</h1>

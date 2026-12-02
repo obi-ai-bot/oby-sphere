@@ -10019,7 +10019,7 @@ function desktopNotifyPlain(p, title, body, link, type) {
 // OBYSPHERE_NOTIFIER_APP=<path>.app builds it elsewhere, for tests only (with OBYSPHERE_TEST=1;
 // without it, it's ignored): as dev.oby.obysphere.test, and not registered with LaunchServices, so
 // it never stands in for the real one.
-const NOTIFIER_VERSION = '3';
+const NOTIFIER_VERSION = '4';
 const NOTIFIER_ELSEWHERE = truthyEnv(process.env.OBYSPHERE_TEST) && !!process.env.OBYSPHERE_NOTIFIER_APP;
 const NOTIFIER_ID = NOTIFIER_ELSEWHERE ? 'dev.oby.obysphere.test' : 'dev.oby.obysphere';
 const NOTIFIER_SWIFT = String.raw`import AppKit
@@ -10351,35 +10351,43 @@ final class Menu: NSObject, NSMenuDelegate {
     return img
   }
 
-  // the Oby face, as the console's icon draws it (a template image: macOS colours it for the menu bar)
+  // Oby's mark, the pebble with two eyes, as the console's icon draws it (a template image: macOS
+  // colours it for the menu bar)
   static func face() -> NSImage {
     let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
-      let s: CGFloat = 17.0 / 105.0
-      let ox: CGFloat = 0.5, oy: CGFloat = (18 - 94.7316 * s) / 2
+      let s: CGFloat = 0.811
+      let ox: CGFloat = -0.717, oy: CGFloat = -1.849
       func p(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: ox + x * s, y: oy + y * s) }
       let b = NSBezierPath()
-      b.move(to: p(70.6738, 1.4132))
-      b.curve(to: p(73.7666, 0.386834), controlPoint1: p(71.0781, 0.099296), controlPoint2: p(72.6571, -0.424821))
-      b.curve(to: p(82.921, 7.12762), controlPoint1: p(76.0714, 2.07339), controlPoint2: p(80.0073, 4.97625))
-      b.curve(to: p(90.91, 11.615), controlPoint1: p(85.3816, 8.94448), controlPoint2: p(88.192, 10.212))
-      b.curve(to: p(105, 34.7316), controlPoint1: p(99.2785, 15.935), controlPoint2: p(105, 24.6647))
-      b.line(to: p(105, 68.7316))
-      b.curve(to: p(79, 94.7316), controlPoint1: p(105, 83.091), controlPoint2: p(93.3594, 94.7316))
-      b.line(to: p(26, 94.7316))
-      b.curve(to: p(0, 68.7316), controlPoint1: p(11.6406, 94.7316), controlPoint2: p(0, 83.091))
-      b.line(to: p(0, 34.7316))
-      b.curve(to: p(14.7715, 11.2754), controlPoint1: p(0, 24.3936), controlPoint2: p(6.03367, 15.4655))
-      b.curve(to: p(24.144, 6.30517), controlPoint1: p(17.9651, 9.74397), controlPoint2: p(21.2856, 8.39647))
-      b.line(to: p(32.2334, 0.386834))
-      b.curve(to: p(35.3262, 1.4132), controlPoint1: p(33.3429, -0.424821), controlPoint2: p(34.9219, 0.099296))
-      b.line(to: p(36.9257, 6.61352))
-      b.curve(to: p(39.7931, 8.73156), controlPoint1: p(37.3129, 7.87244), controlPoint2: p(38.476, 8.73156))
-      b.line(to: p(66.2069, 8.73156))
-      b.curve(to: p(69.0743, 6.61352), controlPoint1: p(67.524, 8.73156), controlPoint2: p(68.6871, 7.87245))
+      b.move(to: p(22.45, 14.59))
+      b.curve(to: p(22.34, 17.11), controlPoint1: p(22.492, 15.42), controlPoint2: p(22.515, 16.38))
+      b.curve(to: p(21.4, 18.97), controlPoint1: p(22.165, 17.84), controlPoint2: p(21.767, 18.49))
+      b.curve(to: p(20.14, 19.99), controlPoint1: p(21.033, 19.45), controlPoint2: p(20.65, 19.752))
+      b.curve(to: p(18.34, 20.4), controlPoint1: p(19.63, 20.228), controlPoint2: p(19.102, 20.315))
+      b.curve(to: p(15.57, 20.5), controlPoint1: p(17.578, 20.485), controlPoint2: p(16.635, 20.485))
+      b.curve(to: p(11.95, 20.49), controlPoint1: p(14.505, 20.515), controlPoint2: p(13.143, 20.493))
+      b.curve(to: p(8.41, 20.48), controlPoint1: p(10.757, 20.487), controlPoint2: p(9.43, 20.503))
+      b.curve(to: p(5.83, 20.35), controlPoint1: p(7.39, 20.457), controlPoint2: p(6.502, 20.45))
+      b.curve(to: p(4.38, 19.88), controlPoint1: p(5.158, 20.25), controlPoint2: p(4.793, 20.142))
+      b.curve(to: p(3.35, 18.78), controlPoint1: p(3.967, 19.618), controlPoint2: p(3.738, 19.235))
+      b.curve(to: p(2.05, 17.15), controlPoint1: p(2.962, 18.325), controlPoint2: p(2.358, 17.848))
+      b.curve(to: p(1.5, 14.59), controlPoint1: p(1.742, 16.452), controlPoint2: p(1.453, 15.458))
+      b.curve(to: p(2.33, 11.94), controlPoint1: p(1.547, 13.722), controlPoint2: p(1.937, 12.68))
+      b.curve(to: p(3.86, 10.15), controlPoint1: p(2.723, 11.2), controlPoint2: p(3.315, 10.68))
+      b.curve(to: p(5.6, 8.76), controlPoint1: p(4.405, 9.62), controlPoint2: p(4.997, 9.188))
+      b.curve(to: p(7.48, 7.58), controlPoint1: p(6.203, 8.332), controlPoint2: p(6.792, 7.94))
+      b.curve(to: p(9.73, 6.6), controlPoint1: p(8.168, 7.22), controlPoint2: p(8.827, 6.823))
+      b.curve(to: p(12.9, 6.24), controlPoint1: p(10.633, 6.377), controlPoint2: p(11.853, 6.235))
+      b.curve(to: p(16.01, 6.63), controlPoint1: p(13.947, 6.245), controlPoint2: p(15.098, 6.45))
+      b.curve(to: p(18.37, 7.32), controlPoint1: p(16.922, 6.81), controlPoint2: p(17.632, 7.033))
+      b.curve(to: p(20.44, 8.35), controlPoint1: p(19.108, 7.607), controlPoint2: p(19.895, 7.892))
+      b.curve(to: p(21.64, 10.07), controlPoint1: p(20.985, 8.808), controlPoint2: p(21.365, 9.44))
+      b.curve(to: p(22.09, 12.13), controlPoint1: p(21.915, 10.7), controlPoint2: p(21.955, 11.377))
+      b.curve(to: p(22.45, 14.59), controlPoint1: p(22.225, 12.883), controlPoint2: p(22.408, 13.76))
       b.close()
       // the eyes, cut out
-      for x: CGFloat in [28.571, 61.905] {
-        b.append(NSBezierPath(roundedRect: NSRect(x: ox + x * s, y: oy + 42.857 * s, width: 14.286 * s, height: 26.19 * s), xRadius: 7.143 * s, yRadius: 7.143 * s))
+      for e: [CGFloat] in [[7.54, 10.88, 2.34, 4.12], [14.2, 10.88, 2.34, 4.12]] {
+        b.append(NSBezierPath(roundedRect: NSRect(x: ox + e[0] * s, y: oy + e[1] * s, width: e[2] * s, height: e[3] * s), xRadius: e[2] * s / 2, yRadius: e[2] * s / 2))
       }
       b.windingRule = .evenOdd
       NSColor.black.setFill()

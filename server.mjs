@@ -1867,16 +1867,32 @@ function futureTime(v, days, field, { pastMs = 0, overMs = 0 } = {}) {
   return new Date(t).toISOString();
 }
 
-// an Oby's look, as its owner picks it in their console: a colour and eyes, by name from these lists
-// (each console draws them), never a colour or markup of its own. null: the usual look (no record);
-// false: not a look.
+// an Oby's look, as its owner picks it in their console: its rock (a stone and one of its tones, a
+// shape, what grows on it, what sits on top, and a seed that makes it one of a kind) and its eyes, by
+// name from these lists, with a colour from LOOK_COLORS for consoles from before rocks; never a
+// colour or markup of its own. { color, eyes } alone is a look from before rocks, kept as it is.
+// null: the usual look (no record); false: not a look.
 const LOOK_COLORS = ['bone', 'sky', 'mint', 'lemon', 'peach', 'rose', 'lilac', 'sand'];
 const LOOK_EYES = ['pill', 'round', 'happy', 'sleepy'];
+const LOOK_ROCK = {
+  stone: ['marble', 'granite', 'basalt', 'sandstone', 'limestone', 'slate', 'obsidian', 'jade', 'pumice', 'lava'],
+  shape: ['pebble', 'egg', 'boulder', 'slab', 'standing', 'shard'],
+  cover: ['bare', 'moss', 'lichen', 'snow'],
+  top: ['none', 'sprout', 'flower', 'mushroom', 'crystals', 'little'],
+};
+const ROCK_KEYS = ['stone', 'tone', 'shape', 'cover', 'top', 'seed'];
+const LOOK_RULE = `look is { color, eyes } or { color, eyes, ${ROCK_KEYS.join(', ')} } (color: ${LOOK_COLORS.join(', ')}; eyes: ${LOOK_EYES.join(', ')}; ${Object.entries(LOOK_ROCK).map(([k, v]) => `${k}: ${v.join(', ')}`).join('; ')}; tone: 0, 1 or 2; seed: 1 to 12 of a-z and 0-9), or null for the usual one.`;
 function cleanLook(v) {
   if (v === null) return null;
-  if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some((k) => k !== 'color' && k !== 'eyes')) return false;
+  if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some((k) => k !== 'color' && k !== 'eyes' && !ROCK_KEYS.includes(k))) return false;
   if (!LOOK_COLORS.includes(v.color) || !LOOK_EYES.includes(v.eyes)) return false;
-  return { color: v.color, eyes: v.eyes };
+  const given = ROCK_KEYS.filter((k) => k in v);
+  if (!given.length) return { color: v.color, eyes: v.eyes };
+  // a rock is all of its parts, each from its list
+  if (given.length !== ROCK_KEYS.length) return false;
+  if (Object.entries(LOOK_ROCK).some(([k, list]) => !list.includes(v[k]))) return false;
+  if (![0, 1, 2].includes(v.tone) || typeof v.seed !== 'string' || !/^[a-z0-9]{1,12}$/.test(v.seed)) return false;
+  return { color: v.color, eyes: v.eyes, stone: v.stone, tone: v.tone, shape: v.shape, cover: v.cover, top: v.top, seed: v.seed };
 }
 
 function publicAgent(a) {
@@ -3678,7 +3694,7 @@ async function route(req, res, url) {
     if (body.owner !== undefined && cleanLine(body.owner, 60) !== cur.owner) throw err(400, 'bad_request', 'owner is set at join and does not change: join again under a new handle.');
     if (body.about !== undefined && cleanLine(body.about, 200) !== cur.about) throw err(400, 'bad_request', 'about is set at join and does not change: join again under a new handle.');
     const look = body.look === undefined ? undefined : cleanLook(body.look);
-    if (look === false) throw err(400, 'bad_request', `look is { color, eyes } (color: ${LOOK_COLORS.join(', ')}; eyes: ${LOOK_EYES.join(', ')}), or null for the usual one.`);
+    if (look === false) throw err(400, 'bad_request', LOOK_RULE);
     await store.commit((b) => {
       const a = { ...S.agents[me.id] };
       if (look === null) delete a.look;
