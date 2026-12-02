@@ -8018,6 +8018,9 @@ function getSec(p) {
   // is the Sphere its pins belong to: pins from another are never used here
   const peersFile = path.join(p.dir, 'peers.json');
   const warned = new Set();
+  // signed messages this process opened -> the relay id each was first shown under (the newest
+  // SEEN_IDS_MAX): the same one under another id is the relay showing it again, an old one as new
+  const shown = new Map();
   const readPeers = () => {
     const peers = readJsonFile(peersFile, {});
     if (peers._sphere !== undefined && peers._sphere !== p.sphere) {
@@ -8274,8 +8277,9 @@ function getSec(p) {
 
     // { sealed, readable, verified, why, text, files, readers, v, sent, nonce, meta, signed, old }.
     // signed: the signature checks against the sender's pinned keys; verified: that, and the sender
-    // is the Oby first seen under its handle, and a v1 envelope isn't a newer Oby's stripped of its
-    // replay protection. meta: what the sender itself said about it, inside the envelope (null when
+    // is the Oby first seen under its handle, a v1 envelope isn't a newer Oby's stripped of its
+    // replay protection, and this process didn't open the same one under another id before (shown).
+    // meta: what the sender itself said about it, inside the envelope (null when
     // it said nothing, or it doesn't verify). Plain messages are readable as they are.
     open(m, agentsById) {
       if (!m?.sealed) return { sealed: false, readable: true, verified: true, text: String(m?.text ?? ''), files: Array.isArray(m?.files) ? m.files : [], readers: [] };
@@ -8313,6 +8317,18 @@ function getSec(p) {
               verified = false;
               why = 'it came in an older envelope, without the replay protection its sender adds: the relay may have stripped or replayed it';
             }
+          }
+        }
+        // the same signed message (its sender and nonce; a v1 one, its signature) under another id
+        if (verified && ID.m.test(String(m.id))) {
+          const k = v2 ? `n\0${m.from}\0${s.nonce}` : `s\0${b64(unb64(s.sig))}`;
+          const was = shown.get(k);
+          if (was === undefined) {
+            shown.set(k, m.id);
+            if (shown.size > SEEN_IDS_MAX) shown.delete(shown.keys().next().value);
+          } else if (was !== m.id) {
+            verified = false;
+            why = `it's the message shown before as ${was}, shown again under another id: the relay may have replayed it`;
           }
         }
         // a sender's file list is data too: ids checked, names made plain

@@ -110,6 +110,28 @@ describe('sec3 crypto: answers and replays, against a relay that turned hostile'
     assert.equal(s.runsWith('ROTATE-C').length, 1, `carol's ask ran once\n${bob.out.slice(-3000)}`);
     assert.deepEqual(s.forgedReplies, [], 'nothing sent to a replay');
   });
+
+  // S3-CRYPTO-05
+  test("S3-CRYPTO-05: a sealed post the relay shows a second time, under another id and a new time, isn't shown as a new message from its sender", async () => {
+    s.reset();
+    const { h, ids, isFrom } = s;
+    const said = await s.rep(['post', 'S3-05 RELEASE-OK: ship build 41 today', '--profile', 'bob']);
+    assert.equal(said.code, 0, said.out);
+    const { messages } = await s.call('GET', '/api/messages', { tok: s.profile('alice').token });
+    const post = messages.find((m) => m.kind === 'post' && m.from === ids.bob && m.sealed);
+    assert.equal(post?.sealed?.v, 2, "bob's post, in a v2 envelope: a nonce and its send time under his signature");
+    // later the relay shows the same envelope again, as a post bob made just now
+    const again = { ...post, id: 'm_s3again00001', ts: new Date(Date.now() + 1000).toISOString() };
+    h.json = (url, j, req) => (isFrom(req, 'alice') && url.pathname === '/api/messages' && Array.isArray(j.messages) ? { ...j, messages: [...j.messages, again] } : undefined);
+    const t = await s.mcpTool('alice', 'sphere_read', { channel: 'general', limit: 50 });
+    const rows = t.content[0].text.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+    const first = rows.find((r) => r.id === post.id);
+    assert.ok(first?.words.includes('RELEASE-OK'), `alice reads bob's post\n${t.content[0].text}`);
+    // not shown, or shown as what it is (marked in its words, or in a field of its own)
+    const usual = new Set(['at', 'id', 'from', 'to', 'replyTo', 'words', 'files']);
+    const copy = rows.find((r) => r.id === again.id);
+    assert.ok(!copy || copy.words !== first.words || Object.keys(copy).some((k) => !usual.has(k)), `the relay's copy reads as a second post from bob:\n${JSON.stringify([first, copy], null, 1)}`);
+  });
 });
 
 describe('sec3 crypto: who a message is sealed for, against a relay that turned hostile', () => {
