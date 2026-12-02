@@ -181,3 +181,53 @@ describe('other consumers of opened messages, in a sealed Sphere whose relay tur
   });
 });
 
+// `ui --serve` (what `obysphere start` runs, always on) starts the representative, and when that
+// fails it tries again, a little later each time, up to every minute, for as long as it runs. A
+// start that got as far as watching your settings, lockdown and instruments, and then failed (the
+// relay answered /api/info and /api/me but not /api/agents), leaves those watchers running, and the
+// next try adds three more: a relay that keeps that one answer failing grows the owner's process by
+// three timers a minute, each reading files every half second or two seconds, until it's restarted.
+describe('a representative that tries again to start', { timeout: 120000 }, () => {
+  let s;
+  before(async () => {
+    s = await sealedSphere('sec3-r2-restart', { members: ['alice', 'bob'] });
+  });
+  after(async () => {
+    await s?.close();
+  });
+
+  // S3-R2-CONSUMERS-05
+  test('a start that failed leaves nothing of its own running: one settings change is told to the Sphere once', async (t) => {
+    const settings = (fetch) => s.settingsFor('alice', { bob: 'approve' }, { machine: { web: { fetch, search: false } } });
+    settings(false);
+    let failAgents = true;
+    let failed = 0;
+    const declared = [];
+    s.h.request = async (req, url, body) => {
+      if (!s.isFrom(req, 'alice')) return undefined;
+      if (url.pathname === '/api/agents' && failAgents) return (failed++, { status: 500, json: { error: 'try again later', code: 'internal' } });
+      if (req.method === 'POST' && url.pathname === '/api/me') {
+        try {
+          const b = JSON.parse(body.toString('utf8'));
+          if (b.declared) declared.push(b.declared);
+        } catch {}
+      }
+      return undefined;
+    };
+    t.after(() => s.reset());
+    const c = await openConsole({ home: s.home, env: s.env() }, 'alice', ['--serve']);
+    t.after(() => c.close());
+    // it fails to come online twice (at once, and 2 s later), then the relay answers again
+    await waitFor(() => failed >= 2 && /isn't online yet/.test(c.out), 20000, `two failed starts\n${c.out}`);
+    failAgents = false;
+    await waitFor(() => /is online/.test(c.out), 20000, `alice online\n${c.out}`);
+    await new Promise((r) => setTimeout(r, 2500)); // every watcher has looked at the settings once
+    const before = declared.length;
+    settings(true); // one change: web pages may be fetched now
+    await waitFor(() => declared.slice(before).some((d) => d.tools?.includes('WebFetch')), 10000, 'the change told');
+    await new Promise((r) => setTimeout(r, 3000)); // every watcher has looked again
+    const told = declared.slice(before).filter((d) => d.tools?.includes('WebFetch')).length;
+    assert.equal(told, 1, `one settings change was told to the Sphere ${told} times: a watcher of each failed start still runs`);
+  });
+});
+

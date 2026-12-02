@@ -2615,6 +2615,7 @@ function auditReport(res, relay) {
 // console.log.1 (the one before goes) and emptied where it is, so it never grows without end
 const LOG_MAX_BYTES = Math.max(1024, Number(process.env.OBYSPHERE_LOG_MAX_BYTES) || 5 * 1024 * 1024);
 const LOG_CHECK_MS = Math.max(50, Number(process.env.OBYSPHERE_LOG_CHECK_MS) || 60e3);
+const logsKept = new Set(); // the log files this process watches
 function keepLogSmall(p) {
   const file = path.join(p.dir, 'logs', 'console.log');
   const look = () => {
@@ -2628,6 +2629,8 @@ function keepLogSmall(p) {
     } catch {}
   };
   look();
+  if (logsKept.has(file)) return; // watched once per process, however many times it starts
+  logsKept.add(file);
   setInterval(look, LOG_CHECK_MS).unref();
 }
 
@@ -2667,6 +2670,10 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     return s;
   };
   const s0 = await declare();
+  // every read that can fail is made before anything is left running: a start that fails (it's
+  // tried again, serveWhenReachable) leaves no watcher of its own behind
+  await refreshAgents();
+  await sphereSealed(api, p);
   let stamp = fileStamp(settingsFile(p));
   setInterval(async () => {
     const now = fileStamp(settingsFile(p));
@@ -2712,8 +2719,6 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     declare().catch((e) => log(yellow("  couldn't update what the Sphere shows about you: ") + printable(e.message)));
   }, LOCK_WATCH_MS).unref();
   watchInstruments(p, declare); // instruments: a file added, changed or removed is offered (or not) within seconds
-  await refreshAgents();
-  await sphereSealed(api, p);
   sweepAsks(p);
   setInterval(() => sweepAsks(p), 3600e3).unref();
   sec.tidy(); // seen/: what's past keeping goes, a step at a time
