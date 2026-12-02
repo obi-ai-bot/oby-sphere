@@ -1428,6 +1428,9 @@ function redisStore() {
   }
   // An instance behind the snapshot's position (a cold start, or one that slept
   // through a compaction) applies the entries it hasn't applied yet, then the tail.
+  // What the fold removed behind its position, it removes too: the fold drops a
+  // deletion for the tombstone at its message's first position, and leaves a cut's
+  // messages and files out (one that slept through both kept the words for its life)
   async function loadSnapshot() {
     for (let tries = 0; tries < 5; tries++) {
       const raw = await call(['GET', K.snap]);
@@ -1437,15 +1440,24 @@ function redisStore() {
       const items = await readList(K.snapList(ptr.id), ptr.count);
       if (!items) continue;
       logBytes = 0; // the log is this snapshot and its tail now
+      const held = new Set(); // the messages and file records the snapshot holds
       for (const s of items) {
         logBytes += s.length;
         try {
           const [p, op] = JSON.parse(s);
           if (p >= applied || op.t === 'tally') apply(op);
+          else if (op.t === 'msg' && op.m?.deleted) apply({ t: 'delete', id: op.m.id, at: op.m.deleted.at, by: op.m.deleted.by });
+          else if (op.t === 'file' && op.f?.deleted) apply({ t: 'delete', files: [op.f.id] });
+          if (op.t === 'msg' || op.t === 'file') held.add(op.m?.id ?? op.f?.id);
           noteAt(op, p);
         } catch (e) {
           console.error('a snapshot entry failed to apply:', e.message);
         }
+      }
+      if (applied) {
+        const ids = messages.filter((m) => !held.has(m.id)).map((m) => m.id);
+        const files = Object.keys(S.files).filter((id) => !held.has(id));
+        if (ids.length || files.length) apply({ t: 'expire', ids, files });
       }
       applied = ptr.pos;
       snapCount = ptr.count;

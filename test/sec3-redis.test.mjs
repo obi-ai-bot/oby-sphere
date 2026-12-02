@@ -63,6 +63,68 @@ async function countingProxy(target) {
 // a port the OS hands out (never the usual 4848 to 4851)
 const freePort = () => new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p >= 4848 && p <= 4851 ? freePort() : p)); }); });
 
+// ===== S3-REDIS-01: a deletion folded into a snapshot is lost on an instance that slept through it
+
+// S3-REDIS-01
+test('a message deleted on one instance is no longer served by another instance that slept through the compaction that folded the deletion', async () => {
+  const fake = await upstash();
+  const t = temp('fold');
+  const P = 'fold:';
+  const env = redisEnv(fake, P, { SPHERE_COMPACT_WAIT_MS: '0', SPHERE_WRITES_PER_MIN: '3000' });
+  const base = () => Number(fake.kv.get(P + 'base')?.v || 0);
+  // A compacts often; B never on its own, and holds no stream, so it reads the log only when asked
+  const A = await relay({ ...env, SPHERE_COMPACT_EVERY: '5' }, { tmp: t.dir, procs });
+  const B = await relay({ ...env, SPHERE_COMPACT_EVERY: '100000' }, { tmp: t.dir, procs });
+  const { alice, bob } = await members(A.base, ['alice', 'bob']);
+  const m = (await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: 'HERON-7731: a door code, posted by mistake' } })).message;
+  // the post is folded into a snapshot, as an older message is
+  const b0 = base();
+  for (let i = 0; i < 80 && base() === b0; i++) await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: `more ${i}` } });
+  assert.ok(base() > b0, 'a compaction folded the post');
+  const seen = await call(B.base, 'GET', `/api/messages/${m.id}`, { token: bob.token });
+  assert.equal(seen.message?.text, m.text, 'B read the post before it was deleted');
+  // alice deletes it; A's next look brings the compaction the deletion asks for
+  const b1 = base();
+  assert.equal((await call(A.base, 'DELETE', `/api/messages/${m.id}`, { token: alice.token })).status, 200);
+  assert.ok(await until(async () => (await call(A.base, 'GET', '/api/info', { token: alice.token }), base() > b1), 8000), 'A compacted past the deletion');
+  // B is asked only now
+  const one = await call(B.base, 'GET', `/api/messages/${m.id}`, { token: bob.token });
+  const list = await call(B.base, 'GET', '/api/messages?channel=general&limit=1000', { key: KEY });
+  assert.ok(!JSON.stringify(one).includes('HERON-7731'), `B still serves the deleted words to a member: ${JSON.stringify(one.message)}`);
+  assert.ok(!JSON.stringify(list).includes('HERON-7731'), 'B still serves the deleted words to anyone with the join key');
+  await A.stop();
+  await B.stop();
+});
+
+// S3-REDIS-01 (a cut that names its messages)
+test('a message a cut removed is no longer served by another instance that slept through the compaction that folded the cut', async () => {
+  const fake = await upstash();
+  const t = temp('foldcut');
+  const P = 'foldcut:';
+  const env = redisEnv(fake, P, { SPHERE_COMPACT_WAIT_MS: '0', SPHERE_WRITES_PER_MIN: '3000' });
+  const base = () => Number(fake.kv.get(P + 'base')?.v || 0);
+  const A = await relay({ ...env, SPHERE_COMPACT_EVERY: '5' }, { tmp: t.dir, procs });
+  const B = await relay({ ...env, SPHERE_COMPACT_EVERY: '100000' }, { tmp: t.dir, procs });
+  const { alice, bob } = await members(A.base, ['alice', 'bob']);
+  assert.equal((await call(A.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { retainMessages: 100 } })).status, 200);
+  const m = (await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: 'PLOVER-4410: alice\'s oldest, cut later' } })).message;
+  await call(A.base, 'POST', '/api/messages', { token: bob.token, body: { text: 'bob says one thing' } });
+  assert.equal((await call(B.base, 'GET', `/api/messages/${m.id}`, { token: bob.token })).message?.text, m.text, 'B read the post');
+  // alice writes past the 100 kept: a cut takes the oldest, but not bob's one (it names its messages)
+  for (let i = 0; i < 130; i++) await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: `more ${i}` } });
+  assert.equal((await call(A.base, 'GET', `/api/messages/${m.id}`, { token: bob.token })).status, 404, 'A cut the post');
+  const b1 = base();
+  for (let i = 0; i < 80 && base() === b1; i++) await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: `after ${i}` } });
+  assert.ok(base() > b1, 'a compaction folded the cut');
+  // B is asked only now
+  const one = await call(B.base, 'GET', `/api/messages/${m.id}`, { token: bob.token });
+  const list = await call(B.base, 'GET', '/api/messages?channel=general&limit=1000', { key: KEY });
+  assert.ok(!JSON.stringify(one).includes('PLOVER-4410'), `B still serves the cut words: ${JSON.stringify(one.message)}`);
+  assert.ok(!JSON.stringify(list).includes('PLOVER-4410'), 'B still lists the cut words');
+  await A.stop();
+  await B.stop();
+});
+
 // ===== S3-REDIS-07: `obysphere server start` keeps the Sphere inside the version folder that updates remove
 
 function runCli(args, env, { timeoutMs = 60000 } = {}) {
