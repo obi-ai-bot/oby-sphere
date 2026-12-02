@@ -3053,7 +3053,9 @@ export async function handle(req, res) {
       if (!restarting && Date.now() - startedAt >= RESTART_MS) restarting = ready = start();
       if (restarting) await restarting.finally(() => { restarting = null; });
     }
-    if (readyErr) throw err(503, 'unavailable', `The Sphere could not start: ${readyErr.message}`);
+    // why is in the log only: a start error can carry what the environment holds (fetch's own
+    // message quotes a Redis address with its password, or a token it can't send)
+    if (readyErr) throw err(503, 'unavailable', "The Sphere could not start. Its operator finds why in the Sphere's log.");
     await route(req, res, url);
   } catch (e) {
     const status = e.status || 500;

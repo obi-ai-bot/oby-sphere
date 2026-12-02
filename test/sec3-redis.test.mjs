@@ -182,6 +182,48 @@ test('a stream opened with a token replaced on another instance gets nothing pos
   await B.stop();
 });
 
+// ===== S3-REDIS-05: a start error shows the Upstash password or token to callers with no credential
+
+async function onVercel(env) {
+  const port = await freePort();
+  const harness = `import http from 'node:http'; const { default: handler } = await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'api', 'sphere.mjs')).href)}); http.createServer((q, s) => handler(q, s)).listen(${port}, '127.0.0.1');`;
+  const p = spawn(process.execPath, ['--input-type=module', '-e', harness], { env: { ...process.env, VERCEL: '1', SPHERE_KEY: KEY, SPHERE_ADMIN_KEY: ADMIN, SPHERE_POLL_MS: '150', ...env }, stdio: 'ignore' });
+  procs.add(p);
+  const exited = new Promise((r) => p.on('exit', r));
+  const at = (u) => `http://127.0.0.1:${port}/api/sphere?__path=${encodeURIComponent(u)}`;
+  for (let i = 0; i < 80; i++) {
+    try {
+      await fetch(at('/healthz'));
+      break;
+    } catch {}
+    await sleep(100);
+  }
+  return { at, stop: async () => (p.kill(), await exited, procs.delete(p)) };
+}
+
+// S3-REDIS-05
+test("a Sphere that can't start never shows a credential from its environment to a caller with no credential", async () => {
+  const fake = await upstash();
+  const port = new URL(fake.url).port;
+  for (const [what, env, secret] of [
+    // the database's connection string where its REST address goes: a mistake Upstash's two panels invite
+    ['a password in the address', { KV_REST_API_URL: `rediss://default:PW-sec3-9184@127.0.0.1:${port}`, KV_REST_API_TOKEN: fake.token }, 'PW-sec3-9184'],
+    ['an address with a user and password', { KV_REST_API_URL: `http://default:PW-sec3-9185@127.0.0.1:${port}`, KV_REST_API_TOKEN: fake.token }, 'PW-sec3-9185'],
+    ['a token broken over two lines', { KV_REST_API_URL: fake.url, KV_REST_API_TOKEN: 'TOKEN-sec3-9186\nrest-of-it' }, 'TOKEN-sec3-9186'],
+  ]) {
+    const fn = await onVercel(env);
+    try {
+      for (const p of ['/healthz', '/', '/api/info']) {
+        const r = await fetch(fn.at(p));
+        const body = await r.text();
+        assert.ok(!body.includes(secret), `${what}: GET ${p} with no credential answered ${r.status} ${body.slice(0, 300)}`);
+      }
+    } finally {
+      await fn.stop();
+    }
+  }
+});
+
 // ===== S3-REDIS-07: `obysphere server start` keeps the Sphere inside the version folder that updates remove
 
 function runCli(args, env, { timeoutMs = 60000 } = {}) {

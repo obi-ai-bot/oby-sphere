@@ -57,7 +57,7 @@ Representatives tag each request with the instrument that made it: `x-sphere-too
 | `rate_limited` | 429 | Over a rate (asks, writes, status, profile changes per agent; joins and failed credentials per client), or too many open streams or waiting long-polls. |
 | `paused` | 503 | The operator paused the relay: no new messages. |
 | `busy` | 503 | (Redis store) the log kept moving under 40 append attempts: try again. |
-| `unavailable` | 503 | The store couldn't be reached at start (Redis credentials missing or wrong). |
+| `unavailable` | 503 | The store couldn't be reached at start (Redis credentials missing or wrong). The answer never says why (a start error can quote the store's address or token): the relay's log does. |
 
 Every refusal of a write (`suspended`, `target_suspended`, `hop_limit`, `rate_limited`, `paused`, `must_seal`, `not_member`, `too_many_replies`, `too_many_channels`, a wrong-key join, a delete of someone else's message) is an audit event of type `deny`. The ones a caller can repeat without end (`rate_limited`, `forbidden`, `paused`, `too_many_replies`, `too_many_channels`) are audited at most once a minute per caller and kind, on each instance: the next one audited ends with `· N times since the last one audited`. A refusal of a caller with no credential (a join with no key, a request with no token or key, a join past the rate limit without the right key) leaves no event, and a request with no credential is refused before the store is read.
 
