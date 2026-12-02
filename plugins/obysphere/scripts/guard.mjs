@@ -19,10 +19,11 @@
 //     and a sign-in link to your console is yours alone.
 // What it matches is what the call would reach, not how it's spelled: an address as the web reads
 // it (dot segments, %-escapes, 127.1 and the other forms of this machine), a path with its `..`
-// resolved, its links followed and, on macOS and Windows, in any letter case, a profiles folder by
-// what it is as well (its device and inode), so any other path to it names it (macOS's
-// /System/Volumes/Data/…, /.vol/…), in a command too, and a command with its quotes, escapes and
-// the variables it sets taken out, globs and braces that could name a profiles folder included.
+// resolved (in a command, from each folder it changes into too), its links followed and, on macOS
+// and Windows, in any letter case, a profiles folder by what it is as well (its device and inode),
+// so any other path to it names it (macOS's /System/Volumes/Data/…, /.vol/…), in a command too, and
+// a command with its quotes, escapes and the variables it sets taken out, globs and braces that
+// could name a profiles folder included.
 //
 // The reason it gives tells Claude to ask you. It's a guard, not the lock: your console asks for
 // you as well. It can't follow what's assembled while a command runs (a name built by a program or
@@ -353,6 +354,19 @@ function touchesProfiles(text, cwd) {
   const paths = new Set(); // and any other path it names, as the disk has it (another spelling of a profile's file)
   let fromAbove = false;
   let named = false;
+  // the folders the command changes into (cd, pushd, -C, --directory, --chdir), each as written, from
+  // the session's folder or one changed into before: a relative path is read from each of them too
+  // (cd <a profile's instruments/> && cat ../profile.json), wherever the change ends
+  const dirs = [];
+  for (let i = 0; i < runs.length; i++) {
+    if (!/^(?:cd|pushd|-C|--directory|--chdir)$/.test(runs[i])) continue;
+    const to = runs.slice(i + 1).find((w) => !/^-/.test(w) || runs[i].startsWith('-'));
+    for (const t of (to && braces(to)) || []) {
+      const s = slash(tilde(t));
+      for (const d of s.startsWith('/') ? [s] : [s, ...dirs.map((x) => `${x}/${s}`)]) if (!dirs.includes(d)) dirs.push(d);
+    }
+    if (dirs.length > 16) return true; // more than it reads in time
+  }
   for (const word of runs) {
     const forms = braces(word);
     if (!forms) return true; // more than it reads in time
@@ -367,6 +381,18 @@ function touchesProfiles(text, cwd) {
         if (abs && (rest !== null || inside)) links.set(abs, rest !== null);
         else if (abs && s.includes('/')) paths.add(abs);
         if (inside && glob && !r.startsWith('-')) return true;
+        // and read from each folder the command changes into
+        if (s.startsWith('/') || r.startsWith('-')) continue;
+        for (const d of dirs) {
+          const s2 = path.posix.normalize(`${d}/${s}`);
+          const abs2 = glob || /[*?[{$]/.test(d) ? null : path.resolve(cwd, s2);
+          const rest2 = writtenInProfiles(s2, abs2);
+          if (rest2 !== null && !OPEN.test(rest2)) return true;
+          // on the disk too: one that leaves the folder (..) or is there (a link in it)
+          if (!abs2 || !(s.split('/').includes('..') || fs.existsSync(abs2))) continue;
+          if (rest2 !== null) links.set(abs2, true);
+          else paths.add(abs2);
+        }
       }
       const base = slash(run).split('/').pop();
       if (/^console-auth\.json$/i.test(base) && run.includes('/')) return true;
