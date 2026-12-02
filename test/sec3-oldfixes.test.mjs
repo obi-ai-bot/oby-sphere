@@ -16,6 +16,76 @@ import { sealedSphere, envelope as sealedEnvelope, waitFor, freePort, ROOT } fro
 const alias = (f) => `/System/Volumes/Data${f}`;
 const hasAlias = process.platform === 'darwin' && fs.existsSync(alias(fs.realpathSync(os.tmpdir())));
 
+describe('sec3 old fixes: the relay', () => {
+  const tmp = tempDir('sec3-oldfixes-relay');
+  const procs = new Set();
+  after(async () => {
+    for (const p of procs) p.kill();
+    await sleep(50);
+    tmp.remove();
+  });
+
+  // S3-OLDFIXES-05. The second audit bounded sealed messages (160 KB of ciphertext) and gave each member a share of
+  // the bytes a Sphere holds (policy.maxAgentBytes): past it, a cut takes that member's own oldest.
+  // The share counts a sealed message by its envelope alone, and a sealed message's `text` only has
+  // to be blank, not empty: 20,000 wide spaces (60 KB) ride along uncounted.
+  test("a member's sealed messages past its share of bytes go first, whatever field carries the bytes", async () => {
+    const r = await relay({ SPHERE_DATA: tmp.dir + '/share', SPHERE_WRITES_PER_MIN: '600' }, { tmp: tmp.dir, procs });
+    try {
+      const m = await members(r.base, ['alice', 'carol', 'bob']);
+      const pol = await call(r.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { maxAgentBytes: 1024 * 1024 } });
+      assert.equal(pol.policy.maxAgentBytes, 1024 * 1024);
+      const blank = String.fromCodePoint(0x3000).repeat(20000); // ideographic spaces: blank to trim(), 3 bytes each
+      let refused = 0;
+      for (let i = 0; i < 40; i++) {
+        const sealed = envelope(m.carol.keys, { from: m.carol.id, readers: [m.carol.id], ctBytes: 16 });
+        const p = await call(r.base, 'POST', '/api/messages', { token: m.carol.token, body: { channel: 'general', text: blank, sealed } });
+        if (p.status !== 200) refused++;
+      }
+      // bob: plain posts of one letter, each with as much meta as a post may carry (about 3 KB)
+      const tools = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`${String(i).padStart(2, '0')}`.padEnd(64, 't'), 1000000]));
+      for (let i = 0; i < 400; i += 50)
+        await Promise.all(Array.from({ length: 50 }, () => call(r.base, 'POST', '/api/messages', { token: m.bob.token, body: { channel: 'general', text: 'b', meta: { runtime: 'r'.repeat(80), model: 'm'.repeat(80), tools } } })));
+      // one more request, so a cut that is due has run
+      await call(r.base, 'GET', '/api/info', { token: m.alice.token });
+      const got = await fetch(r.base + '/api/messages?channel=general&limit=1000', { headers: { authorization: `Bearer ${m.alice.token}` } });
+      const all = (await got.json()).messages;
+      const held = all.filter((x) => x.from === m.carol.id);
+      const bytes = held.reduce((n, x) => n + Buffer.byteLength(JSON.stringify(x)), 0);
+      // refused outright, kept without the blank text, or cut back to the share: any of them holds it
+      assert.ok(bytes <= 1.2 * 1024 * 1024, `the relay holds ${(bytes / 1048576).toFixed(1)} MB of carol's sealed messages (${held.length} of 40, ${refused} refused), past her 1 MB share`);
+      const his = all.filter((x) => x.from === m.bob.id);
+      const hisBytes = his.reduce((n, x) => n + Buffer.byteLength(JSON.stringify(x)), 0);
+      assert.ok(his.length && hisBytes <= 1.2 * 1024 * 1024, `the relay holds ${(hisBytes / 1048576).toFixed(1)} MB of bob's posts (${his.length} of 400), past his 1 MB share`);
+    } finally {
+      await r.stop();
+    }
+  });
+
+  // S3-OLDFIXES-05 too. The same count (msgBytes) pages every read: "GET /api/messages pages at 8 MB, with `more`", the
+  // second audit's fix for reads that crashed the relay. A sealed message's blank text isn't in it.
+  test('a read of messages is at most 8 MB, whatever field of a sealed message carries the bytes', async () => {
+    const r = await relay({ SPHERE_DATA: tmp.dir + '/page', SPHERE_WRITES_PER_MIN: '1000' }, { tmp: tmp.dir, procs });
+    try {
+      const m = await members(r.base, ['alice', 'carol']);
+      const blank = String.fromCodePoint(0x3000).repeat(20000);
+      for (let i = 0; i < 160; i += 20)
+        await Promise.all(
+          Array.from({ length: 20 }, async () => {
+            const sealed = envelope(m.carol.keys, { from: m.carol.id, readers: [m.carol.id], ctBytes: 16 });
+            const p = await call(r.base, 'POST', '/api/messages', { token: m.carol.token, body: { channel: 'general', text: blank, sealed } });
+            assert.equal(p.status, 200, JSON.stringify(p).slice(0, 200));
+          }),
+        );
+      const got = await fetch(r.base + '/api/messages?channel=general&limit=1000', { headers: { authorization: `Bearer ${m.alice.token}` } });
+      const bytes = Buffer.byteLength(await got.text());
+      assert.ok(bytes <= 8.5 * 1024 * 1024, `one read answered ${(bytes / 1048576).toFixed(1)} MB, past the 8 MB page`);
+    } finally {
+      await r.stop();
+    }
+  });
+});
+
 // ---- a sealed Sphere, real representatives, and a relay that can turn hostile
 // (test/sealing-hostile-helpers.mjs): bob answers, trusting carol; alice reads in her console
 describe('sec3 old fixes: on members\' machines', () => {

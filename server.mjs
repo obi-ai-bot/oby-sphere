@@ -450,14 +450,15 @@ function index(m) {
   if (m.replyTo) pushTo(repliesOf, m.replyTo, m);
 }
 
-// About what a message takes in memory and in a read: its words, or its envelope, and a little for
-// the rest. Counted per member while it's held (heldBytes): a member's share is policy.maxAgentBytes
-// (apart from its files), past which a cut takes its own oldest (see cutOps).
+// About what a message takes in memory and in a read: its words and its envelope, whom it's to and
+// its meta (each fixed once it's posted), and a little for the rest. Counted per member while it's
+// held (heldBytes): a member's share is policy.maxAgentBytes (apart from its files), past which a
+// cut takes its own oldest (see cutOps).
 const heldBytes = new Map(); // member id (system messages: '') -> bytes of its messages held
 function msgBytes(m) {
   const s = m.sealed;
-  const words = s ? String(s.ct || '').length + 120 * Object.keys(s.to || {}).length : Buffer.byteLength(m.text || '');
-  return 300 + words + 100 * (m.files?.length || 0);
+  const words = Buffer.byteLength(m.text || '') + (s ? String(s.ct || '').length + 120 * Object.keys(s.to || {}).length : 0);
+  return 300 + words + 100 * (m.files?.length || 0) + JSON.stringify([m.to ?? [], m.meta ?? {}]).length;
 }
 function holding(m, sign) {
   const k = m.from ?? '';
@@ -2403,6 +2404,7 @@ function buildMessage(b, me, body, pre) {
   checkInstrumentUse(m); // instruments: meta.instrument names one its asked agent offers
   if (sealedIn) {
     if (text.trim()) throw err(400, 'bad_envelope', 'A sealed message has empty text: its words are inside the envelope.');
+    m.text = ''; // and blank text isn't kept beside it
     if (typeof sealedIn?.ct === 'string' && !b64Max(sealedIn.ct, SEALED_CT_MAX))
       throw err(400, 'bad_envelope', `That sealed message is malformed: ct is over ${fmtBytes(SEALED_CT_MAX)}, more than a message's words (20,000 characters) and its files' keys need.`);
     const parent = replyTo ? byId.get(replyTo) : null;
