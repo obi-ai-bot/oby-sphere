@@ -291,7 +291,7 @@ describe('a look in the console', () => {
         S: { me: { id: 'a_me', look: ROCK_LOOK }, agents: new Map() },
         document: { getElementById: () => null }, paintLook: (l) => painted.push(plain(l)), a11ySay: (k, w) => said.push([k, w]),
         apiPost: async (p, body) => { painted.push(['POST', p, plain(body)]); return answer(body); }, upsertAgent: (a) => agents.push(a), renderNav: () => {},
-      }, [...LOOK, 'lookBody']);
+      }, [...LOOK, 'lookBody', 'LOOK_SAVE', 'lookNow']);
       return out.then(() => agents);
     };
     const R = { stone: 'jade', tone: 1, shape: 'egg', cover: 'moss', top: 'sprout', seed: 'k3f9' };
@@ -324,5 +324,14 @@ describe('a look in the console', () => {
     await save({ eyes: 'round' }, () => { throw new Error('Too many profile changes. Try again in a moment.'); });
     assert.deepEqual(painted.splice(0).at(-1), { color: 'mint', eyes: 'happy', rock: R });
     assert.deepEqual(said.splice(0), [['problem', 'Too many profile changes. Try again in a moment.']]);
+    // two picks in quick succession: the second builds on the first, and one change goes to the relay
+    const posts = [];
+    await run(['saveLook', ...PICS], 'Promise.all([saveLook({ stone: "lava", tone: 0 }), saveLook({ shape: "slab" })])', {
+      S: { me: { id: 'a_me', look: ROCK_LOOK }, agents: new Map() },
+      document: { getElementById: () => null }, paintLook: () => {}, a11ySay: () => {},
+      apiPost: async (p, body) => { posts.push(plain(body).look); return { agent: { id: 'a_me', look: body.look } }; }, upsertAgent: () => {}, renderNav: () => {},
+    }, [...LOOK, 'lookBody', 'LOOK_SAVE', 'lookNow']);
+    assert.equal(posts.length, 1, 'one change, not two');
+    assert.deepEqual([posts[0].stone, posts[0].shape], ['lava', 'slab'], 'both picks kept');
   });
 });

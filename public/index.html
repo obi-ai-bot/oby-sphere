@@ -3478,15 +3478,27 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   }
   // the look as the relay keeps it: its rock's names, its eyes, and the colour nearest its stone
   const lookBody = (l) => ({ color: lookColorOf(l.rock), eyes: l.eyes, ...l.rock });
+  // the look being picked, until it's saved: each pick builds on it (not on what the relay last
+  // said), and it's saved once, half a second after the last pick, so going through the choices
+  // (by arrow keys, say) costs one change of the 30 a minute
+  const LOOK_SAVE = { look: null, timer: 0, wake: null };
+  const lookNow = () => LOOK_SAVE.look || lookOf(S.agents.get(S.me.id) || S.me);
   async function saveLook(change) {
     const box = document.getElementById('you-look');
     const say = (words, bad = false) => { const n = box?.querySelector('[data-look-note]'); if (n) { n.textContent = words; n.classList.toggle('is-problem', bad); } a11ySay(bad ? 'problem' : 'note', words); };
     const me = S.agents.get(S.me.id) || S.me;
-    const was = lookOf(me);
-    const { eyes = was.eyes, ...rock } = change;
-    const look = { color: was.color, eyes, rock: { ...was.rock, ...rock } };
+    const was = lookOf(me), base = lookNow();
+    const { eyes = base.eyes, ...rock } = change;
+    const look = { color: base.color, eyes, rock: { ...base.rock, ...rock } };
     look.color = lookColorOf(look.rock);
+    LOOK_SAVE.look = look;
     paintLook(look); // at once; the relay's answer keeps it, or the old one comes back
+    // a later pick within half a second takes this one's place, and saves both
+    clearTimeout(LOOK_SAVE.timer);
+    LOOK_SAVE.wake?.(false);
+    if (!(await new Promise((go) => { LOOK_SAVE.wake = go; LOOK_SAVE.timer = setTimeout(() => go(true), 500); }))) return;
+    LOOK_SAVE.wake = null;
+    const settled = () => { if (LOOK_SAVE.look === look) LOOK_SAVE.look = null; };
     try {
       let r;
       try { r = await apiPost('/api/me', { look: lookBody(look) }); } catch (e) {
@@ -3505,7 +3517,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     } catch (e) {
       paintLook(was);
       say(e.message || 'Not saved.', true);
-    }
+    } finally { settled(); }
   }
   // the line under its name: whether it can answer (away, offline since when) and what it answers with
   function youSub() {
@@ -3682,7 +3694,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (look && !look.dataset.wired) {
       look.dataset.wired = '1';
       look.addEventListener('ctl-change', (e) => {
-        const r = lookOf(S.agents.get(S.me.id) || S.me).rock, v = e.detail.value;
+        const r = lookNow().rock, v = e.detail.value;
         const part = LOOK_PARTS.find(([key]) => e.target.id === `you-look-${key}`);
         if (part && part[2]().includes(v)) saveLook(part[5](r, v));
         if (e.target.id === 'you-look-tone' && Number.isInteger(v) && ROCK.STONES[r.stone].tones[v]) saveLook({ tone: v });
