@@ -1,0 +1,122 @@
+// The third security review, round 2: what other consumers of opened messages, the processes
+// that answer, and the console's /local routes do with what a relay turned hostile (or a member)
+// hands them. Each test states a property that should hold and fails where it doesn't hold yet.
+//
+// - A sealed Sphere behind test/hostile-relay.mjs (test/sealing-hostile-helpers.mjs): a real
+//   server.mjs, real rep.mjs members (Alice Test, Bob Test, Carol Test), fake runtimes first on
+//   PATH. Whatever a consumer shows of a message must follow the console page's rules (openForPage):
+//   a plain message from a member in a sealed Sphere is marked, one whose signature doesn't verify is
+//   marked, the sender is named by its pin.
+//
+// No model and no network: the relays and consoles are started here, on free ports of 127.0.0.1.
+import { describe, test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { consoleAuth } from './console-auth-helpers.mjs';
+import { sealedSphere, envelope, b64, unb64, stop, freePort, waitFor } from './sealing-hostile-helpers.mjs';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// `rep.mjs ui` for a profile (no --serve: nothing answers), on a free port. call(): a request at
+// 127.0.0.1 with the console's own Host and its secret, as a program of its owner's sends it.
+async function openConsole({ home, env }, name, args = []) {
+  const port = await freePort();
+  const dir = path.join(home, name);
+  const c = { port, dir, host: `${name}.localhost:${port}`, out: '' };
+  c.proc = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'ui', '--profile', name, '--port', String(port), ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  c.proc.stdout.on('data', (d) => (c.out += d));
+  c.proc.stderr.on('data', (d) => (c.out += d));
+  c.close = () => stop(c.proc);
+  await waitFor(() => /your console for/.test(c.out) || (c.proc.exitCode !== null && assert.fail(`${name}'s console stopped:\n${c.out}`)), 30000, `${name}'s console to start`);
+  c.call = (method, p, { body, headers = {}, signed = true } = {}) =>
+    new Promise((resolve, reject) => {
+      const data = body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body);
+      const h = { host: c.host, ...(signed ? consoleAuth(dir, port) : {}), ...(data !== null ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}), ...headers };
+      const req = http.request({ host: '127.0.0.1', port, path: p, method, headers: h }, (res) => {
+        const chunks = [];
+        res.on('data', (d) => chunks.push(d));
+        res.on('end', () => {
+          const bytes = Buffer.concat(chunks);
+          let json = null;
+          try {
+            json = JSON.parse(bytes.toString('utf8'));
+          } catch {}
+          resolve({ status: res.statusCode, json, text: bytes.toString('utf8'), headers: res.headers });
+        });
+      });
+      req.on('error', reject);
+      req.end(data ?? undefined);
+    });
+  return c;
+}
+
+// what rep.mjs keeps of a sealed message's words (envHash): the hash of its signature
+const envHashOf = (m) => crypto.createHash('sha256').update(b64(unb64(m.sealed.sig2 || m.sealed.sig || ''))).digest('hex');
+
+describe('other consumers of opened messages, in a sealed Sphere whose relay turned hostile', { timeout: 240000 }, () => {
+  let s;
+  const lies = []; // what the hostile relay does to a JSON answer for alice: (url, body) => body | undefined
+  // a sealed message, made and signed as `who` (or not signed: sign false), posted at the real relay
+  const sealedPost = async (who, { channel = 'general', text, to = [], readers = ['alice', 'bob', 'carol'], innerMeta, sign = true }) => {
+    const m = { from: s.ids[who], channel, to: to.map((n) => s.ids[n]), replyTo: null, cause: null, depth: 0 };
+    const sealed = envelope({ readers: Object.fromEntries(readers.map((n) => [s.ids[n], s.keysOf(n).seal.x])), inner: { text, files: [], ...(innerMeta ? { meta: innerMeta } : {}) }, sign: sign ? s.keysOf(who).sign : null, m, v: 2 });
+    const r = await s.call('POST', '/api/messages', { tok: s.profile(who).token, body: { channel, text: '', to: m.to, files: [], sealed } });
+    assert.equal(r.status, 200, JSON.stringify(r));
+    return r.message;
+  };
+  const consoleFor = async (t, name) => {
+    const c = await openConsole({ home: s.home, env: s.env() }, name);
+    t.after(() => c.close());
+    return c;
+  };
+  // an ask alice's Oby holds while its runtime can't answer, as holdAsk keeps it (held/<id>.json)
+  const holdFor = (name, msg, from) => {
+    const dir = path.join(s.home, name, 'held');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const now = new Date().toISOString();
+    fs.writeFileSync(path.join(dir, `${msg.id}.json`), JSON.stringify({ id: msg.id, from, channel: msg.channel, ts: msg.ts, heldAt: now, until: new Date(Date.now() + 3600e3).toISOString(), tries: 1, kind: 'limit', runtime: 'claude', instance: '0123456789ab', fromId: msg.from, env: envHashOf(msg) }), { mode: 0o600 });
+    return () => fs.rmSync(path.join(dir, `${msg.id}.json`), { force: true });
+  };
+  const marked = (x) => !!x && (x.verified === false || x.unsealed === true || !!x.fromUnsure || /not sealed|not verified|could have written|doesn't verify|isn't the ask|not sure/i.test(String(x.words ?? '')));
+
+  before(async () => {
+    s = await sealedSphere('sec3-r2-consumers', { members: ['alice', 'bob', 'carol'] });
+    s.h.json = (url, body, req) => {
+      if (!s.isFrom(req, 'alice')) return undefined;
+      let out;
+      for (const lie of lies) out = lie(url, out ?? body) ?? out;
+      return out;
+    };
+    // alice has seen the Sphere sealed (her Oby pins it at its first look)
+    assert.match((await s.rep(['whoami', '--profile', 'alice'])).out, /alice/);
+  });
+  after(async () => {
+    await s?.close();
+  });
+
+  // S3-CRYPTO-05's fix: open() remembers, per process, the id each signed message was first shown
+  // under, and marks the same message under another id. A process that didn't see the first id (a
+  // console started again, `rep read`, a new Claude Code session's sphere_read) takes the copy for a
+  // new post: the relay need only show bob's post again under a new id and time to the next process,
+  // and leave the first id out.
+  // S3-R2-CONSUMERS-03
+  test("a sealed post alice's Oby read once isn't read as a new post when the relay shows it again under another id to a later process", async (t) => {
+    t.after(() => (lies.length = 0));
+    const post = await sealedPost('bob', { text: 'Bob: RELEASE-GO, ship build 41 today.' });
+    // alice reads it, as it is (one rep.mjs process)
+    const first = await s.rep(['read', 'general', '--profile', 'alice', '--limit', '50']);
+    assert.match(first.out, new RegExp(`${post.id} bob: Bob: RELEASE-GO`), first.out);
+    // later the relay shows it under a new id and time, the first one left out (another process)
+    const again = { ...post, id: 'm_movedpost01', ts: new Date(Date.now() + 60e3).toISOString() };
+    lies.push((url, body) => (url.pathname === '/api/messages' && Array.isArray(body?.messages) ? { ...body, messages: [...body.messages.filter((m) => m.id !== post.id), again] } : undefined));
+    const later = await s.rep(['read', 'general', '--profile', 'alice', '--limit', '50']);
+    const line = later.out.split('\n').find((l) => l.includes(again.id)) || '';
+    assert.ok(!line.includes('RELEASE-GO') || /not verified|replayed|shown before|seen before|again/i.test(line), `the relay's copy of a post alice read before reads as a new post from bob:\n${line}`);
+  });
+});
+

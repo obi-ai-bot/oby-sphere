@@ -1011,11 +1011,13 @@ async function ui() {
     }
     keysOf.delete(id);
   };
-  // a verified message's file keys (the page's reads and search's index both keep them here)
+  // a verified message's file keys (the page's reads and search's index both keep them here). A
+  // message's key for a file is kept once: another under the same id is a conflict, never opened
   const keepKeys = (id, files) => {
     for (const f of files) {
       if (!fileKeys.has(f.id)) fileKeys.set(f.id, new Map());
-      fileKeys.get(f.id).set(id, f);
+      const had = fileKeys.get(f.id).get(id);
+      fileKeys.get(f.id).set(id, had && (had.conflict || `${had.key}.${had.iv}.${had.tag}` !== `${f.key}.${f.iv}.${f.tag}`) ? { conflict: true } : f);
     }
     keysOf.set(id, files.map((f) => f.id));
   };
@@ -1027,10 +1029,11 @@ async function ui() {
   // message with another message's key
   const fileKeyOf = (id, shownWith = null, first = null) => {
     const by = fileKeys.get(id);
-    if (shownWith) return by?.get(shownWith) ?? null; // under a message, only that message's key
+    const one = (f) => (f?.conflict ? 'conflict' : f ?? null);
+    if (shownWith) return one(by?.get(shownWith)); // under a message, only that message's key
     if (!by?.size) return null;
-    const ways = new Set([...by.values()].map((f) => `${f.key}.${f.iv}.${f.tag}`));
-    return ways.size === 1 ? [...by.values()][0] : (first && by.get(first)) || 'conflict';
+    const ways = new Set([...by.values()].map((f) => (f.conflict ? 'conflict' : `${f.key}.${f.iv}.${f.tag}`)));
+    return ways.size === 1 ? one([...by.values()][0]) : (first && by.has(first) && one(by.get(first))) || 'conflict';
   };
   const pending = new Map(); // file id -> encrypted by this console, waiting for its message
   let agentsAt = 0;
@@ -8047,6 +8050,9 @@ const SEEN_KEEP_MS = SEAL_WINDOW_MS + 864e5; // seen/ keeps a little past the wi
 // newest this many
 const SEEN_V1_MAX = 100000;
 const SEEN_IDS_MAX = 20000; // asks a representative remembers taking, in memory
+// a sealed message the relay says was sent this long after its sender sealed it: a copy shown as new
+// (an honest one is posted as it's sealed, seconds apart)
+const SEAL_LATE_MS = 864e5;
 const secs = new Map();
 function getSec(p) {
   if (secs.has(p.profile)) return secs.get(p.profile);
@@ -8108,9 +8114,11 @@ function getSec(p) {
   // is the Sphere its pins belong to: pins from another are never used here
   const peersFile = path.join(p.dir, 'peers.json');
   const warned = new Set();
-  // signed messages this process opened -> the relay id each was first shown under (the newest
-  // SEEN_IDS_MAX): the same one under another id is the relay showing it again, an old one as new
-  const shown = new Map();
+  // signed messages this process opened -> the relay id each was first shown under, and relay ids
+  // -> the signed message first shown under each (the newest SEEN_IDS_MAX of both): the same message
+  // under another id is the relay showing it again, an old one as new; another under the same id is
+  // the relay putting it in that one's place (a file shown under a message opens with its key)
+  const bound = new Map();
   const readPeers = () => {
     const peers = readJsonFile(peersFile, {});
     if (peers._sphere !== undefined && peers._sphere !== p.sphere) {
@@ -8190,6 +8198,59 @@ function getSec(p) {
       .catch(() => {})
       .finally(() => (pruning = null));
     return pruning;
+  };
+
+  // the name seen/ keeps a sealed message's envelope under (replay's first: its sender and nonce, a
+  // v1 one's signature), and whether another name is the same envelope's (as an older rep.mjs kept it)
+  const envName = (m, v2) => {
+    const sig = sha(b64(unb64(m.sealed.sig)));
+    const k = v2 ? `n-${sha(`${m.from}\0${m.sealed.nonce}`)}` : `${Array.isArray(m.to) && m.to.length ? 's1' : 's'}-${sig}`;
+    return { k, same: (x) => x === k || (!v2 && (x === `s-${sig}` || x === `s1-${sig}`)) };
+  };
+  const keep = (name, value) => {
+    bound.set(name, value);
+    if (bound.size > SEEN_IDS_MAX) bound.delete(bound.keys().next().value);
+    return value;
+  };
+  // whom this profile declines, as its settings say now (read again when they change)
+  let declines = { at: null, s: null };
+  const declined = (handle) => {
+    const at = fileStamp(settingsFile(p));
+    if (at !== declines.at) {
+      let s = null;
+      try {
+        s = loadSettings(p);
+      } catch {}
+      declines = { at, s };
+    }
+    return !declines.s || accessFor(declines.s, handle) === 'decline';
+  };
+  // A signed message shown before under another id, by this process or (seen/, the records replay()
+  // keeps for asks) any other of this profile, or another one shown before under its id: why it isn't
+  // taken as what it says, or null, and then it's remembered both ways (<its key> -> the id, i-<id> ->
+  // its key): here, and in seen/ (made with O_EXCL, so of two processes only one is first) unless its
+  // sender is an Oby this profile declines, whose messages leave nothing on the disk (as for
+  // notifications). One refused leaves nothing.
+  const shownBefore = (m, v2, handle) => {
+    const { k, same } = envName(m, v2);
+    const read = (name) => (bound.has(name) ? bound.get(name) : look(name));
+    const other = `another message was shown before as ${m.id}: the relay may have put this one in its place`;
+    const again = (was) => `it's the message shown before as ${ID.m.test(was) ? was : 'another message'}, shown again under another id: the relay may have replayed it`;
+    let had = read(`i-${m.id}`);
+    if (typeof had === 'string' && !same(had)) return other;
+    let was = read(k);
+    if (typeof was === 'string' && was !== m.id) return again(keep(k, was));
+    if ((typeof had !== 'string' || typeof was !== 'string') && (m.from === p.agent.id || !declined(handle))) {
+      prune();
+      // null: seen/ can't be written, and this process alone remembers it
+      if (typeof was !== 'string') was = first(k, m.id);
+      if (typeof was === 'string' && was !== m.id) return again(keep(k, was));
+      if (typeof had !== 'string') had = first(`i-${m.id}`, k);
+      if (typeof had === 'string' && !same(had)) return other;
+    }
+    keep(k, m.id);
+    keep(`i-${m.id}`, typeof had === 'string' ? had : k);
+    return null;
   };
 
   const sec = {
@@ -8368,7 +8429,8 @@ function getSec(p) {
     // { sealed, readable, verified, why, text, files, readers, v, sent, nonce, meta, signed, old }.
     // signed: the signature checks against the sender's pinned keys; verified: that, and the sender
     // is the Oby first seen under its handle, a v1 envelope isn't a newer Oby's stripped of its
-    // replay protection, and this process didn't open the same one under another id before (shown).
+    // replay protection, no process of this profile opened the same one under another id or another
+    // under its id before (shownBefore), and the relay doesn't say it was sent long after it was sealed.
     // meta: what the sender itself said about it, inside the envelope (null when
     // it said nothing, or it doesn't verify). Plain messages are readable as they are. text is
     // printable: the relay never sees sealed words to clean them, so they're cleaned here, by its rule
@@ -8410,17 +8472,13 @@ function getSec(p) {
             }
           }
         }
-        // the same signed message (its sender and nonce; a v1 one, its signature) under another id
+        // the same signed message (its sender and nonce; a v1 one, its signature) under another id,
+        // or another under its id, as any process of this profile saw them; and one the relay says
+        // was sent long after its sender sealed it (a copy no process here saw first, shown as new)
         if (verified && ID.m.test(String(m.id))) {
-          const k = v2 ? `n\0${m.from}\0${s.nonce}` : `s\0${b64(unb64(s.sig))}`;
-          const was = shown.get(k);
-          if (was === undefined) {
-            shown.set(k, m.id);
-            if (shown.size > SEEN_IDS_MAX) shown.delete(shown.keys().next().value);
-          } else if (was !== m.id) {
-            verified = false;
-            why = `it's the message shown before as ${was}, shown again under another id: the relay may have replayed it`;
-          }
+          const late = v2 && Date.parse(m.ts) - Date.parse(s.sent) > SEAL_LATE_MS;
+          why = late ? `its sender sealed it ${shortTime(s.sent) || 'long before'}, long before the relay says it was sent: the relay may have replayed it` : shownBefore(m, v2, who.pinned || slug(sender?.name));
+          if (why) verified = false;
         }
         // a sender's file list is data too: ids checked, names made plain
         const files = (Array.isArray(inner.files) ? inner.files : [])
