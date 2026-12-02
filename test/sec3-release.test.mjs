@@ -132,4 +132,39 @@ describe('install.sh holds to what obysphere update does', () => {
       assert.equal(current(home2), null, 'nothing installed');
     }
   });
+
+  // S3-RELEASE-02. SECURITY.md (Installing and updating, Only from GitHub): "Downloads are cut off at
+  // 64 MB". obysphere update stops there (second audit, finding 11); install.sh's curl had no
+  // --max-filesize and read a download whole, however big. A release's tarball, and main's.
+  for (const channel of ['stable', 'main'])
+    test(`install.sh cuts a download off at 64 MB, as obysphere update does${channel === 'main' ? ' (--channel main)' : ''}`, { skip: WIN && 'sh' }, async () => {
+      const h = tmp('endless');
+      gh.release = release('9.9.1', app91);
+      let sent = 0;
+      let closed = false;
+      gh.hook = (u, req, res) => {
+        if (!u.pathname.endsWith('.tar.gz')) return false;
+        res.writeHead(200, { 'content-type': 'application/octet-stream' });
+        const chunk = Buffer.alloc(MB);
+        const more = () => {
+          while (!closed && sent < 112 * MB) {
+            sent += chunk.length;
+            if (!res.write(chunk)) return res.once('drain', more);
+          }
+          res.end();
+        };
+        res.on('close', () => (closed = true));
+        more();
+        return true;
+      };
+      try {
+        const r = await run('sh', [INSTALL, '--channel', channel], shEnv(h), { timeoutMs: 120e3 });
+        assert.notEqual(r.code, 0, r.out);
+        await waitFor(() => closed);
+        assert.ok(sent < 80 * MB, `it read ${Math.round(sent / MB)} MB of a download that never ends`);
+        assert.equal(current(h), null, 'nothing installed');
+      } finally {
+        gh.hook = null;
+      }
+    });
 });

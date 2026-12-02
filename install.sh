@@ -100,7 +100,8 @@ fi
 # recursive downloads, and doesn't keep a single download's redirects on https.
 command -v curl >/dev/null 2>&1 || fail "this needs curl to download the Obysphere: it keeps every redirect on HTTPS, which wget can't promise. Install curl (on Debian or Ubuntu: sudo apt install curl), then run this again."
 if [ "$testing" = 1 ]; then protos='=https,http'; else protos='=https'; fi
-fetch() { curl -fsSL --proto "$protos" --proto-redir '=https' -o "$2" "$1"; }
+# cut off at 64 MB, as obysphere update does (the app is far smaller)
+fetch() { curl -fsSL --proto "$protos" --proto-redir '=https' --max-filesize 67108864 -o "$2" "$1"; }
 if command -v shasum >/dev/null 2>&1; then
   sha256() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
 elif command -v sha256sum >/dev/null 2>&1; then
