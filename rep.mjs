@@ -12220,10 +12220,11 @@ function githubCheck(p, a) {
   return { s, g, repo, number, owner };
 }
 
-// the commit each pull request was at when github_pr read it, kept per ask (github-read/<ask id>.json in
-// the profile, 0600), not per process: an approval, a request for changes or a merge covers what your Oby
-// read while answering this ask (in any run of it: a held ask tried again, one you let try again), never a
-// read from another ask or a conversation resumed, and nothing without one. Gone when the ask ends.
+// the commit each pull request was at when github_pr read it, and the branch it was into, kept per ask
+// (github-read/<ask id>.json in the profile, 0600), not per process: an approval, a request for changes or
+// a merge covers what your Oby read while answering this ask (in any run of it: a held ask tried again, one
+// you let try again), never a read from another ask or a conversation resumed, and nothing without one.
+// Gone when the ask ends. { head, base } (a read kept before the branch was: its commit alone)
 const githubKey = (repo, number) => `${repo.toLowerCase()}#${number}`;
 const githubReadFile = (p, askId) => path.join(p.dir, 'github-read', `${askId}.json`);
 function githubReadsOf(p, askId) {
@@ -12234,13 +12235,15 @@ function githubReadsOf(p, askId) {
 function githubRead(p, repo, number) {
   const r = githubReadsOf(p, process.env.SPHERE_CAUSE);
   const k = githubKey(repo, number);
-  return Object.hasOwn(r, k) ? ghSha(r[k]) : null;
+  const x = Object.hasOwn(r, k) ? r[k] : null;
+  const head = ghSha(typeof x === 'string' ? x : x?.head);
+  return head ? { head, base: typeof x?.base === 'string' ? cleanLine(x.base, 200) : null } : null;
 }
-function githubKeepRead(p, repo, number, head) {
+function githubKeepRead(p, repo, number, head, base) {
   const askId = process.env.SPHERE_CAUSE;
   if (!ID.m.test(String(askId)) || !ghSha(head)) return;
   fs.mkdirSync(path.dirname(githubReadFile(p, askId)), { recursive: true, mode: 0o700 });
-  writeSecret(githubReadFile(p, askId), { ...githubReadsOf(p, askId), [githubKey(repo, number)]: ghSha(head) });
+  writeSecret(githubReadFile(p, askId), { ...githubReadsOf(p, askId), [githubKey(repo, number)]: { head: ghSha(head), base: cleanLine(base, 200) } });
 }
 function githubReadGone(p, askId) {
   if (ID.m.test(String(askId))) fs.rmSync(githubReadFile(p, askId), { force: true });
@@ -12304,7 +12307,7 @@ async function githubPr(p, a) {
     reviews: arr(j.reviews).slice(-30).map((r) => ({ by: ghLogin(r?.author?.login), state: ghWord(r?.state), at: cleanLine(r?.submittedAt, 30), text: ghText(r?.body, 3000) })),
     comments: arr(j.comments).slice(-30).map((x) => ({ by: ghLogin(x?.author?.login), at: cleanLine(x?.createdAt, 30), text: ghText(x?.body, 3000) })),
   };
-  if (pinned && diff.code === 0) githubKeepRead(p, repo, number, headAt); // the commit whose diff it read
+  if (pinned && diff.code === 0) githubKeepRead(p, repo, number, headAt, pr.base); // the commit whose diff it read, into that branch
   let d = diff.code === 0 ? diff.out : '';
   const bytes = Buffer.byteLength(d);
   let cut = '';
@@ -12360,15 +12363,17 @@ async function githubAct(p, action, a) {
   const pr = await githubPrHead(repo, number);
   if (!pr.ok) return `Couldn't read ${ref}: ${pr.why}. Nothing was posted.`;
   if (pr.state !== 'OPEN') return `${ref} is ${pr.state.toLowerCase()}, so there's nothing to ${w.verb.replace(/ on$/, '')}. Nothing was posted.`;
-  // an approval, a request for changes or a merge covers one commit: the one github_pr read in this ask,
-  // and none without a read; a review that only comments covers the read one, else the one it's at now
+  // an approval, a request for changes or a merge covers one commit into one branch: those github_pr read
+  // in this ask, and none without a read; a review that only comments covers the read one, else the one
+  // it's at now
   const read = action === 'comment' ? null : githubRead(p, repo, number);
   if (action !== 'comment') {
     if (!pr.head) return `Couldn't tell which commit ${ref} is at, so nothing was posted.`;
     if (!read && req.event !== 'COMMENT') return `You haven't read ${ref} in this ask: read it with github_pr first (${w.noun} covers only the commit you read). Nothing was posted.`;
-    if (read && read !== pr.head) return `${ref} has new commits since you read it (${read.slice(0, 7)} then, ${pr.head.slice(0, 7)} now), so nothing was posted. Read it again with github_pr before you ${w.verb} it.`;
+    if (read && read.head !== pr.head) return `${ref} has new commits since you read it (${read.head.slice(0, 7)} then, ${pr.head.slice(0, 7)} now), so nothing was posted. Read it again with github_pr before you ${w.verb} it.`;
+    if (read?.base && read.base !== pr.base) return `${ref} was moved to another branch since you read it (into ${read.base} then, ${pr.base || 'another'} now), so nothing was posted. Read it again with github_pr before you ${w.verb} it.`;
   }
-  Object.assign(req, { title: pr.title, author: pr.author, base: pr.base, head: read || pr.head });
+  Object.assign(req, { title: pr.title, author: pr.author, base: read?.base || pr.base, head: read?.head || pr.head });
   // on its own: only for the Oby you trust, asking for itself (the representative says so: SPHERE_GITHUB_TRUST)
   if (level === 'trusted' && process.env.SPHERE_GITHUB_TRUST === '1') {
     const r = await githubRun(p, s, req, { prId: pr.id });
@@ -12529,9 +12534,11 @@ async function githubCarryOut(p, w, d) {
   const now = await githubPrHead(g.repo, g.number);
   if (!now.ok) return { ok: false, text: `Nothing was posted on ${ref}: ${now.why}.` };
   if (now.state !== 'OPEN') return { ok: false, text: `${ref} is ${now.state.toLowerCase()} now, so nothing was posted.` };
-  // an approval, a request for changes or a merge covers the commit your Oby read
+  // an approval, a request for changes or a merge covers the commit your Oby read, into the branch
+  // Waiting for you named
   if (req.action !== 'comment' && !g.head) return { ok: false, text: `Nothing was posted on ${ref}: which commit ${owner}'s Oby read isn't known.` };
   if (req.action !== 'comment' && now.head !== g.head) return { ok: false, text: `${ref} has new commits since ${owner}'s Oby read it, so nothing was posted: ask again for a fresh look.` };
+  if (req.action !== 'comment' && g.base && now.base !== g.base) return { ok: false, text: `${ref} was moved to another branch since ${owner}'s Oby read it (into ${g.base} then, ${now.base || 'another'} now), so nothing was posted: ask again for a fresh look.` };
   const r = await githubRun(p, s, req, { approved: true, prId: now.id });
   if (!r.ok) return { ok: false, text: `${owner} said yes, but GitHub didn't take it: ${r.why}. Nothing was posted on ${ref}.` };
   return { ok: true, text: d.decision === 'comment' ? `${owner} posted the review on ${ref} as a comment, not as ${words.noun}.` : `${owner} ${words.done} ${ref} on GitHub.` };
