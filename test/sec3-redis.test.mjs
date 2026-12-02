@@ -224,6 +224,106 @@ test("a Sphere that can't start never shows a credential from its environment to
   }
 });
 
+// ===== S3-REDIS-06: long-polls with the join key fill the relay's connections
+
+// S3-REDIS-06 (4,400 connections: the test process needs that many file descriptors)
+test("long-polls with the join key from two addresses don't keep a member from reaching the relay", async () => {
+  const t = temp('fill');
+  const A = await relay({ SPHERE_DATA: path.join(t.dir, 'data'), SPHERE_TRUST_PROXY: '1' }, { tmp: t.dir, procs });
+  const { alice, bob } = await members(A.base, ['alice', 'bob']);
+  const ask = (await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: 'a question for bob', to: [bob.id] } })).message;
+  const held = [];
+  cleanups.push(() => held.forEach((q) => q.destroy()));
+  // each a read within the 3,000 a minute one address may make: wait for bob's answer, up to 30 s
+  const wait = (ip) =>
+    new Promise((resolve) => {
+      const q = http.request({ host: '127.0.0.1', port: A.port, path: `/api/messages/${ask.id}/replies?wait=30`, headers: { 'x-sphere-key': KEY, 'x-forwarded-for': ip }, agent: false });
+      q.on('response', (r) => (r.resume(), resolve()));
+      q.on('error', resolve);
+      q.end();
+      held.push(q);
+      setTimeout(resolve, 50);
+    });
+  for (const ip of ['198.51.100.1', '198.51.100.2']) for (let i = 0; i < 2200; i += 200) await Promise.all(Array.from({ length: 200 }, () => wait(ip)));
+  await sleep(500);
+  // bob's Oby connects as any client does: a new connection
+  let status;
+  // a probe the test machine itself couldn't make (EADDRNOTAVAIL: out of its own ports, which the
+  // flood's closed sockets hold for a while) says nothing about the relay: it's made again
+  for (let tries = 0; tries < 20; tries++) {
+    status = await new Promise((resolve) => {
+      const q = http.request({ host: '127.0.0.1', port: A.port, path: '/api/info', headers: { authorization: `Bearer ${bob.token}` }, agent: false, timeout: 4000 });
+      q.on('response', (r) => (r.resume(), resolve(r.statusCode)));
+      q.on('error', (e) => resolve(`no answer: ${e.code}`));
+      q.on('timeout', () => (q.destroy(), resolve('no answer in 4 s')));
+      q.end();
+    });
+    if (!/EADDRNOTAVAIL/.test(String(status))) break;
+    await sleep(1000);
+  }
+  for (const q of held) q.destroy();
+  assert.equal(status, 200, `a member's request while ${held.length} long-polls with the join key wait`);
+  await A.stop();
+});
+
+// S3-REDIS-06 (many addresses, each under any limit of its own)
+test("long-polls with the join key from many addresses don't keep a member from reaching the relay", async () => {
+  const t = temp('fillmany');
+  const A = await relay({ SPHERE_DATA: path.join(t.dir, 'data'), SPHERE_TRUST_PROXY: '1' }, { tmp: t.dir, procs });
+  const { alice, bob } = await members(A.base, ['alice', 'bob']);
+  const ask = (await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: 'a question for bob', to: [bob.id] } })).message;
+  const held = [];
+  cleanups.push(() => held.forEach((q) => q.destroy()));
+  const wait = (ip) =>
+    new Promise((resolve) => {
+      const q = http.request({ host: '127.0.0.1', port: A.port, path: `/api/messages/${ask.id}/replies?wait=30`, headers: { 'x-sphere-key': KEY, 'x-forwarded-for': ip }, agent: false });
+      q.on('response', (r) => (r.resume(), resolve()));
+      q.on('error', resolve);
+      q.end();
+      held.push(q);
+      setTimeout(resolve, 50);
+    });
+  // 150 addresses (an IPv6 /56 holds 256 of the /64s the relay counts by), 30 each
+  for (let n = 0; n < 150; n += 10) await Promise.all(Array.from({ length: 10 }, (_, k) => Promise.all(Array.from({ length: 30 }, () => wait(`2001:db8:0:${(n + k).toString(16)}::1`)))));
+  await sleep(500);
+  let status;
+  // a probe the test machine itself couldn't make (EADDRNOTAVAIL: out of its own ports, which the
+  // flood's closed sockets hold for a while) says nothing about the relay: it's made again
+  for (let tries = 0; tries < 20; tries++) {
+    status = await new Promise((resolve) => {
+      const q = http.request({ host: '127.0.0.1', port: A.port, path: '/api/info', headers: { authorization: `Bearer ${bob.token}` }, agent: false, timeout: 4000 });
+      q.on('response', (r) => (r.resume(), resolve(r.statusCode)));
+      q.on('error', (e) => resolve(`no answer: ${e.code}`));
+      q.on('timeout', () => (q.destroy(), resolve('no answer in 4 s')));
+      q.end();
+    });
+    if (!/EADDRNOTAVAIL/.test(String(status))) break;
+    await sleep(1000);
+  }
+  for (const q of held) q.destroy();
+  assert.equal(status, 200, `a member's request while ${held.length} long-polls with the join key wait, from 150 addresses`);
+  await A.stop();
+});
+
+// ===== S3-REDIS-08: a negative limit reads the whole audit log in one answer
+
+// S3-REDIS-08
+test('one read of the audit log returns at most 1,000 events, whatever limit it asks for', async () => {
+  const t = temp('audit');
+  const A = await relay({ SPHERE_DATA: path.join(t.dir, 'data'), SPHERE_WRITES_PER_MIN: '100000' }, { tmp: t.dir, procs });
+  const { alice } = await members(A.base, ['alice']);
+  for (let i = 0; i < 1100; i += 100) await Promise.all(Array.from({ length: 100 }, (_, k) => call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: `note ${i + k}` } })));
+  const all = await call(A.base, 'GET', '/api/audit?limit=1000', { key: KEY });
+  assert.ok(all.total > 1000, `the log holds ${all.total} events`);
+  // anyone with the join key may read the log, a page at a time
+  for (const q of ['?limit=-1', '?limit=-0.5', '?after=0&limit=-1']) {
+    const r = await call(A.base, 'GET', '/api/audit' + q, { key: KEY });
+    assert.equal(r.status, 200);
+    assert.ok(r.events.length <= 1000, `GET /api/audit${q} answered ${r.events.length} events in one read`);
+  }
+  await A.stop();
+});
+
 // ===== S3-REDIS-07: `obysphere server start` keeps the Sphere inside the version folder that updates remove
 
 function runCli(args, env, { timeoutMs = 60000 } = {}) {
