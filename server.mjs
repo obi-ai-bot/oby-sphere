@@ -449,6 +449,14 @@ function pushTo(map, key, value) {
   if (list) list.push(value);
   else map.set(key, [value]);
 }
+// one message out of an index's list (kept in the order it came), and the list when it's empty
+function dropFrom(map, key, value) {
+  const list = map.get(key);
+  const i = list ? list.indexOf(value) : -1;
+  if (i < 0) return;
+  list.splice(i, 1);
+  if (!list.length) map.delete(key);
+}
 
 function index(m) {
   m.to ??= [];
@@ -2667,7 +2675,10 @@ function applyCut(op) {
   dropMessages(new Set(messages.slice(0, messages.indexOf(to) + 1)));
 }
 
-// messages leave memory (a cut): the indexes are made again from those that stay
+// messages leave memory (a cut): a few are taken out of the indexes one by one (a fair cut is one
+// operation for each member it takes from, its oldest: the indexes made again for each would cost a
+// commit of 500 of them about 200 ms on every instance), more and the indexes are made again from
+// those that stay
 function dropMessages(gone) {
   if (!gone.size) return;
   let w = 0;
@@ -2677,6 +2688,14 @@ function dropMessages(gone) {
     byId.delete(m.id);
     nOf.delete(m.id);
     holding(m, -1);
+  }
+  if (gone.size <= 64) {
+    for (const m of gone) {
+      dropFrom(byChannel, m.channel, m);
+      for (const t of m.to) dropFrom(asksTo, t, m);
+      if (m.replyTo) dropFrom(repliesOf, m.replyTo, m);
+    }
+    return;
   }
   byChannel.clear();
   asksTo.clear();
