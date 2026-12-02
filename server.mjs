@@ -708,11 +708,14 @@ function fsStore() {
     if (urgent) return saveNow();
     if (!snapTimer) snapTimer = setTimeout(saveNow, 1000);
   }
+  // a line in the log; once it holds twice what's kept, it's rewritten (logGrown), when the commit
+  // that wrote the line ends: counting every file record for each line a cut writes (one for each
+  // member a fair cut takes from) cost members x files
   function appendLog(o) {
     msgOut.write(JSON.stringify(o) + '\n');
     msgLines++;
-    if (msgLines > 2 * S.policy.retainMessages + Object.keys(S.files).length) compact();
   }
+  const logGrown = () => msgLines > 2 * S.policy.retainMessages + Object.keys(S.files).length;
   // the log as memory holds it: every file record, the messages (a cut removed the older ones,
   // and a deleted one is its tombstone), then the counts as they are (a tally: messages cut
   // still count after a restart). Written a piece at a time, never as one string: a log of any
@@ -970,7 +973,7 @@ function fsStore() {
       }
       // past retainMessages: the first cut, at start (init); or a deletion or a cut a crash kept the
       // words of: they leave the disk now
-      if (pending || msgLines > 2 * S.policy.retainMessages + Object.keys(S.files).length) compact();
+      if (pending || logGrown()) compact();
       setInterval(() => snapDirty && saveNow(), 15000).unref();
       setInterval(() => {
         const old = Date.now() - 120000;
@@ -994,13 +997,14 @@ function fsStore() {
         }
         throw e;
       }
+      const lines = msgLines;
       try {
         for (const op of b.ops) {
           apply(op);
           persist(op);
         }
       } finally {
-        if (cutDue) {
+        if (cutDue || (msgLines > lines && logGrown())) {
           cutDue = false;
           compact();
         }
@@ -1244,10 +1248,16 @@ function redisStore() {
     // the words. Every instance brings the next compaction forward, not only that one (it may be
     // gone before it compacts)
     if (op.t === 'delete' && !op.soon && (msgAt.get(op.id) < base || [].concat(op.files || []).some((id) => (fileAt.get(id) || []).some((p) => p < base)))) forceAt = Math.max(forceAt, pos + 1);
-    if (op.t === 'expire') {
-      for (const id of msgAt.keys()) if (!byId.has(id)) msgAt.delete(id);
-      for (const id of fileAt.keys()) if (!Object.hasOwn(S.files, id)) fileAt.delete(id);
-    }
+    if (op.t === 'expire') cutsNoted = true;
+  };
+  // what cuts removed leaves msgAt and fileAt once the operations read or written together are
+  // noted (a fair cut is one operation for each member it takes from: never a pass over both each)
+  let cutsNoted = false;
+  const notedCuts = () => {
+    if (!cutsNoted) return;
+    cutsNoted = false;
+    for (const id of msgAt.keys()) if (!byId.has(id)) msgAt.delete(id);
+    for (const id of fileAt.keys()) if (!Object.hasOwn(S.files, id)) fileAt.delete(id);
   };
   // deletion position -> its message's position, until a snapshot covers the deletion
   const folding = new Map();
@@ -1359,6 +1369,7 @@ function redisStore() {
         }
         applied++;
       }
+      notedCuts();
       if (items.length < 200) {
         knownSeq = r[2] === undefined || r[2] === null ? null : String(r[2]); // the counter as of this read, atomically
         break;
@@ -1430,6 +1441,7 @@ function redisStore() {
       apply(b.ops[i]);
       noteAt(b.ops[i], applied + i);
     }
+    notedCuts();
     applied += b.ops.length;
     if (skipped) forceAt = Math.max(forceAt, applied); // compacted between this instance's read and the deletion
     // the bytes of the files a deletion or a cut removed
@@ -1515,6 +1527,7 @@ function redisStore() {
           console.error('a snapshot entry failed to apply:', e.message);
         }
       }
+      notedCuts();
       if (applied) {
         const ids = messages.filter((m) => !held.has(m.id)).map((m) => m.id);
         const files = Object.keys(S.files).filter((id) => !held.has(id));
@@ -2711,11 +2724,14 @@ function dropMessages(gone) {
 // expire operation and its audit event. A cut by time or count removes a prefix of what's held
 // (named by its newest, `upto`); a share cut, or a fair cut by count, one member's own oldest
 // (`who`, by their `ids`). `c`: what this commit's cuts took so far (messages and files), and
-// whether one named a message.
+// whether one named a message; and the files by message, found once for all of the commit's cuts
+// (a fair cut is one for each member it takes from: never a pass over every file record each)
 function pushCut(b, list, { why, words, who = null, soon = false, byIds = false, what: said = null }, at, c) {
   for (const m of list) c.gone.add(m);
   const ids = new Set(list.map((m) => m.id));
-  const files = Object.values(S.files).filter((f) => f.messageId && !c.taken.has(f.id) && (ids.has(f.messageId) || !byId.has(f.messageId))).map((f) => f.id);
+  c.filesOf ??= filesByMessage();
+  const files = [];
+  for (const k of ['', ...ids]) for (const id of c.filesOf.get(k) || []) if (!c.taken.has(id)) files.push(id);
   for (const id of files) c.taken.add(id);
   // the event names the newest message removed that has its own event (system messages have none).
   // A cut of one member's own oldest also carries that message's content: it reaches only its
@@ -2734,6 +2750,13 @@ function pushCut(b, list, { why, words, who = null, soon = false, byIds = false,
   b.audit('expire', { ref, target: who, content: ref && mine ? chain.events.get(ref)?.content : null, detail: `${what}${ref ? `, up to ${ref}` : ''}${k ? ` · ${k} file${k === 1 ? '' : 's'}` : ''}` });
   if (mine) b.push({ t: 'expire', why, ids: [...ids], who, upto: null, at, files, ...(soon ? { soon: true } : {}) });
   else b.push({ t: 'expire', why, upto: list[n - 1].id, at, files, ...(soon ? { soon: true } : {}) });
+}
+
+// the files that came with a message, by its id; under '' those whose message is gone already
+function filesByMessage() {
+  const of = new Map();
+  for (const f of Object.values(S.files)) if (f.messageId) pushTo(of, byId.has(f.messageId) ? f.messageId : '', f.id);
+  return of;
 }
 
 // Before cuts were recorded, a relay trimmed the oldest messages without a trace, which the check

@@ -104,6 +104,68 @@ describe("a console's sign-out: whoever it signed out does nothing more", () => 
   });
 });
 
+describe('a cut that takes from many members keeps the relay answering, however many files the Sphere holds', () => {
+  // S3-R3-SWEEPS-01 (S3-R2-REVIEW-SERVER-04 again: its fix made a fair cut's disk rewrite and its
+  // dropMessages cost one cut's worth, "whatever the number of members a fair cut takes"). A fair cut
+  // by ids is still one pushCut for each member it takes from, and each pushCut finds the files of its
+  // messages by going through every file record the Sphere holds (Object.values(S.files).filter); on
+  // the file store each of the cut's `expire` lines goes through appendLog, which counts every file
+  // record too (Object.keys(S.files), as every line it logs does). So a cut costs members x files. The
+  // join key's agents post round-robin behind one protected oldest message, as in REVIEW-SERVER-04, and
+  // put small files on posts (or upload them: kept a day), each counting a kilobyte of a member's share:
+  // 500 members (the tenth of the default 5,000 kept) and 30,000 file records make each cut seconds of
+  // the relay's only thread, and a cut comes every 500 posts.
+  test('a cut that takes the oldest message of each of 500 members, in a Sphere holding 30,000 files, costs about one cut', { timeout: 600000 }, async () => {
+    const T = tempDir('sec3r3-fair-files');
+    const procs = new Set();
+    try {
+      const R = await relay({ SPHERE_DATA: path.join(T.dir, 'data'), SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
+      const join = async (name, ip) => {
+        const j = await call(R.base, 'POST', '/api/join', { key: RELAY_KEY, body: { name, owner: 'Bob Test' }, headers: { 'x-forwarded-for': ip } });
+        assert.ok(j.token, JSON.stringify(j).slice(0, 200));
+        return { name, token: j.token };
+      };
+      const post = async (who, text, files = []) => {
+        const r = await call(R.base, 'POST', '/api/messages', { token: who.token, body: { text, files } });
+        assert.equal(r.status, 200, JSON.stringify(r).slice(0, 200));
+      };
+      const alice = await join('alice', '198.51.100.250');
+      // while they come, the Sphere keeps a little more than its 5,000 (an admin's setting): no cut yet
+      assert.equal((await call(R.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { retainMessages: 6000 } })).status, 200);
+      // the join key's agents: 20 joins a minute from each address
+      const N = 500;
+      const bots = [];
+      for (let i = 0; i < N; i += 20) bots.push(...(await Promise.all(Array.from({ length: 20 }, (_, k) => join(`bob-${i + k + 1}`, `198.51.100.${1 + i / 20}`)))));
+      await post(alice, "alice's only message"); // the oldest message a member wrote: a member within its share
+      // ten rounds, each agent once a round; 300 of them put ten files of a byte on theirs
+      const ten = Array.from({ length: 10 }, (_, k) => ({ name: `f${k}.txt`, mime: 'text/plain', data: Buffer.from('x').toString('base64') }));
+      for (let round = 0; round < 10; round++) for (let i = 0; i < N; i += 100) await Promise.all(bots.slice(i, i + 100).map((b, k) => post(b, `${round}-${i + k}`, i + k < 300 ? ten : [])));
+      // then what they posted and alice's message: the join notices go (the oldest of all, one cut)
+      let t0 = Date.now();
+      assert.equal((await call(R.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { retainMessages: N * 10 + 1 } })).status, 200);
+      const once = Date.now() - t0;
+      // a tenth more and one: the request after them cuts the oldest 501, never alice's only one, so a fair
+      // cut by ids takes the oldest message of every one of the 500 agents. Each post, and a read after
+      // it, timed: the slowest of them is the one that made the cut
+      const head = (await call(R.base, 'GET', '/api/audit?limit=1', { admin: ADMIN })).head.seq;
+      let slowest = 0;
+      for (let i = 0; i < N + 6; i++) {
+        t0 = Date.now();
+        await post(bots[i % N], `more ${i}`);
+        assert.equal((await call(R.base, 'GET', '/api/info', { token: alice.token })).status, 200);
+        slowest = Math.max(slowest, Date.now() - t0);
+      }
+      const cuts = (await call(R.base, 'GET', `/api/audit?after=${head}&limit=1000`, { admin: ADMIN })).events.filter((e) => e.type === 'expire').length;
+      assert.ok(cuts > 0, 'the cut was made');
+      const bound = Math.max(1500, 10 * once);
+      assert.ok(slowest < bound, `a post and a read took up to ${slowest} ms while the cut was made (${cuts} expire events), against ${once} ms for a cut of the oldest of all (bound ${bound} ms)`);
+    } finally {
+      for (const p of procs) p.kill();
+      T.remove();
+    }
+  });
+});
+
 describe("an ask waits for its answer without reading the relay in a loop", () => {
   // S3-R3-SWEEPS-03 (R50's fix, 8c77e91, against S3-R2-REVIEW-SERVER-01's, c60a58b). R50: the relay's
   // long-poll answers at once while an ask has a reply, so toolAsk pauses 2 s when the relay gave it
