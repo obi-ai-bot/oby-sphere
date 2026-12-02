@@ -3018,6 +3018,9 @@ export async function handle(req, res) {
   // and a query can't send a request to another route than a proxy in front of the relay sees)
   if (ON_VERCEL && url.searchParams.has('__path')) {
     const p = '/' + String(url.searchParams.get('__path')).replace(/^\/+/, '');
+    // only one of the relay's own paths, as written: one that would be decoded again or resolved (`%`,
+    // `\`, a tab, a `.` or `..` segment) could reach another route than the one it spells
+    if (!/^\/[\w./-]*$/.test(p) || /\/\.\.?(?:\/|$)/.test(p)) return send(res, 400, { error: "That path isn't one the relay knows.", code: 'bad_request' });
     url.searchParams.delete('__path');
     url.pathname = p;
   }

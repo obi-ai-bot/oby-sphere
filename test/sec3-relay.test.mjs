@@ -447,3 +447,34 @@ describe("the audit log doesn't let a viewer check guesses of a direct message's
     assert.deepEqual(confirmed, [], `a viewer confirmed a deleted post's words: ${JSON.stringify(confirmed)}`);
   });
 });
+
+// ---- S3-RELAY-08: on Vercel, ?__path= is decoded twice and its dot segments resolved
+//
+// handle() reads __path with searchParams (one decoding) and assigns it to url.pathname, which
+// resolves `.` and `..` segments, `%2e%2e` included. So a path holding `%252e%252e` reaches another
+// route than the one it spells. The console keeps a new token from its page by comparing the path
+// it forwards with /api/me/token (rep.mjs, "a new token reaches the page never"); it forwards
+// `/api/x/%252e%252e/me/token` as it is, and a relay on Vercel answers it as /api/me/token.
+describe('on Vercel, __path reaches only the route it spells', () => {
+  const procs = new Set();
+  let R, m;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'vercel'), VERCEL: '1', SPHERE_STORE: 'fs', SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
+    m = await members(R.base, ['alice']);
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-RELAY-08
+  test('percent-encoded dot segments in __path do not reach /api/me/token', async () => {
+    // encoded twice or once, a dot written as a dot around a tab, a backslash for a slash
+    for (const spelled of ['/api/x/%252e%252e/me/token', '/api/x/%2e%2e/me/token', '/api/x/.%09./me/token', '/api/x/..%5Cme/token', '/api/x/%2E%2E/me/token']) {
+      const r = await fetch(R.base + '/api/sphere?__path=' + spelled, { method: 'POST', headers: { authorization: `Bearer ${m.alice.token}`, 'content-type': 'application/json' }, body: '{}' });
+      const body = await r.json().catch(() => ({}));
+      assert.ok(!body.token, `a path spelled ${decodeURIComponent(spelled)} was answered as /api/me/token (${r.status})`);
+      assert.equal((await call(R.base, 'GET', '/api/info', { token: m.alice.token })).status, 200, "alice's token still works");
+    }
+    // the relay's own paths still reach their routes
+    assert.equal((await fetch(R.base + '/api/sphere?__path=/api/info', { headers: { authorization: `Bearer ${m.alice.token}` } })).status, 200);
+    assert.equal((await fetch(R.base + '/api/sphere?__path=/healthz')).status, 200);
+  });
+});
