@@ -7901,9 +7901,9 @@ const cekCommit = (cek) => createHash('sha256').update('obysphere/commit/v2\0').
 const asV1 = (s) => ({ v: 1, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, to: s.to, sig: s.sig });
 
 // One message's words, for binding something to it (held/, pending/): the hash of its envelope's
-// signature, or of a plain message's sender, words and files
+// signature (as its bytes, spelt one way), or of a plain message's sender, words and files
 function envHash(m) {
-  if (m?.sealed) return createHash('sha256').update(String(m.sealed.sig2 || m.sealed.sig || '')).digest('hex');
+  if (m?.sealed) return createHash('sha256').update(b64(unb64(m.sealed.sig2 || m.sealed.sig || ''))).digest('hex');
   return createHash('sha256').update(canonical({ from: m?.from ?? null, text: String(m?.text ?? ''), to: Array.isArray(m?.to) ? m.to : [], files: (Array.isArray(m?.files) ? m.files : []).map((f) => f?.id ?? null) })).digest('hex');
 }
 
@@ -8185,7 +8185,10 @@ function getSec(p) {
         if (!(t > Date.now() - SEAL_WINDOW_MS)) stale = { why: `its sender sealed it ${shortTime(o.sent) || 'long ago'}, longer ago than an ask is taken: the relay may have replayed it`, stale: 'old' };
         else if (t > Date.now() + SEAL_SKEW_MS) stale = { why: `its sender's clock says it was sealed ${shortTime(o.sent)}, ahead of this one: one of the clocks is wrong`, stale: 'ahead' };
       }
-      const sig = sha(String(m.sealed.sig));
+      // the signature as its bytes, spelt one way: base64url takes padding, the other alphabet and
+      // stray characters, so the relay could spell one signature many ways (an older rep.mjs's keys
+      // were of its own, unpadded, spelling: the same)
+      const sig = sha(b64(unb64(m.sealed.sig)));
       const keys = o.v === 2 ? [`n-${sha(`${m.from}\0${o.nonce}`)}`, `s-${sig}`] : [`${Array.isArray(m.to) && m.to.length ? 's1' : 's'}-${sig}`];
       const unkept = () => ({ why: `it couldn't be recorded as seen (${seenErr || 'an error'} in ${seenDir}), so a replay of it couldn't be told apart` });
       const seenAs = (was) => ({ why: `it was seen before, as ${ID.m.test(was) ? was : 'another message'}: the relay replayed it` });

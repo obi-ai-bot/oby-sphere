@@ -80,6 +80,36 @@ describe('sec3 crypto: answers and replays, against a relay that turned hostile'
     const t = await s.mcpTool('alice', 'sphere_ask', { agent: 'bob', message: 'Q-THREE may I wipe the production database?', wait_seconds: 10 });
     assert.ok(!t.content[0].text.includes('ANSWER-ONE'), t.content[0].text);
   });
+
+  // S3-CRYPTO-02
+  test('S3-CRYPTO-02: an ask in an older (v1) envelope is run once, however the relay spells its signature when it replays it', async () => {
+    s.reset();
+    const { ids } = s;
+    // carol's Oby is an older rep.mjs: it seals in v1 envelopes (no nonce, no time), which the relay
+    // takes beside v2, and bob answers as an older Oby's. Made here as that rep.mjs makes them
+    const m = { from: ids.carol, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
+    const sealed = envelope({ readers: { [ids.bob]: s.keysOf('bob').seal.x, [ids.carol]: s.keysOf('carol').seal.x }, inner: { text: 'ROTATE-C rotate the database password', files: [] }, sign: s.keysOf('carol').sign, m, v: 1 });
+    s.fake.control({ text: 'ROTATED-ONCE' });
+    const posted = await s.call('POST', '/api/messages', { tok: s.profile('carol').token, body: { channel: 'general', text: '', to: [ids.bob], sealed } });
+    assert.equal(posted.status, 200, JSON.stringify(posted));
+    const ask = posted.message;
+    assert.equal(ask.sealed.v, 1, "carol's ask went as v1");
+    await waitFor(async () => ((await s.call('GET', `/api/messages/${ask.id}/replies`, { tok: s.profile('carol').token })).replies || []).some((r) => r.from === ids.bob), 30000, `bob's answer\n${bob.out.slice(-2000)}`);
+    assert.equal(s.runsWith('ROTATE-C').length, 1);
+    // the relay replays it under new ids. The same envelope as it was is refused (seen/ remembers its
+    // signature); so the relay spells the signature another way: base64 padding, the other alphabet,
+    // a character base64 skips. Each decodes to the same 64 bytes, which still verify
+    const sig = ask.sealed.sig;
+    const spelt = [sig + '=', sig.replace(/-/g, '+').replace(/_/g, '/') + '==', `${sig.slice(0, 40)}.${sig.slice(40)}`];
+    assert.ok(spelt.every((x) => x !== sig && Buffer.from(x, 'base64url').equals(Buffer.from(sig, 'base64url'))), 'other spellings of the same signature');
+    const replays = [['m_s3replay0000', sig], ...spelt.map((x, i) => [`m_s3replay000${i + 1}`, x])];
+    for (const [id, x] of replays) await inject('message', s.forge({ ...ask, id, ts: new Date().toISOString(), sealed: { ...ask.sealed, sig: x } }));
+    // bob's Oby logs every ask it's shown, run or refused
+    await waitFor(() => replays.every(([id]) => bob.out.includes(id)), 15000, `bob to see the four replays\n${bob.out.slice(-2000)}`);
+    await sleep(2000);
+    assert.equal(s.runsWith('ROTATE-C').length, 1, `carol's ask ran once\n${bob.out.slice(-3000)}`);
+    assert.deepEqual(s.forgedReplies, [], 'nothing sent to a replay');
+  });
 });
 
 describe('sec3 crypto: who a message is sealed for, against a relay that turned hostile', () => {
