@@ -12626,9 +12626,11 @@ function expandHome(s) {
 // - one text or emoji selector (U+FE0E, U+FE0F) right after an emoji, as in ❤️ and 1️⃣;
 // - the tags of England's, Scotland's and Wales's flags, and no others.
 // A line or paragraph separator is a new line, so it can't start a line where a newline is looked for.
+// Each joiner is found first and only then looked behind: a look-behind tried at every position
+// walks back over a whole run of combining marks each time, in time that grows with its square.
 const NON_JOINING = '\\p{sc=Arabic}\\p{sc=Syriac}\\p{sc=Thaana}\\p{sc=Nko}\\p{sc=Devanagari}\\p{sc=Bengali}\\p{sc=Gurmukhi}\\p{sc=Gujarati}\\p{sc=Oriya}\\p{sc=Tamil}\\p{sc=Telugu}\\p{sc=Kannada}\\p{sc=Malayalam}\\p{sc=Sinhala}\\p{sc=Khmer}\\p{sc=Myanmar}';
-const ZWNJ_OUT = new RegExp(`(?<![${NON_JOINING}]\\p{M}*)\\u200C|\\u200C(?![${NON_JOINING}])`, 'gu');
-const ZWJ_OUT = new RegExp(`(?<!\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?|[${NON_JOINING}]\\p{M}*)\\u200D|(?<=\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?)\\u200D(?!\\p{Extended_Pictographic})`, 'gu'); // after an emoji, only before another; after a letter of those scripts, always (an old-style Malayalam chillu ends with one)
+const ZWNJ_OUT = new RegExp(`\\u200C(?<![${NON_JOINING}]\\p{M}*\\u200C)|\\u200C(?![${NON_JOINING}])`, 'gu');
+const ZWJ_OUT = new RegExp(`\\u200D(?<!(?:\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?|[${NON_JOINING}]\\p{M}*)\\u200D)|\\u200D(?<=\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?\\u200D)(?!\\p{Extended_Pictographic})`, 'gu'); // after an emoji, only before another; after a letter of those scripts, always (an old-style Malayalam chillu ends with one)
 const FLAG_TAGS = /(\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F})/u;
 // controls (but tab and newline), every default-ignorable code point (Unicode's own list of what
 // renders as nothing, assigned or not), the other format characters, and the interlinear

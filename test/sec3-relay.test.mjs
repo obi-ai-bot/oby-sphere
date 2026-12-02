@@ -100,3 +100,59 @@ describe('a malformed request line does not take the relay down', () => {
     assert.equal(bad.code, 'bad_request');
   });
 });
+
+// ---- S3-RELAY-03: cleaning a run of combining marks takes time in the square of its length
+//
+// ZWJ_OUT's first branch starts with a negative lookbehind, `(?<!…|[scripts]\p{M}*)\u200D`, and
+// V8 runs that lookbehind at every position of the text, each time walking back over the whole
+// run of combining marks before it: 40,000 marks (the most a post's text is cut to before it's
+// cleaned) take about 27 seconds of the relay's one thread, a join key and a post away. rep.mjs's
+// printable has the same pattern, and runs on sealed words the relay never sees.
+const ruleOf = (file, start, end, fn) => {
+  const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
+  const a = src.indexOf(start);
+  const b = src.indexOf(end, a);
+  assert.ok(a >= 0 && b > a, `${fn} is in ${file}`);
+  return new Function(`${src.slice(a, b)}; return ${fn};`)();
+};
+describe('cleaning what members write takes time in line with its length', () => {
+  const procs = new Set();
+  let R, m;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'marks') }, { tmp: T.dir, procs });
+    m = await members(R.base, ['alice']);
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  for (const [side, fn] of [
+    ['the relay (clean)', () => ruleOf('server.mjs', 'const NON_JOINING', '// one line: names', 'clean')],
+    ["a representative (printable)", () => ruleOf('rep.mjs', 'const NON_JOINING', 'function cleanLine(s, max)', 'printable')],
+  ]) {
+    // S3-RELAY-03
+    test(`${side}: 12,000 combining marks are cleaned in well under a second`, () => {
+      const f = fn();
+      // marks of any script, with or without a letter that keeps a joiner, before either joiner
+      for (const s of ['\u0301'.repeat(12000) + '\u200D', '\u0301'.repeat(12000), '\u0301'.repeat(12000) + '\u200C', '\u05B0'.repeat(12000) + '\u200C\u200D', '\u0915' + '\u093F'.repeat(12000) + '\u200D', '\u0301'.repeat(6000) + '\u200D'.repeat(6000)]) {
+        const t = Date.now();
+        f(s);
+        assert.ok(Date.now() - t < 500, `${Date.now() - t} ms`);
+      }
+    });
+  }
+
+  // S3-RELAY-03
+  test('a post of 16,000 combining marks does not hold up the relay for others', async () => {
+    let posted = false;
+    const post = call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { text: 'a' + '\u0301'.repeat(16000) } }).finally(() => (posted = true));
+    // while the relay takes the post in and cleans it, someone else asks it something, again and again
+    let worst = 0;
+    while (!posted) {
+      const t = Date.now();
+      assert.ok((await fetch(R.base + '/healthz')).ok);
+      worst = Math.max(worst, Date.now() - t);
+      await sleep(20);
+    }
+    await post; // taken or refused: either way, it may not hold up anyone else
+    assert.ok(worst < 1000, `/healthz waited ${worst} ms behind one post`);
+  });
+});
