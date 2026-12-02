@@ -273,30 +273,39 @@ const STOPPED = '(I stopped here: this answer reached the time limit my owner se
 const CLAUDE_TOO_OLD = "this Claude Code is too old to answer safely (it can't keep settings files and their hooks out): update it with claude update";
 const READ_ONLY_COMMANDS = ['ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'find', 'git log', 'git show', 'git diff', 'git status', 'git blame'];
 // flags that would make those commands run a program, write a file or read outside the folders
-const SHELL_READ_DENY = ['Bash(rg *--pre*)', 'Bash(rg *--hostname-bin*)', 'Bash(find *-exec*)', 'Bash(find *-ok*)', 'Bash(find *-delete*)', 'Bash(find *-fprint*)', 'Bash(find *-fls*)', 'Bash(git *--output*)', 'Bash(git *--ext-diff*)', 'Bash(git *--no-index*)', 'Bash(git *--contents*)', ...gitDiffPathDeny()];
+const GIT_PATH_COMMANDS = ['git diff', 'git blame']; // the ones that read a file their words name (below)
+const SHELL_READ_DENY = ['Bash(rg *--pre*)', 'Bash(rg *--hostname-bin*)', 'Bash(find *-exec*)', 'Bash(find *-ok*)', 'Bash(find *-delete*)', 'Bash(find *-fprint*)', 'Bash(find *-fls*)', 'Bash(git *--output*)', 'Bash(git *--ext-diff*)', 'Bash(git *--no-index*)', 'Bash(git *--contents*)', ...GIT_PATH_COMMANDS.flatMap(gitDiffPathDeny), ...gitBlameFileDeny()];
 // git diff with two paths, one outside its repository (or outside any repository), compares them as two
-// files, wherever they are: --no-index without the flag. These rules are matched against the command as
-// written, before the shell rewrites it, so they don't list spellings of "outside" (quotes or a
-// backslash can split any of them: .''./ is ../). They keep git diff's words to ones the shell takes
-// as written: none of the characters it rewrites a word with (quotes, a backslash, $, backquotes,
-// braces, the globs ? and [, ( < > for substitutions, !), and no word, or part after a slash or =,
-// that starts with /, ~ or a dot. Every path left is then plain, relative and under the folder (a
-// glob like * never matches . or ..), while revisions stay: HEAD~1, HEAD^, main..feature, origin/main.
-function gitDiffPathDeny() {
+// files, wherever they are: --no-index without the flag. git blame prints the file its -S names (each
+// line, as "bad graft data"), its --ignore-revs-file (the first) and its --contents (all of it), git
+// taking any start of a long option that's one's alone (--ignore-revs=, --conten=). These rules are
+// matched against the command as written, before the shell rewrites it, so they don't list spellings
+// of "outside" (quotes or a backslash can split any of them: .''./ is ../). They keep both commands'
+// words to ones the shell takes as written: none of the characters it rewrites a word with (quotes, a
+// backslash, $, backquotes, braces, the globs ? and [, ( < > for substitutions, !), and no word, or
+// part after a slash or =, that starts with /, ~ or a dot. Every path left is then plain, relative and
+// under the folder (a glob like * never matches . or ..), while revisions stay: HEAD~1, HEAD^,
+// main..feature, origin/main.
+function gitDiffPathDeny(cmd) {
   const anywhere = ["'", '"', '$', '`', '?', '[', '(', '<', '>', '!'];
   const starts = ['/', '~', '.', '='];
   return [
-    ...anywhere.map((c) => `Bash(git diff *${c}*)`),
+    ...anywhere.map((c) => `Bash(${cmd} *${c}*)`),
     // a backslash: matched as itself, whether or not the matcher reads \ as an escape
-    'Bash(git diff *\\*)', 'Bash(git diff *\\\\*)',
-    ...starts.flatMap((c) => [`Bash(git diff ${c}*)`, `Bash(git diff * ${c}*)`]),
-    'Bash(git diff */.*)', 'Bash(git diff *=/*)', 'Bash(git diff *=~*)', 'Bash(git diff *=.*)', 'Bash(git diff *:~*)',
+    `Bash(${cmd} *\\*)`, `Bash(${cmd} *\\\\*)`,
+    ...starts.flatMap((c) => [`Bash(${cmd} ${c}*)`, `Bash(${cmd} * ${c}*)`]),
+    `Bash(${cmd} */.*)`, `Bash(${cmd} *=/*)`, `Bash(${cmd} *=~*)`, `Bash(${cmd} *=.*)`, `Bash(${cmd} *:~*)`,
   ];
+}
+// git blame's -S glued to its file, alone (-S/etc/hosts) or after flags that take no value (-wS../x):
+// the word starts with a dash, so the rules above don't see the file start with /, ~ or a dot
+function gitBlameFileDeny() {
+  return [...'-bceflnpstw'].flatMap((x) => ['/', '~', '.'].map((c) => `Bash(git blame *${x}S${c}*)`));
 }
 // in the settings file only, beside the allow rules they guard (never on the command line): braces
 // that expand to paths ({/etc/hosts,x}, .{.,}), which --disallowedTools could split at a comma, and a
 // tab where a space would be (a word after it starting with / ~ or a dot, as above)
-const GIT_DIFF_FILE_ONLY = ['Bash(git diff *{*)', 'Bash(git diff *}*)', 'Bash(git diff *\t*)'];
+const GIT_DIFF_FILE_ONLY = GIT_PATH_COMMANDS.flatMap((cmd) => [`Bash(${cmd} *{*)`, `Bash(${cmd} *}*)`, `Bash(${cmd} *\t*)`]);
 // places in your home folder the read-only shell's sandbox never reads, besides the secrets: what holds
 // other conversations and your own words (Claude Code's transcripts and prompt history, Codex's and
 // Cursor's sessions, shell histories), a deployed Sphere's keys, and macOS's Library (mail, messages,

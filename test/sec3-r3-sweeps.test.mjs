@@ -55,6 +55,64 @@ function heldRequest(c, secret, method, route, body) {
   });
 }
 
+describe("the read-only shell reads inside the folders only", () => {
+  // S3-R3-SWEEPS-04 (R28's fix, 07fce70 and 93c225f: "git diff stays in the folders", by deny rules on
+  // the words the shell leaves as written, because a git diff naming a path outside its repository reads
+  // any file). git blame, also on the read-only list, reads a file named in an option and prints it:
+  // `-S <file>` ("bad graft data: <each line>") and `--ignore-revs-file=<file>` ("invalid object name:
+  // <its first line>"). No rule names either, so an answer for any Oby the owner answers with the
+  // read-only shell (shell: read) reads files outside its folders that the sandbox doesn't keep out
+  // (another project, ~/Documents), and puts them in its answer. Claude Code's Bash rules are a matcher
+  // here (`prefix:*`, `*` for any run of characters), as in test/answering-guards.test.mjs's R28 test:
+  // whether Claude Code's own check of a read-only command's paths looks inside an option's word needs
+  // the real binary, which no test runs.
+  test("shell: read: no command the rules let through prints a file outside the folders, git blame's options included", { timeout: 120000 }, async () => {
+    const s = await sealedSphere('sec3r3-blame', { members: ['alice', 'bob'] });
+    try {
+      s.settingsFor('bob', { alice: 'answer' }, { machine: { folders: [{ path: s.work, write: false }], shell: 'read', web: { fetch: false, search: false }, browser: 'off', mcp: [] } });
+      s.withFakeBins('bob');
+      await s.serve('bob');
+      s.fake.control({ text: 'R3BLAME nothing much.' });
+      const asked = await s.rep(['ask', 'bob', 'R3BLAME what changed lately?', '--profile', 'alice', '--wait', '30']);
+      const run = s.fake.calls().find((c) => c.bin === 'claude' && String(c.prompt || '').includes('R3BLAME') && c.settings);
+      assert.ok(run, `control: bob's Oby answered with its read-only shell\n${asked.out}`);
+      const { allow, deny } = run.settings.permissions;
+      const re = (rule) => {
+        const m = /^Bash\((.*)\)$/.exec(rule);
+        if (!m) return null;
+        const esc = (x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+        return m[1].endsWith(':*') ? new RegExp(`^${esc(m[1].slice(0, -2))}(\\s|$)`) : new RegExp(`^${m[1].split('*').map(esc).join('[\\s\\S]*')}$`);
+      };
+      const allowed = (cmd) => allow.map(re).some((r) => r?.test(cmd)) && !deny.map(re).some((r) => r?.test(cmd));
+      assert.ok(allowed('git blame README.md') && !allowed('git diff /etc/hosts README.md'), 'control: the rules as R28 left them');
+      // a repository in one of the folders, and beside it another project's notes, outside every folder
+      const repo = fs.mkdtempSync(path.join(s.work, 'repo-'));
+      const notes = path.join(s.tmp, 'other-project', 'notes.txt');
+      fs.mkdirSync(path.dirname(notes), { recursive: true });
+      fs.writeFileSync(notes, 'R3-OUTSIDE-MARKER the launch date is the 14th\nsecond line\n');
+      fs.writeFileSync(path.join(repo, 'README.md'), 'hello\n');
+      const genv = { PATH: process.env.PATH, HOME: path.join(s.tmp, 'git-home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(s.tmp, 'no-gitconfig') };
+      const git = (...a) => spawnSync('git', ['-c', 'user.email=alice@example.invalid', '-c', 'user.name=Alice Test', ...a], { cwd: repo, env: genv, encoding: 'utf8' });
+      git('init', '-q');
+      git('add', 'README.md');
+      git('commit', '-qm', 'x');
+      const rel = path.relative(repo, notes);
+      const cmds = [`git blame -S ${notes} README.md`, `git blame -S${notes} README.md`, `git blame --ignore-revs-file=${notes} README.md`, `git blame --ignore-revs-file ${notes} README.md`, `git blame -S ${rel} README.md`, `git blame --ignore-revs-file=${rel} README.md`];
+      // and -S after flags that take no value, and a long option by any start that's its alone (git takes them)
+      cmds.push(`git blame -wS${rel} README.md`, `git blame -fwS${notes} README.md`, `git blame --ignore-revs=${rel} README.md`, `git blame --conten=${rel} README.md`, `git blame --conten ${notes} README.md`);
+      assert.ok(['git blame -w -L 1,5 README.md', 'git blame HEAD~1 -- README.md', 'git blame -S revs.txt README.md'].every(allowed), 'control: git blame on paths in the folder');
+      const read = [];
+      for (const cmd of cmds.filter(allowed)) {
+        const r = spawnSync('/bin/sh', ['-c', cmd], { cwd: repo, env: genv, encoding: 'utf8', timeout: 10000 });
+        if (`${r.stdout}${r.stderr}`.includes('R3-OUTSIDE-MARKER')) read.push(cmd.replaceAll(s.tmp, '<tmp>'));
+      }
+      assert.deepEqual(read, [], 'the read-only rules let these through, and each printed a file outside the folders');
+    } finally {
+      await s.close();
+    }
+  });
+});
+
 describe('obysphere reads what a relay, or a program at a console\'s port, sends it with a bound', () => {
   // S3-R3-SWEEPS-06 (the same kind as S3-CRYPTO-08, whose fix bounds rep.mjs's reads of the relay).
   // obysphere.mjs reads a relay's /healthz whole (relayHealth: r.json(), bounded by 5 s alone), for
