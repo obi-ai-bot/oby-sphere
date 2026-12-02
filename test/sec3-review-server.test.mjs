@@ -55,6 +55,49 @@ function rawCall(port, first) {
   };
 }
 
+// ---- S3-R2-REVIEW-SERVER-03: a file's hash in the audit log checks a guess of a private file
+//
+// S3-RELAY-07's fix salts each message, so the content hash its audit event carries can't be used to
+// check a guess of a direct conversation's words. A file's bytes have the same oracle by another
+// route: every upload (POST /api/files, or a file inline in POST /api/messages) is audited as
+// `<member> · <name> · <size> · sha256 <first 12 hex>`, before the relay knows which conversation it
+// goes to, and anyone with the join key reads every event. In a Sphere that isn't sealed the bytes
+// are the file itself, so 48 bits of its plain SHA-256 confirm a guess of a direct conversation's
+// file (a figure in a short note, which of a few drafts was sent).
+describe("the audit log doesn't let a viewer check guesses of a direct conversation's files", () => {
+  const procs = new Set();
+  let R, m;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'file-guess') }, { tmp: T.dir, procs });
+    m = await members(R.base, ['alice', 'bob']);
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-R2-REVIEW-SERVER-03
+  test("a join-key holder can't confirm the bytes of a file sent in a direct conversation from the audit log", async () => {
+    const dm = (await call(R.base, 'POST', '/api/dm', { token: m.alice.token, body: { with: 'bob' } })).channel.name;
+    const secret = 'Offer for Carol Test: 98000 a year\n';
+    const up = await fetch(R.base + '/api/files', { method: 'POST', headers: { authorization: `Bearer ${m.alice.token}`, 'content-type': 'text/plain', 'x-file-name': 'offer.txt' }, body: secret });
+    assert.equal(up.status, 200);
+    const file = (await up.json()).file;
+    const sent = await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { channel: dm, text: 'the offer', files: [{ id: file.id }] } });
+    assert.equal(sent.status, 200);
+    // the viewer can't read the conversation, nor the file…
+    assert.equal((await call(R.base, 'GET', `/api/messages/${sent.message.id}`, { key: KEY })).status, 404);
+    assert.equal((await fetch(R.base + `/api/files/${file.id}`, { headers: { 'x-sphere-key': KEY } })).status, 404);
+    // …but reads the audit log, and checks guesses against what it says of the file
+    const events = (await call(R.base, 'GET', '/api/audit?limit=1000', { key: KEY })).events;
+    const said = events.filter((e) => e.ref === file.id).map((e) => `${e.detail} ${e.content ?? ''}`).join(' ');
+    const confirmed = [];
+    for (const n of [96000, 97000, 98000, 99000]) {
+      const guess = `Offer for Carol Test: ${n} a year\n`;
+      const h = crypto.createHash('sha256').update(guess).digest('hex');
+      if (new RegExp(`\\b${h.slice(0, 12)}`).test(said)) confirmed.push(n);
+    }
+    assert.deepEqual(confirmed, [], `a viewer confirmed a direct conversation's file: ${JSON.stringify(confirmed)}`);
+  });
+});
+
 // ---- S3-R2-REVIEW-SERVER-04: a cut by count rewrites the whole log once for every member it takes from
 //
 // S3-RETENTION-01's fix makes a fair cut by ids one `expire` operation per member whose messages go

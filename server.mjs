@@ -3647,7 +3647,9 @@ async function route(req, res, url) {
       }
       committing = true;
       const b = await store.commit((b) => {
-        for (const meta of pre) b.audit('file', { actor: me.id, ref: meta.id, detail: `${me.name} · ${meta.name} · ${fmtBytes(meta.size)} · sha256 ${meta.sha256.slice(0, 12)}` });
+        // no hash of its bytes: the event is read by everyone with the join key, and the file may be a
+        // direct conversation's (in a Sphere that isn't sealed, its bytes are the file: a guess would check)
+        for (const meta of pre) b.audit('file', { actor: me.id, ref: meta.id, detail: `${me.name} · ${meta.name} · ${fmtBytes(meta.size)}` });
         buildMessage(b, me, body, pre);
       });
       relayRing.push(Number(process.hrtime.bigint() - t0) / 1e6);
@@ -3686,7 +3688,7 @@ async function route(req, res, url) {
       const meta = fileMeta(me, id, size, sha256, name, req.headers['content-type']);
       await store.commit((b) => {
         stillMember(me);
-        b.audit('file', { actor: me.id, ref: id, detail: `${me.name} · ${meta.name} · ${fmtBytes(size)} · sha256 ${sha256.slice(0, 12)}` });
+        b.audit('file', { actor: me.id, ref: id, detail: `${me.name} · ${meta.name} · ${fmtBytes(size)}` }); // no hash of its bytes (as above)
         b.push({ t: 'file', f: meta });
       }).catch(async (e) => {
         // refused (its member removed, suspended or given a new token while it came in): its bytes go too
