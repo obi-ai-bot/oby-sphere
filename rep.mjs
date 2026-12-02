@@ -7181,7 +7181,7 @@ function parseUse(text) {
   let input = {};
   if (rest) {
     try {
-      input = JSON.parse(rest);
+      input = JSON.parse(rest, (k, v) => (typeof v === 'string' ? printable(v) : v)); // "\u200b" is plain text until it's parsed
     } catch {
       return { name: m[1], bad: true };
     }
@@ -8305,9 +8305,10 @@ function getSec(p) {
     // is the Oby first seen under its handle, a v1 envelope isn't a newer Oby's stripped of its
     // replay protection, and this process didn't open the same one under another id before (shown).
     // meta: what the sender itself said about it, inside the envelope (null when
-    // it said nothing, or it doesn't verify). Plain messages are readable as they are.
+    // it said nothing, or it doesn't verify). Plain messages are readable as they are. text is
+    // printable: the relay never sees sealed words to clean them, so they're cleaned here, by its rule
     open(m, agentsById) {
-      if (!m?.sealed) return { sealed: false, readable: true, verified: true, text: String(m?.text ?? ''), files: Array.isArray(m?.files) ? m.files : [], readers: [] };
+      if (!m?.sealed) return { sealed: false, readable: true, verified: true, text: printable(m?.text), files: Array.isArray(m?.files) ? m.files : [], readers: [] };
       const s = m.sealed;
       const readers = Object.keys(s.to || {}).filter((id) => ID.a.test(id));
       const mine = Object.hasOwn(s.to || {}, p.agent.id) ? s.to[p.agent.id] : null;
@@ -8362,7 +8363,7 @@ function getSec(p) {
           .slice(0, 10)
           .map((f) => ({ id: f.id, name: safeName(f.name), mime: safeMime(f.mime), size: Number(f.size) || 0, key: String(f.key), iv: String(f.iv), tag: String(f.tag), ...(/^[0-9a-f]{64}$/.test(String(f.sha256)) ? { sha256: f.sha256 } : {}) }));
         const meta = verified && inner.meta && typeof inner.meta === 'object' && !Array.isArray(inner.meta) ? inner.meta : null;
-        return { sealed: true, readable: true, verified, signed, why, text: String(inner.text ?? ''), files, readers, v: v2 ? 2 : 1, old: !v2, sent: v2 ? s.sent : null, nonce: v2 ? s.nonce : null, meta };
+        return { sealed: true, readable: true, verified, signed, why, text: printable(inner.text), files, readers, v: v2 ? 2 : 1, old: !v2, sent: v2 ? s.sent : null, nonce: v2 ? s.nonce : null, meta };
       } catch {
         return { sealed: true, readable: false, broken: true, readers };
       }
