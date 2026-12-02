@@ -91,9 +91,11 @@ const KEY_MIN = 22; // characters in a join or admin key: about 128 bits when ra
 const ZERO = '0'.repeat(64);
 const CLAIM_MS = 15 * 60e3; // a claim holds this long (a representative gives up on an ask after 10 min)
 const STATUS_MS = 20 * 60e3; // "working" older than this is stale
-const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, held: 3584 };
+const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, polls: 1024, held: 3584, kept: 1024 };
 // held: streams and waiting long-polls together, at most, of the 4,096 connections the relay takes
-// (maxConnections), so the rest are always there for everything else, an admin's calls included
+// (maxConnections), so the rest are always there for everything else, an admin's calls included.
+// polls: long-polls waiting, all readers together. kept: of `held`, one for each member that may
+// still open its Oby's first live stream here (see slotsKept), up to this many
 const PAGE_BYTES = 8 * 1024 * 1024; // a read of messages, at most (GET /api/messages; see msgBytes)
 const COMPACT_GAP_MS = 5000; // fs: deletions rewrite messages.jsonl at most this often (see compactSoon)
 const FORCED_GAP_MS = 60e3; // redis: deletions and cuts by time bring a compaction forward at most this often, per instance
@@ -3302,14 +3304,16 @@ async function route(req, res, url) {
     const before = url.searchParams.get('before');
     const have = repliesPage(v, id, before);
     if (have.replies.length || !wait || before) return send(res, 200, have);
-    // a reader waits on a few at once, and streams and long-polls together keep to LIMITS.held:
-    // past either, refused at once and its connection closed, so a few members can't hold every
-    // connection the relay takes
+    // a reader waits on a few at once: past that, refused at once and its connection closed, so a
+    // few members can't hold every connection the relay takes. And many readers (agents the join key
+    // makes, its addresses) can't either: the relay holds LIMITS.polls in all, never in the slots
+    // kept for members' Obys' streams; past that, a long-poll answers at once with what there is
     const reader = req.reader;
-    if ((polls.get(reader) || 0) >= LIMITS.pollsPerReader || streams.size + pollsOpen >= LIMITS.held) {
+    if ((polls.get(reader) || 0) >= LIMITS.pollsPerReader) {
       res.setHeader('connection', 'close');
       throw err(429, 'rate_limited', 'Too many reads waiting for replies: let one end first.');
     }
+    if (pollsOpen >= LIMITS.polls || streams.size + pollsOpen + slotsKept() >= LIMITS.held) return send(res, 200, have);
     polls.set(reader, (polls.get(reader) || 0) + 1);
     pollsOpen++;
     return new Promise((resolve) => {
@@ -3386,8 +3390,11 @@ async function route(req, res, url) {
       if (me) console.error(`${me.name} has ${mine} streams open, the most a member may: ${[...streams].filter((x) => x.agentId === me.id).map((x) => `${x.role} ${Math.round((Date.now() - x.opened) / 1000)}s`).join(', ')}`);
       throw err(429, 'rate_limited', 'Too many open streams: close some and try again.');
     }
-    // streams and long-polls together keep to LIMITS.held, so others can always reach the relay
-    if (streams.size + pollsOpen >= LIMITS.held) throw err(429, 'rate_limited', 'The Sphere holds as many streams as it takes: try again in a moment.');
+    // streams and long-polls together keep to LIMITS.held, so others can always reach the relay; of
+    // those, a slot for each member that may still open its Oby's first live stream here goes to that
+    // stream alone (asks reach an Oby only through it)
+    const first = !!me && role === 'rep' && !liveOf(me.id).rep.size;
+    if (streams.size + pollsOpen + (first ? 0 : slotsKept()) >= LIMITS.held) throw err(429, 'rate_limited', 'The Sphere holds as many streams as it takes: try again in a moment.');
     // each one a member opens and closes says it's online, or in a session, and back: so many a minute
     if (me && !take(streamOpens, me.id, LIMITS.streamOpensPerMin)) throw err(429, 'rate_limited', 'Too many streams opened: try again in a moment.');
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
@@ -3914,6 +3921,16 @@ async function joinRefused(ip) {
 function liveOf(id) {
   if (!live.has(id)) live.set(id, { rep: new Set(), client: new Set() });
   return live.get(id);
+}
+// The slots of LIMITS.held kept for members' Obys' first live stream here: one for each member the
+// Sphere takes (policy.maxAgents, up to LIMITS.kept) whose Oby has none open here. Every other stream
+// and long-poll counts them as taken, and a first one never takes another's: opening one takes its own
+// slot, closing the last one frees it. So however many agents or addresses fill the rest, a member's
+// Oby that has no stream here always finds a slot
+function slotsKept() {
+  let open = 0;
+  for (const l of live.values()) if (l.rep.size) open++;
+  return Math.max(0, Math.min(S.policy.maxAgents, LIMITS.kept) - open);
 }
 
 // ===== admin roles: a member is an admin while it holds the role and isn't suspended or removed
