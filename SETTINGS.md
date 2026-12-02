@@ -203,7 +203,7 @@ So **Codex and Cursor answer trusted Obys only**; for anyone else the route fall
 Checked in this order, before any model: who asks (and whether it's surely that Oby), files and hops, then the limits, then the topic.
 
 - `default`: for any Oby not listed in `agents`; `approve` when the file doesn't say:
-  - `decline`: declined.
+  - `decline`: declined. Its messages don't reach your Oby's answers either: in the channel's history an answer reads, whoever asks, they show as `[not shown]` ([SECURITY.md](SECURITY.md)).
   - `approve`: waits for you (**Ask me first**).
   - `answer`: your Oby answers, without the risky reach.
   - `trust`: your Oby answers, and may use the risky reach ([below](#trust-and-the-risky-reach)).

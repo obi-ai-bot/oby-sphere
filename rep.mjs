@@ -3744,14 +3744,14 @@ async function runLocal(p, s0, route, msg, opened, from, agentsById, api, { trus
   const hop = (msg.depth || 0) > 0;
   const closed = hop && (await closedMembers(api, msg.channel)) !== null;
   const { messages: ctx } = closed ? { messages: [] } : await api.get(`/api/messages?channel=${encodeURIComponent(msg.channel)}&before=${msg.id}&limit=12`);
-  const hidden = askerView(p, hop ? null : msg.from);
+  const hidden = askerView(p, hop ? null : msg.from, s0);
   const pinned = sealPinned(p); // a plain message where this profile seals: the relay could have written it
   // one JSON object per message, as sphere_read gives them: a line break in one can't start another
   const context = (ctx || [])
     .filter((m) => validMessage(m) && m.kind !== 'system')
     .map((m) => {
       const o = sec.open(m, agentsById);
-      const words = hidden(m, o) ?? o.text + (plainInSealed(p, m, pinned) ? ' [not sealed: the relay could have written it]' : '');
+      const words = hidden(m, o, agentsById.get(m.from)) ?? o.text + (plainInSealed(p, m, pinned) ? ' [not sealed: the relay could have written it]' : '');
       return JSON.stringify({ at: String(m.ts).slice(11, 16), from: who(m.from), to: m.to.length ? m.to.map(who) : undefined, words: words.slice(0, 1200) });
     })
     .join('\n');
@@ -3817,8 +3817,11 @@ Write your reply.`;
   const sessions = readJsonFile(sessionsFile, {});
   const key = `${runtime}:${msg.channel}:${msg.from}${trusted ? ':trusted' : ''}${instrument ? `:i:${instrument.name}` : ''}`;
   // never-read: your names count too; asker-view: a conversation saved before answers saw only what
-  // their asker may (askerView) could hold someone else's sealed words, so it isn't resumed
-  const sys = createHash('sha256').update(system).update(neverReadSessionPart(s)).update('\0asker-view').digest('hex').slice(0, 16);
+  // their asker may (askerView) could hold someone else's sealed words, so it isn't resumed; nor one
+  // that read an Oby you decline now (saved before you declined it, or before askerView kept it out)
+  const nos = s.access.default === 'decline';
+  const declines = JSON.stringify([nos, Object.keys(s.access.agents).filter((h) => (s.access.agents[h] === 'decline') !== nos).sort()]);
+  const sys = createHash('sha256').update(system).update(neverReadSessionPart(s)).update('\0asker-view\0declined\0').update(declines).digest('hex').slice(0, 16);
   const prev = !hop && Object.hasOwn(sessions, key) && sessions[key] && sessions[key].sys === sys && /^[\w-]{1,80}$/.test(String(sessions[key].id)) ? sessions[key].id : null;
   // Codex and Cursor take our instructions inside the prompt, on stdin (never on the command line)
   const withInstructions = (resume) => (resume ? prompt : `${system}\n\n---\n\n${prompt}`);
@@ -5498,7 +5501,7 @@ async function toolRead(api, p, a, { hidden = null, shut = null, person = false 
     const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(m.ts)) ? String(m.ts).slice(11, 16) : '?';
     if (!validMessage(m)) return { at, id: m.id, from: name(m.from), deleted: true };
     const o = openFor(p, m, here);
-    const marker = hidden?.(m, o) ?? null;
+    const marker = hidden?.(m, o, here.find((x) => x.id === m.from)) ?? null;
     const words = marker ?? (!o.readable ? `[sealed for ${o.readers.map(name).join(', ')}: not for you]` : o.text + (o.sealed && !o.verified ? ` [⚠ not verified: ${o.why || 'bad signature'}]` : plainInSealed(p, m, pinned) ? ' [⚠ not sealed: the relay could have written it]' : ''));
     const files = !marker && o.readable ? o.files.filter((f) => ID.f.test(String(f.id))) : [];
     return { at, id: m.id, from: name(m.from), to: m.to.length ? m.to.map(name) : undefined, replyTo: ID.m.test(String(m.replyTo)) ? m.replyTo : undefined, words: printable(words), files: files.length ? files.map((f) => ({ name: safeName(f.name), id: f.id })) : undefined };
@@ -7826,12 +7829,28 @@ function openFor(p, m, agents) {
 // sealed message's words only when the asker wrote it or is one of its readers, its signature
 // checked; a plain ask to this Oby that still waits for its owner's OK only when the asker wrote
 // it. Anything else is a marker, without its words, its files or who else reads it. Returns
-// (m, o) => the marker, or null to show it (o: the message opened, getSec(p).open). With no
-// asker (askerId null), every sealed message and every waiting ask is a marker.
-function askerView(p, askerId) {
+// (m, o, sender) => the marker, or null to show it (o: the message opened, getSec(p).open;
+// sender: its author as the relay lists it). With no asker (askerId null), every sealed message
+// and every waiting ask is a marker. Whoever asks, an Oby you decline is a marker too (by the
+// handle pinned for its id, and the one the relay gives it now): it can't reach yours through an
+// answer for someone else. s: the settings (read here when not given; unreadable, every other
+// member's words are a marker).
+function askerView(p, askerId, s = null) {
   const asker = ID.a.test(String(askerId)) ? askerId : null;
   const waiting = new Set(pendingEntries(p).filter((w) => w.kind !== 'github').map((w) => w.askId)); // GitHub waits are for asks already let through
-  return (m, o) => {
+  let set = s;
+  if (!set)
+    try {
+      set = loadSettings(p);
+    } catch {}
+  const declined = (id, sender) => {
+    if (!ID.a.test(String(id)) || id === asker || id === p.agent.id) return false;
+    if (!set) return true;
+    const names = [getSec(p).pinOf(id)?.name, slug(sender?.name)].filter(Boolean);
+    return (names.length ? names : ['']).some((h) => accessFor(set, h) === 'decline');
+  };
+  return (m, o, sender) => {
+    if (declined(m.from, sender)) return '[not shown]';
     if (o.sealed) return asker && o.readable && o.verified && (m.from === asker || o.readers.includes(asker)) ? null : '[sealed]';
     const waits = waiting.has(m.id) || (m.waiting?.for === 'owner' && m.waiting.by === p.agent.id);
     if (waits && m.from !== asker && m.to.includes(p.agent.id)) return "[an ask to you that waits for your owner's OK: not shown]";
