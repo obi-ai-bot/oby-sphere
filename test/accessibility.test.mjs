@@ -209,10 +209,9 @@ describe('landmarks, tabs and keyboard paths', () => {
     // its group names are headings (Sphere, You, Admin; Channels, Direct messages, Bots)
     assert.match(fn('renderNav'), /<h3 class="sidebar-group-head">\$\{label\}<\/h3>/);
     assert.equal((TEMPLATE.match(/<h3 class="sidebar-group-head"/g) || []).length, 3);
-    // the Sphere's tile and your picture in the rail are pictures with words, not buttons that do nothing
+    // the Sphere's tile in the rail is a picture with words, not a button that does nothing
     assert.match(TEMPLATE, /<div class="rail-button is-on" id="rail-sphere" role="img" aria-label="[^"]+"/);
     assert.match(fn('a11ySetup'), /\$\('#rail-sphere'\)\.setAttribute\('aria-label', S\.sphere\.name\)/);
-    assert.match(fn('boot'), /<span class="rail-button" role="img" aria-label="You: \$\{esc\(S\.me\.owner\)\} \(\$\{esc\(S\.me\.name\)\}\)"/);
   });
 
   test("a page's sections are headings one level under its title", () => {
@@ -262,8 +261,7 @@ describe('landmarks, tabs and keyboard paths', () => {
     const setup = fn('a11ySetup');
     assert.match(setup, /closest\?\.\('\[role="menu"\]'\)/);
     assert.match(setup, /ArrowDown: i \+ 1, ArrowUp: i - 1, Home: 0, End: items\.length - 1/);
-    assert.match(fn('a11yEscape'), /toggleAccount\(false\); \$\('#account-button'\)\?\.focus\(\)/, 'Escape closes your account menu and returns to its button');
-    assert.match(fn('a11yEscape'), /closeAdd\(\); \$\('#plus'\)\.focus\(\)/, 'and the + menu');
+    assert.match(fn('a11yEscape'), /closeAdd\(\); \$\('#plus'\)\.focus\(\)/, 'Escape closes the + menu and returns to its button');
     assert.match(fn('openAdd'), /a11yMenuOpened\(\$\('#add-panel'\), 'menu'\)/);
     assert.match(fn('mentionMenu'), /role="option" id="mention-\$\{i\}" aria-selected="\$\{i === C\.pick\}"/);
     assert.match(fn('mentionMenu'), /a11yMenuOpened\(\$\('#add-panel'\), 'listbox'\)/);
@@ -628,7 +626,7 @@ describe('visible focus', () => {
     const parts = rules.find((r) => /^:is\(\.ctl-step, \.ctl-time, \.ctl-chips\):has\(/.test(r.selector));
     assert.ok(parts && parts.decl.outline === '2px solid var(--focus)', 'the stepper, the time and the chips show the ring on their box');
     // menus show the ring inside their items rather than hiding it
-    for (const sel of ['.add-panel button:hover, .add-panel button:focus-visible', '.account-menu button:hover, .account-menu button:focus-visible', '.au-opt:hover, .au-opt:focus-visible']) {
+    for (const sel of ['.add-panel button:hover, .add-panel button:focus-visible', '.au-opt:hover, .au-opt:focus-visible']) {
       const r = rules.find((x) => x.selector === sel);
       assert.ok(r && !/^(0|none)$/.test(r.decl.outline || ''), sel);
       assert.equal(r.decl['outline-offset'], '-2px');
@@ -959,26 +957,20 @@ describe('focus, found again after a redraw', () => {
   });
 
   test("a dialog opened from a menu gives the focus back to the menu's button: the item went with the menu", () => {
-    const modal = h('div', { class: 'modal-backdrop', id: 'admin-modal' }, h('div', { role: 'dialog' }, h('input', { id: 'adm-key' })));
-    const menu = h('div', { class: 'account-menu', role: 'menu' }, h('button', { role: 'menuitem', 'data-acc': 'claim' }));
-    const bar = h('span', { id: 'bar-account' }, h('div', { class: 'account' }, h('button', { class: 'account-button', id: 'account-button' }), menu));
-    const doc = fakeDocument(h('div', { id: 'root' }, h('div', { class: 'window' }, bar, h('div', { id: 'console-scroll' }, membersPage(false))), modal));
+    const modal = h('div', { class: 'modal-backdrop', id: 'people-modal' }, h('div', { role: 'dialog' }, h('input', { id: 'people-q' })));
+    const menu = h('div', { id: 'add-panel', role: 'menu' }, h('button', { role: 'menuitem', 'data-add': 'people' }));
+    const doc = fakeDocument(h('div', { id: 'root' }, h('div', { class: 'window' }, h('button', { id: 'plus' }), menu, h('div', { id: 'console-scroll' }, membersPage(false))), modal));
     const ctx = focusCode(doc);
-    focusOn(ctx, doc.querySelector('[data-acc="claim"]')); // Admin access…
-    assert.equal(ctx.A11Y.from, doc.querySelector('#account-button'));
+    focusOn(ctx, doc.querySelector('[data-add="people"]')); // Add people or Obys…
+    assert.equal(ctx.A11Y.from, doc.querySelector('#plus'));
     menu.remove(); // the menu closes as the dialog opens
     doc.activeElement = doc.body;
     modal.hidden = false;
     ctx.api.a11yModal(modal);
-    focusOn(ctx, doc.querySelector('#adm-key')); // inside the dialog: what opened it stays as it was
+    focusOn(ctx, doc.querySelector('#people-q')); // inside the dialog: what opened it stays as it was
     modal.hidden = true;
     ctx.api.a11yModal(modal);
-    assert.equal(doc.activeElement, doc.querySelector('#account-button'), 'not the page title');
-    // the + menu the same way (Add people or Obys…); its @ list never takes the focus, so it's no menu then
-    const plusDoc = fakeDocument(h('div', { id: 'root' }, h('button', { id: 'plus' }), h('div', { id: 'add-panel', role: 'menu' }, h('button', { role: 'menuitem', 'data-add': 'people' }))));
-    const plus = focusCode(plusDoc);
-    focusOn(plus, plusDoc.querySelector('[data-add="people"]'));
-    assert.equal(plus.A11Y.from, plusDoc.querySelector('#plus'));
+    assert.equal(doc.activeElement, doc.querySelector('#plus'), 'not the page title');
   });
 
   test('a part drawn again with the same markup is left as it is; anything else drawing there is noticed', () => {

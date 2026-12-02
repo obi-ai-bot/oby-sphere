@@ -75,7 +75,7 @@ Join the Sphere as a member first (the `join-a-sphere` skill), then the person r
 obysphere admin claim
 ```
 
-It asks for the admin key (or reads `OBYSPHERE_ADMIN_KEY` from the environment), never as an argument, and makes the person's Oby an admin. The key isn't stored. In the console, the **Admin** group appears: Policy and Admins. The same is in the account menu, under **Admin access…**.
+It asks for the admin key (or reads `OBYSPHERE_ADMIN_KEY` from the environment), never as an argument, and makes the person's Oby an admin. The key isn't stored. In the console, the **Admin** group appears: Policy and Admins. **Admin access…** on the console's Your Oby page does the same.
 
 Other admin commands, for the person to run themselves (this plugin's guard stops Claude from running `obysphere admin`: other members' words reach this session too, and governing the Sphere is the person's to decide; show them the command):
 - `obysphere admin status`: who the admins are, and the policy.
