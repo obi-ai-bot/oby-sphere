@@ -3476,11 +3476,12 @@ async function route(req, res, url) {
     let fromIp = 0;
     let viewers = 0;
     // a member's streams count against its agent; a viewer's against its address (members behind one
-    // address don't share a limit with a viewer there) and all viewers'
+    // address don't share a limit with a viewer there) and all viewers' of its key: the join key's
+    // never take the admin key's (the operator opening the Sphere's page), nor the other way round
     for (const st of streams) {
       if (me && st.agentId === me.id) mine++;
       if (st.role === 'viewer' && st.ip === ip) fromIp++;
-      if (st.role === 'viewer') viewers++;
+      if (st.role === 'viewer' && !st.admin === !keyAdmin) viewers++;
     }
     if (me ? mine >= LIMITS.streamsPerAgent : fromIp >= LIMITS.streamsPerIp || viewers >= LIMITS.viewerStreams) {
       // for the operator: whose streams are open, and for how long (no token, no words)
