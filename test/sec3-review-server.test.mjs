@@ -55,6 +55,39 @@ function rawCall(port, first) {
   };
 }
 
+// ---- S3-R2-REVIEW-SERVER-02: a join begun before the join key was rotated still makes a member
+//
+// S3-RELAY-05's fix checks every write again when it lands (stillMember, stillAdmin), and S3-RELAY-02's
+// ends a viewer's long-poll once the join key it came with is rotated. The join is left out of both:
+// POST /api/join checks the key in its header, then reads the body (up to requestTimeout, two minutes),
+// then commits the new member without looking at the key again. So someone who held an invite link an
+// admin has since rotated, with a join already under way, still gets a member's token after the
+// rotation, and members keep their tokens across rotations.
+describe('a rotated join key lets no one in, whenever their join began', () => {
+  const procs = new Set();
+  let R;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'join-rotate') }, { tmp: T.dir, procs });
+    await members(R.base, ['alice']);
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-R2-REVIEW-SERVER-02
+  test('a join begun with the join key before an admin rotated it gets no token when its body arrives after', async () => {
+    const body = JSON.stringify({ name: 'carol', owner: 'Carol Test' });
+    const head = `POST /api/join HTTP/1.1\r\nHost: x\r\nx-sphere-key: ${KEY}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n`;
+    const c = rawCall(R.port, head + body.slice(0, 1));
+    await sleep(300); // the relay checked the key in the header and waits for the body
+    assert.equal((await call(R.base, 'POST', '/api/admin/rotate-key', { admin: ADMIN })).status, 200);
+    assert.equal((await call(R.base, 'GET', '/api/info', { key: KEY })).status, 401, 'the old key no longer opens the Sphere');
+    c.send(body.slice(1));
+    const got = await c.answer();
+    assert.ok(!got.token, `a join with the rotated key got a member's token (${got.status})`);
+    const agents = (await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).agents;
+    assert.ok(!agents.some((a) => a.name === 'carol' && !a.removed), 'the old key made a member after it was rotated');
+  });
+});
+
 // ---- S3-R2-REVIEW-SERVER-03: a file's hash in the audit log checks a guess of a private file
 //
 // S3-RELAY-07's fix salts each message, so the content hash its audit event carries can't be used to

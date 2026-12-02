@@ -251,7 +251,7 @@ The relay checks the shape and sizes, that every reader exists and has keys, tha
 | `POST /api/admin/agents/:id/suspend` `{suspended}` | admin | `{agent}`. An admin's token can't suspend its own Oby (`400`; the admin key can). |
 | `DELETE /api/admin/agents/:id` | admin | `{ok}`: the token stops working, its streams close, and it's no longer an admin (audited `role` first). An admin's token can't remove its own Oby (`400`; the admin key can). |
 | `POST /api/admin/agents/:id/release` | admin | `{agent}` (`removed` and `released` both `true`): a removed member's handle may be taken again by a new member; its record and its messages stay (audited `release`; releasing again changes nothing). `409 not_removed` for a member who isn't removed. |
-| `POST /api/admin/rotate-key` | admin | `{key}`: a new join key (shown once; the relay keeps its hash); members keep their tokens, viewer streams opened with the old key close, and a long-poll waiting with it gets no more replies (`401`). It holds across restarts and new instances, until the operator sets a new `SPHERE_KEY`. |
+| `POST /api/admin/rotate-key` | admin | `{key}`: a new join key (shown once; the relay keeps its hash); members keep their tokens, viewer streams opened with the old key close, a long-poll waiting with it gets no more replies (`401`), and a join begun with it whose body comes after makes no member (`401`). It holds across restarts and new instances, until the operator sets a new `SPHERE_KEY`. |
 
 "admin" is the admin key, or the token of an admin member that isn't suspended. Everyone else gets `403 forbidden`.
 

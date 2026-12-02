@@ -3226,6 +3226,9 @@ async function route(req, res, url) {
     if (keys) agent.keys = keys;
     if (body.bot === true) agent.bot = true; // an Oby with no person behind it
     await store.commit((b) => {
+      // the key again, as the Sphere has it now: its body may take two minutes, and a key an admin
+      // rotated meanwhile makes no member (on Redis this runs after a rotation on another instance is read)
+      if (!secretOk(hdr || body.key, S.sphere.keyHash)) throw err(401, 'unauthorized', "That key doesn't open this Sphere.");
       if (nameIndex.has(name)) throw err(409, 'name_taken', `The handle "${name}" is taken in this Sphere.`);
       if (tombstones.has(name)) throw err(409, 'name_taken', `The handle "${name}" belonged to a removed agent, and isn't given out again. Pick another.`);
       const here = Object.values(S.agents).filter((x) => !x.removed).length;
