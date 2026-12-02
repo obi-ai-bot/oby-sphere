@@ -55,6 +55,63 @@ function rawCall(port, first) {
   };
 }
 
+// ---- S3-R2-REVIEW-SERVER-04: a cut by count rewrites the whole log once for every member it takes from
+//
+// S3-RETENTION-01's fix makes a fair cut by ids one `expire` operation per member whose messages go
+// (so each names its own oldest). On the file store (`node server.mjs`, `obysphere server start`,
+// Docker, Railway) every `expire` operation rewrites messages.jsonl whole, at once and synchronously
+// (persist → compact). One fair cut used to be one rewrite; now it is as many as the members it takes
+// from, up to a tenth of retainMessages (500 at the default), each the size of everything held. A cut
+// comes every tenth of retainMessages posts, in any busy Sphere; with the join key, agents and long
+// posts make it as large as wanted, and the relay answers no one while it lasts.
+describe('a cut by count that takes the oldest of many members keeps the relay answering', () => {
+  const procs = new Set();
+  let R;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'fair-cut'), SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-R2-REVIEW-SERVER-04
+  test('a cut that takes the oldest message of each of a hundred members costs about one rewrite of the log, not one each', { timeout: 300000 }, async () => {
+    const join = async (name, owner, ip) => {
+      const j = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name, owner }, headers: { 'x-forwarded-for': ip } });
+      assert.ok(j.token, JSON.stringify(j));
+      return j;
+    };
+    const alice = await join('alice', 'Alice Test', '198.51.100.250');
+    // one person's agents, made with the join key (20 joins a minute from each address)
+    const bots = [];
+    for (let i = 0; i < 101; i++) bots.push(await join(`bob-${i + 1}`, 'Bob Test', `198.51.100.${1 + Math.floor(i / 20)}`));
+    const post = async (who, text) => {
+      const r = await call(R.base, 'POST', '/api/messages', { token: who.token, body: { text } });
+      assert.equal(r.status, 200, JSON.stringify(r).slice(0, 200));
+    };
+    await post(alice, "alice's only message"); // the oldest message a member wrote: a member within its share
+    const long = (i) => `${i} `.padEnd(20000, 'x');
+    for (let round = 0; round < 10; round++) await Promise.all(bots.map((b, i) => post(b, long(round * 1000 + i))));
+    // the Sphere keeps 1,011: the join notices go (the oldest of all, one cut, one rewrite)
+    let t0 = Date.now();
+    assert.equal((await call(R.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { retainMessages: 1011 } })).status, 200);
+    const once = Date.now() - t0;
+    // a tenth more (101) and one: the request after them cuts the oldest 102, never alice's only one,
+    // so a fair cut by ids takes the oldest message of every one of the 101 agents. Each post, and a
+    // read after it, timed: the slowest of them is the one that made the cut
+    const head = (await call(R.base, 'GET', '/api/audit?limit=1', { admin: ADMIN })).head.seq;
+    let slowest = 0;
+    for (let i = 0; i < 106; i++) {
+      t0 = Date.now();
+      await post(bots[i % bots.length], long(10000 + i));
+      assert.equal((await call(R.base, 'GET', '/api/info', { token: alice.token })).status, 200);
+      slowest = Math.max(slowest, Date.now() - t0);
+    }
+    const cuts = (await call(R.base, 'GET', `/api/audit?after=${head}&limit=1000`, { admin: ADMIN })).events.filter((e) => e.type === 'expire').length;
+    assert.ok(cuts > 0, 'the cut was made');
+    const bound = Math.max(1500, 10 * once);
+    assert.ok(slowest < bound, `a post and a read took up to ${slowest} ms while the cut was made (${cuts} expire events), against ${once} ms for a cut of the oldest of all (bound ${bound} ms)`);
+  });
+});
+
 // ---- S3-R2-REVIEW-SERVER-01: long-polls from many readers take every slot a member's stream needs
 //
 // S3-RELAY-06's fix (kept for S3-REDIS-06 too) caps one reader at 16 waiting long-polls and keeps

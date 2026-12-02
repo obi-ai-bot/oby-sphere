@@ -666,6 +666,7 @@ function fsStore() {
   let snapDirty = false;
   let compactedAt = 0; // when messages.jsonl was last rewritten
   let compactTimer = null; // a rewrite a deletion asked for, waiting its turn (see compactSoon)
+  let cutDue = false; // a cut in the commit being written: messages.jsonl is rewritten once, at its end
   const buckets = new Map();
   const reserved = new Map(); // member id -> Map(upload id -> bytes): uploads under way
 
@@ -753,9 +754,10 @@ function fsStore() {
         appendLog({ d: op.id, at: op.at, by: op.by, files: op.files || [] });
         compactSoon();
         return removeFiles(op.files);
-      case 'expire': // a cut: the messages and files it removed leave the disk at once
+      case 'expire': // a cut: the messages and files it removed leave the disk at once, the messages
+        // with one rewrite at the end of its commit (a fair cut is one operation for each member it takes from)
         appendLog({ x: op.upto ?? null, ...(op.ids ? { ids: op.ids, who: op.who ?? null } : {}), why: op.why, at: op.at, files: op.files || [] });
-        compact();
+        cutDue = true;
         return removeFiles(op.files);
       case 'audit':
         return auditOut.write(JSON.stringify(op.e) + '\n');
@@ -969,9 +971,16 @@ function fsStore() {
         }
         throw e;
       }
-      for (const op of b.ops) {
-        apply(op);
-        persist(op);
+      try {
+        for (const op of b.ops) {
+          apply(op);
+          persist(op);
+        }
+      } finally {
+        if (cutDue) {
+          cutDue = false;
+          compact();
+        }
       }
       return b;
     },
