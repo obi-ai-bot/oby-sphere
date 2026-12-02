@@ -70,6 +70,18 @@ while [ $# -gt 0 ]; do
 done
 case "$channel" in stable|main) ;; *) fail "--channel is stable or main" ;; esac
 
+# ---- programs from PATH's full folders only, as obysphere and rep.mjs run them: never one in the
+# folder this runs in, or found through an empty, `.` or other relative entry (node_modules/.bin)
+full=""
+left="${PATH:-}:"
+while [ -n "$left" ]; do
+  d="${left%%:*}"
+  left="${left#*:}"
+  case "$d" in /*) full="${full:+$full:}$d" ;; esac
+done
+[ -n "$full" ] || fail "your PATH has no full folders (ones starting with /), so there's no node, curl or tar to run."
+PATH="$full"
+
 # ---- Node 22 or later
 if ! command -v node >/dev/null 2>&1; then
   fail "the Obysphere needs Node 22 or later, and there's no node on this computer.
