@@ -5552,7 +5552,9 @@ async function toolInbox(api, p) {
     const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(m.ts)) ? String(m.ts).slice(0, 16).replace('T', ' ') : '?';
     const how = q.sealed ? (q.readable && !q.verified ? ` (sealed, ⚠ not verified: ${q.why || 'bad signature'})` : ' (sealed)') : plainInSealed(p, m, pinned) ? ' (⚠ not sealed: the relay could have written it)' : '';
     const byOwner = (a?.sealed ? a.meta?.answeredBy : mine?.meta?.answeredBy) === 'owner'; // a sealed reply: what your Oby put inside it
-    lines.push(`- [${at}] ${name(m.from)} asked${how}: ${clip(printable(q.readable ? q.text : '[not readable]'), 300)}\n  ${mine ? `you answered${byOwner ? ' (yourself)' : ''}${plainInSealed(p, mine, pinned) ? ' (⚠ not sealed: the relay could have written it)' : ''}: ${clip(printable(a.readable ? a.text : '[not readable]'), 400)}` : 'not answered yet'}`);
+    // the answer's marked as the ask is: what your Oby said is only what it sealed and signed
+    const said = !mine ? '' : a.sealed && a.readable && !a.verified ? ` (sealed, ⚠ not verified: ${a.why || 'bad signature'})` : plainInSealed(p, mine, pinned) ? ' (⚠ not sealed: the relay could have written it)' : '';
+    lines.push(`- [${at}] ${name(m.from)} asked${how}: ${clip(printable(q.readable ? q.text : '[not readable]'), 300)}\n  ${mine ? `you answered${byOwner ? ' (yourself)' : ''}${said}: ${clip(printable(a.readable ? a.text : '[not readable]'), 400)}` : 'not answered yet'}`);
   }
   return quoted('What others asked your representative, and its answers', lines.join('\n'));
 }
