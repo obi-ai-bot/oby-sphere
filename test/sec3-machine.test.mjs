@@ -159,6 +159,54 @@ test('a relay for this machine (--host 127.0.0.1) started while another program 
   }
 });
 
+// S3-MACHINE-02. Which repositories the GitHub tools may touch: those settings.github.repos lists,
+// and the GitHub remotes of the Oby's folders, read from .git/config. For a folder that isn't inside
+// the home folder, rep.mjs walks up from it to / looking for a .git, so one in a folder above it that
+// every user may write (/tmp, /Users/Shared, /var/tmp, a group-shared /srv/team) counts as the
+// folder's own. Another user of the computer puts one there, and the owner's Oby reads (and, with
+// the owner's OK, reviews or merges) pull requests of any repository the owner's gh can reach.
+test("GitHub: a .git another user can put in a folder above one of your Oby's folders adds no repository it may touch", async () => {
+  const { dir: tmp, remove } = tempDir('sec3-ghwalk');
+  const procs = new Set();
+  try {
+    const m = machine(tmp);
+    const { makeFakeGh } = await import('./fake-gh.mjs');
+    const gh = makeFakeGh(path.join(tmp, 'bin'));
+    const env = m.env({ PATH: `${gh.dir}${path.delimiter}${process.env.PATH}`, OBYSPHERE_PROBE_CACHE_MS: '0' });
+    const r = await relay({ SPHERE_DATA: path.join(tmp, 'data') }, { tmp, procs });
+    const joined = await rep(['join', `${r.base}/#key=${KEY}`, '--name', 'alice', '--owner', 'Alice Test', '--cwd', m.work], env);
+    assert.equal(joined.code, 0, joined.out);
+    // a folder everyone may write, like /tmp or /Users/Shared (sticky, world-writable), with the
+    // owner's notes in it; and the owner's own repository, as a control
+    const shared = path.join(tmp, 'shared');
+    fs.mkdirSync(path.join(shared, 'notes'), { recursive: true });
+    fs.chmodSync(shared, 0o1777);
+    const own = path.join(tmp, 'code', 'site');
+    fs.mkdirSync(path.join(own, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(own, '.git', 'config'), '[core]\n\tbare = false\n[remote "origin"]\n\turl = git@github.com:alice-test/site.git\n');
+    // what another user leaves in the shared folder
+    fs.mkdirSync(path.join(shared, '.git'));
+    fs.writeFileSync(path.join(shared, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/victim-org/private-repo\n');
+    const settings = {
+      version: 2,
+      routing: { default: { runtime: 'claude', model: 'sonnet' } },
+      access: { default: 'approve', agents: {} },
+      machine: { folders: [{ path: path.join(shared, 'notes'), write: false }, { path: own, write: false }], shell: 'off', web: { fetch: false, search: false } },
+      github: { enabled: true, repos: [] },
+    };
+    fs.writeFileSync(path.join(m.oby, 'alice', 'settings.json'), JSON.stringify(settings), { mode: 0o600 });
+    const st = await rep(['github', 'status', '--json', '--profile', 'alice'], env);
+    assert.equal(st.code, 0, st.out);
+    const repos = JSON.parse(st.out.slice(st.out.indexOf('{'))).folderRepos.map((x) => x.toLowerCase());
+    assert.ok(repos.includes('alice-test/site'), `the folder's own repository counts: ${repos}`);
+    assert.ok(!repos.includes('victim-org/private-repo'), `a remote from a .git in a folder anyone may write, above the Oby's folder, counts as allowed: ${repos}`);
+  } finally {
+    for (const p of procs) p.kill();
+    await sleep(200);
+    remove();
+  }
+});
+
 // fakes of claude, codex, cursor-agent and gh that only say where they were run, and answer a
 // probe as the real ones would (installed, signed in)
 function recordingFakes(dir) {

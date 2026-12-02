@@ -11601,11 +11601,14 @@ function readText(f, max = 65536) {
 
 // ---- which repositories: those settings.github.repos names, and the GitHub remotes of your folders
 // (each folder's own repository, or the one it's in, up to your home folder, and those of the
-// folders right inside it). Read from their .git/config files: no git runs.
+// folders right inside it). Read from their .git/config files: no git runs. The look stops at a
+// folder another user may have put a .git in (othersMayWrite): /tmp, /Users/Shared, a shared team
+// folder, a drive without permissions, or a folder someone else owns.
 function gitConfigFor(dir) {
   const home = realOr(os.homedir());
   let d = dir;
   for (let i = 0; i < 40 && d !== home && d !== path.parse(d).root; i++) {
+    if (othersMayWrite(d)) return null;
     const g = path.join(d, '.git');
     let st = null;
     try {
@@ -11623,6 +11626,19 @@ function gitConfigFor(dir) {
     d = path.dirname(d);
   }
   return null;
+}
+// a folder other users may write: owned by someone else (root aside), writable by everyone, or by
+// a group other than your own (any group on macOS, where every user is in staff). Windows keeps
+// this in ACLs, which Node doesn't read: never there.
+function othersMayWrite(d) {
+  if (process.platform === 'win32') return false;
+  try {
+    const st = fs.statSync(d);
+    if (st.uid !== process.getuid() && st.uid !== 0) return true;
+    return (st.mode & 0o002) !== 0 || ((st.mode & 0o020) !== 0 && (process.platform === 'darwin' || st.gid !== process.getgid()));
+  } catch {
+    return true;
+  }
 }
 function githubRepoOfUrl(url) {
   const m = /^(?:(?:https?|ssh|git):\/\/(?:[^@/\s]+@)?github\.com(?::\d+)?\/|(?:[^@/\s]+@)?github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(String(url).trim());
