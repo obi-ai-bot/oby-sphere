@@ -339,6 +339,8 @@ Every flag has an environment variable, for Docker, Railway and Vercel:
 | `SPHERE_COMPACT_WAIT_MS` | 3600000 (an hour) | Redis: no compaction until this long after the first start of a relay that compacts (see below). |
 | `SPHERE_STREAM_MAX_MS` | 0 (280000 with `VERCEL=1`) | End streams before a function's time limit. |
 
+The three times (`SPHERE_POLL_MS`, `SPHERE_POLL_IDLE_MS`, `SPHERE_STREAM_MAX_MS`) are milliseconds: one under 1, or not a number, is the default, and one past what a timer takes (2,147,483,647, about 24.8 days; `Infinity` too) is that most, never the 1 ms Node would wait instead.
+
 Over HTTPS (the socket, or `X-Forwarded-Proto: https` from a trusted proxy) every response carries `Strict-Transport-Security`. The page's CSP has `worker-src 'none'` and allows `blob:` images (for blob downloads).
 
 The start banner never prints a key: it says where the keys are (the environment, or `<data>/keys.txt`, which you should move somewhere safe and delete).

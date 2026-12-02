@@ -244,6 +244,66 @@ test('requests with a wrong credential leave the instance that refuses them poll
   await A.stop();
 });
 
+// ===== S3-REDIS-04: poll intervals out of setTimeout's range make every instance poll about once a millisecond
+
+// S3-REDIS-04 (poll intervals)
+test('a poll interval out of range never makes an instance poll Upstash without pause', async () => {
+  const fake = await upstash();
+  const t = temp('poll');
+  for (const [label, more] of [
+    ['idle-huge', { SPHERE_POLL_MS: '100', SPHERE_POLL_IDLE_MS: '3000000000' }], // "almost never when quiet"
+    ['idle-infinity', { SPHERE_POLL_MS: '100', SPHERE_POLL_IDLE_MS: 'Infinity' }],
+    ['poll-negative', { SPHERE_POLL_MS: '-1' }],
+    ['poll-fraction', { SPHERE_POLL_MS: '0.5' }], // Node waits 1 ms for anything under 1
+  ]) {
+    const A = await relay(redisEnv(fake, `poll-${label}:`, more), { tmp: t.dir, procs, wait: false });
+    let gone = false;
+    A.exited.then(() => (gone = true));
+    // refusing to start over such a value is fine too
+    const up = await until(async () => (gone ? 'exited' : (await fetch(A.base + '/healthz').then((r) => r.ok, () => false)) && 'up'), 15000);
+    assert.ok(up, `${label}: it neither started nor stopped`);
+    if (up === 'exited') {
+      assert.match(A.errs(), /SPHERE_POLL/, `${label}: it stopped, and says which setting`);
+      continue;
+    }
+    const alice = await call(A.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test' } });
+    const s = listen(A.base, { authorization: `Bearer ${alice.token}` }, '?role=rep');
+    await s.ready;
+    await sleep(30 * 100 + 1000);
+    const c0 = fake.commands();
+    await sleep(2000);
+    const n = fake.commands() - c0;
+    s.close();
+    await A.stop();
+    // the usual settings here make about 3 commands in 2 quiet seconds; at worst one every 100 ms
+    assert.ok(n <= 25, `${label} (${JSON.stringify(more)}): ${n} Upstash commands in 2 quiet seconds`);
+  }
+});
+
+// S3-REDIS-04 (stream time limit)
+test("a stream time limit out of range doesn't end every stream as soon as it opens", async () => {
+  const t = temp('streammax');
+  for (const v of ['Infinity', '3000000000', '-5']) {
+    const A = await relay({ SPHERE_DATA: path.join(t.dir, `data-${v}`), SPHERE_STREAM_MAX_MS: v }, { tmp: t.dir, procs, wait: false });
+    let gone = false;
+    A.exited.then(() => (gone = true));
+    const up = await until(async () => (gone ? 'exited' : (await fetch(A.base + '/healthz').then((r) => r.ok, () => false)) && 'up'), 15000);
+    assert.ok(up, `SPHERE_STREAM_MAX_MS=${v}: it neither started nor stopped`);
+    if (up === 'exited') {
+      assert.match(A.errs(), /SPHERE_STREAM_MAX_MS/, `SPHERE_STREAM_MAX_MS=${v}: it stopped, and says which setting`);
+      continue;
+    }
+    const alice = await call(A.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test' } });
+    const ac = new AbortController();
+    const t0 = Date.now();
+    const r = await fetch(A.base + '/api/stream?role=rep', { headers: { authorization: `Bearer ${alice.token}` }, signal: ac.signal });
+    const lasted = await Promise.race([(async () => { for await (const _ of r.body); return Date.now() - t0; })().catch(() => Date.now() - t0), sleep(1500).then(() => 'open')]);
+    ac.abort();
+    await A.stop();
+    assert.equal(lasted, 'open', `SPHERE_STREAM_MAX_MS=${v}: the stream ended after ${lasted} ms`);
+  }
+});
+
 // ===== S3-REDIS-05: a start error shows the Upstash password or token to callers with no credential
 
 async function onVercel(env) {

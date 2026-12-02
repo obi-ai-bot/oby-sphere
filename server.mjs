@@ -67,13 +67,13 @@ const CFG = {
   maxFileBytes: Number(args['max-file-bytes'] ?? env.SPHERE_MAX_FILE_BYTES) || null,
   asksPerMin: Number(args['asks-per-min'] ?? env.SPHERE_ASKS_PER_MIN) || null,
   writesPerMin: Number(args['writes-per-min'] ?? env.SPHERE_WRITES_PER_MIN) || null,
-  pollMs: Number(env.SPHERE_POLL_MS) || 1000,
+  pollMs: envMs(env.SPHERE_POLL_MS, 1000),
   // redis: how often an instance looks for news when nothing has happened for half a minute and
   // nobody waits for an answer (eight times pollMs unless set)
-  pollIdleMs: Number(env.SPHERE_POLL_IDLE_MS) || 8 * (Number(env.SPHERE_POLL_MS) || 1000),
+  pollIdleMs: envMs(env.SPHERE_POLL_IDLE_MS, 8 * envMs(env.SPHERE_POLL_MS, 1000)),
   compactEvery: compactEvery(env.SPHERE_COMPACT_EVERY), // redis: log entries in the tail before a compaction (0: never)
   compactWaitMs: Math.max(0, Number(env.SPHERE_COMPACT_WAIT_MS ?? 3600000) || 0), // redis: no compaction until this long after the first compaction-aware start
-  streamMaxMs: Number(env.SPHERE_STREAM_MAX_MS) || (ON_VERCEL ? 280000 : 0),
+  streamMaxMs: envMs(env.SPHERE_STREAM_MAX_MS, ON_VERCEL ? 280000 : 0),
   redisUrl: (env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL || '').replace(/\/+$/, ''),
   redisToken: env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN || '',
   prefix: env.SPHERE_REDIS_PREFIX || 'sphere:',
@@ -1711,6 +1711,14 @@ function compactEvery(v) {
   if (v === undefined || v === '') return 5000;
   if (/^(0|off|no|false)$/i.test(String(v).trim())) return Infinity;
   return Math.max(1, Number(v) || 5000);
+}
+
+// SPHERE_POLL_MS, SPHERE_POLL_IDLE_MS, SPHERE_STREAM_MAX_MS: unset, under 1 ms or not a number, the
+// default; past what a timer takes (about 24.8 days, Infinity too), that most. Node runs a timer set
+// past it, or below 1 ms, after 1 ms: a poll without pause, or a stream that ends as it opens
+function envMs(v, fallback) {
+  const n = Number(v) >= 1 ? Number(v) : fallback;
+  return Math.min(n, 2 ** 31 - 1);
 }
 
 // The counts the console shows, carried across what a fold drops (messages past
