@@ -579,19 +579,12 @@ async function join() {
   const dir = path.join(HOME, profile);
   const again = fs.existsSync(path.join(dir, 'profile.json'));
   if (again && !opt.force) die(`profile "${profile}" already exists in ${dir} (use --profile <other> or --force)`);
-  // joined again: to the same Sphere, which still knows this profile, its pins still hold. To
-  // another, or to one that doesn't know it now (set up afresh, or it was removed), a handle there
-  // may be someone else's: its pins start afresh (afresh: true)
+  // joined again: to the same Sphere (the same address), its pins still hold, whatever its relay
+  // says of the old token: a relay that could clear them could show keys of its own for everyone.
+  // To another, a handle there may be someone else's: its pins start afresh (afresh: true). A
+  // Sphere set up afresh at the same address shows a handle given to someone else as changed
   const before = again ? readJsonFile(path.join(dir, 'profile.json'), {}) : null;
-  const knows = async () => {
-    try {
-      const r = await fetch(sphere + '/api/info', { headers: { authorization: `Bearer ${String(before.token)}` }, redirect: 'error', signal: AbortSignal.timeout(10000) });
-      return r.ok;
-    } catch {
-      return false;
-    }
-  };
-  const afresh = again && !(before?.sphere === sphere && typeof before?.token === 'string' && (await knows()));
+  const afresh = again && before?.sphere !== sphere;
 
   const keys = genKeys();
   const res = await fetch(sphere + '/api/join', {
@@ -629,7 +622,7 @@ async function join() {
   if (look) Object.assign(p, { look, lookSavedAt: asked ? new Date().toISOString() : kept.at || new Date().toISOString() });
   saveProfile(p);
   writeSecret(path.join(dir, 'keys.json'), keys);
-  // pinned afresh, but for the same Sphere that still knew this profile: its Obys are the ones first seen there
+  // pinned afresh, but for the same Sphere: its Obys are the ones first seen there
   if (afresh || !again) fs.rmSync(path.join(dir, 'peers.json'), { force: true });
   // seen asks and the sealed pin are the old Sphere's (a pin for this one is kept: its relay can't lift it)
   fs.rmSync(path.join(dir, 'seen'), { recursive: true, force: true });

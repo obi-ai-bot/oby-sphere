@@ -158,4 +158,29 @@ describe('sec3 crypto: who a message is sealed for, against a relay that turned 
     assert.deepEqual(read, [], `carol opens what alice wrote to bob in their direct conversation (readers: ${sent.map((b) => Object.keys(b.sealed.to).join(', ')).join(' | ')})`);
     assert.ok(sent.some((b) => opensWith(b.sealed, ids.bob, s.keysOf('bob').seal)?.text?.includes('S3-04b NOTE')), 'sealed for bob');
   });
+
+  // S3-CRYPTO-03
+  test('S3-CRYPTO-03: joining the same Sphere again keeps the keys pinned for its members, whatever the relay says of the old token', async () => {
+    s.reset();
+    const { h, ids } = s;
+    // alice has written to everyone: bob's keys are pinned
+    const hello = await s.rep(['post', 'S3-03 hello everyone', '--profile', 'alice']);
+    assert.equal(hello.code, 0, hello.out);
+    assert.equal(s.peersOf('alice')[ids.bob]?.seal, s.keysOf('bob').seal.x, "bob's keys, pinned by alice");
+    // the relay stops taking alice's token (her Oby then tells her to join again), and when she
+    // does, says it never knew it
+    const old = s.profile('alice').token;
+    h.request = async (req) => (String(req.headers.authorization || '') === `Bearer ${old}` ? { status: 401, json: { error: 'Unknown token.', code: 'unauthorized' } } : undefined);
+    const again = await s.rep(['join', `${h.url}/#key=${KEY}`, '--name', 'alice-again', '--owner', 'Alice Test', '--cwd', s.work, '--profile', 'alice', '--force']);
+    assert.match(again.out, /joined/, again.out);
+    // now it shows her keys of its own for bob
+    const mine = relayKeys();
+    const now = s.profile('alice').token;
+    h.request = null;
+    h.json = (url, j, req) => (String(req.headers.authorization || '') === `Bearer ${now}` && url.pathname === '/api/agents' && Array.isArray(j.agents) ? { ...j, agents: j.agents.map((a) => (a.id === ids.bob ? { ...a, keys: mine.pub } : a)) } : undefined);
+    const n = h.posts.length;
+    await s.rep(['ask', 'bob', 'S3-03 SECRET the board meets on Friday', '--profile', 'alice', '--wait', '10']);
+    const read = h.posts.slice(n).filter((b) => b.sealed).map((b) => opensWith(b.sealed, ids.bob, mine.seal)?.text).filter(Boolean);
+    assert.deepEqual(read, [], 'the relay opens what alice sealed for bob, whose keys she had pinned');
+  });
 });
