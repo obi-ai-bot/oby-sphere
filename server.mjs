@@ -91,7 +91,9 @@ const KEY_MIN = 22; // characters in a join or admin key: about 128 bits when ra
 const ZERO = '0'.repeat(64);
 const CLAIM_MS = 15 * 60e3; // a claim holds this long (a representative gives up on an ask after 10 min)
 const STATUS_MS = 20 * 60e3; // "working" older than this is stale
-const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10 };
+const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, held: 3584 };
+// held: streams and waiting long-polls together, at most, of the 4,096 connections the relay takes
+// (maxConnections), so the rest are always there for everything else, an admin's calls included
 const PAGE_BYTES = 8 * 1024 * 1024; // a read of messages, at most (GET /api/messages; see msgBytes)
 const COMPACT_GAP_MS = 5000; // fs: deletions rewrite messages.jsonl at most this often (see compactSoon)
 const FORCED_GAP_MS = 60e3; // redis: deletions and cuts by time bring a compaction forward at most this often, per instance
@@ -221,6 +223,8 @@ const streamOpens = new Map(); // agent id -> its streams opened, likewise
 const live = new Map(); // agent id -> { rep: Set, client: Set }
 const streams = new Set(); // { res, role, agentId, id, ip, keyHash, admin, keyAll, planned }
 const waiters = new Map(); // message id -> Set<wake>
+const polls = new Map(); // reader (see send) -> its long-polls waiting
+let pollsOpen = 0; // long-polls waiting, all readers (streams: streams.size)
 
 const ALL = () => true;
 const WATCHERS = (st) => st.role === 'viewer' || st.role === 'console';
@@ -2966,6 +2970,15 @@ server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 server.requestTimeout = 120000;
 server.maxConnections = 4096;
+// Near that, the connections idle between requests are closed (keep-alive holds one up to 65 s), so
+// sockets opened and left idle can't take every connection; clients open a new one when they need it.
+// Looked at before the new connection is set up, so it's never one of them
+let connections = 0;
+server.prependListener('connection', (socket) => {
+  connections++;
+  socket.once('close', () => connections--);
+  if (connections > server.maxConnections - 256) server.closeIdleConnections();
+});
 
 let readyErr = null;
 let startInfo = null;
@@ -3209,11 +3222,24 @@ async function route(req, res, url) {
     const before = url.searchParams.get('before');
     const have = repliesPage(v, id, before);
     if (have.replies.length || !wait || before) return send(res, 200, have);
+    // a reader waits on a few at once, and streams and long-polls together keep to LIMITS.held:
+    // past either, refused at once and its connection closed, so a few members can't hold every
+    // connection the relay takes
+    const reader = req.reader;
+    if ((polls.get(reader) || 0) >= LIMITS.pollsPerReader || streams.size + pollsOpen >= LIMITS.held) {
+      res.setHeader('connection', 'close');
+      throw err(429, 'rate_limited', 'Too many reads waiting for replies: let one end first.');
+    }
+    polls.set(reader, (polls.get(reader) || 0) + 1);
+    pollsOpen++;
     return new Promise((resolve) => {
       let done = false;
       const finish = () => {
         if (done) return;
         done = true;
+        pollsOpen--;
+        if (polls.get(reader) > 1) polls.set(reader, polls.get(reader) - 1);
+        else polls.delete(reader);
         clearTimeout(timer);
         waiters.get(id)?.delete(finish);
         if (waiters.get(id)?.size === 0) waiters.delete(id);
@@ -3278,6 +3304,8 @@ async function route(req, res, url) {
       if (me) console.error(`${me.name} has ${mine} streams open, the most a member may: ${[...streams].filter((x) => x.agentId === me.id).map((x) => `${x.role} ${Math.round((Date.now() - x.opened) / 1000)}s`).join(', ')}`);
       throw err(429, 'rate_limited', 'Too many open streams: close some and try again.');
     }
+    // streams and long-polls together keep to LIMITS.held, so others can always reach the relay
+    if (streams.size + pollsOpen >= LIMITS.held) throw err(429, 'rate_limited', 'The Sphere holds as many streams as it takes: try again in a moment.');
     // each one a member opens and closes says it's online, or in a session, and back: so many a minute
     if (me && !take(streamOpens, me.id, LIMITS.streamOpensPerMin)) throw err(429, 'rate_limited', 'Too many streams opened: try again in a moment.');
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });

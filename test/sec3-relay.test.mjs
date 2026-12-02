@@ -156,3 +156,106 @@ describe('cleaning what members write takes time in line with its length', () =>
     assert.ok(worst < 1000, `/healthz waited ${worst} ms behind one post`);
   });
 });
+
+// ---- S3-RELAY-06: long-polls a few members hold take every connection the relay has
+//
+// GET /api/messages/:id/replies?wait=55 holds its connection until a reply comes. A post has no
+// replies, so a poll on one always waits. Nothing caps how many a reader holds at once: only the
+// read rate does (600 a minute per member, 3,000 per address for a viewer), which lets each member
+// hold about 550 and each viewer address about 2,750. The server takes at most 4,096 connections
+// (maxConnections), so seven agents made with the join key fill it in a second, and every new
+// connection, an admin's included, is reset. On Vercel each poll is a function held 55 seconds.
+describe("long-polls can't take every connection", () => {
+  const procs = new Set();
+  let R, m;
+  const names = ['lp-a', 'lp-b', 'lp-c', 'lp-d', 'lp-e', 'lp-f', 'lp-g'];
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'polls') }, { tmp: T.dir, procs });
+    m = await members(R.base, names);
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-RELAY-06
+  test('a fresh connection still gets an answer while members hold the long-polls they may', async () => {
+    const id = (await call(R.base, 'POST', '/api/messages', { token: m['lp-a'].token, body: { text: 'a post: no one replies to it' } })).message.id;
+    const socks = [];
+    try {
+      for (const n of names)
+        for (let i = 0; i < 590; i++) {
+          const s = net.connect(R.port, '127.0.0.1');
+          s.on('error', () => {});
+          s.on('data', () => s.destroy()); // answered (or refused): a client that has its answer goes
+          s.write(`GET /api/messages/${id}/replies?wait=30 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${m[n].token}\r\n\r\n`);
+          socks.push(s);
+        }
+      await sleep(1500);
+      let probe;
+      // a probe the test machine itself couldn't make (EADDRNOTAVAIL: out of its own ports, which the
+      // flood's closed sockets hold for a while) says nothing about the relay: it's made again
+      for (let tries = 0; tries < 20; tries++) {
+        probe = await new Promise((resolve) => {
+          const s = net.connect(R.port, '127.0.0.1');
+          let got = '';
+          const done = (v) => {
+            clearTimeout(t);
+            s.destroy();
+            resolve(v);
+          };
+          const t = setTimeout(() => done(`no answer: ${got.slice(0, 40)}`), 4000);
+          s.on('data', (d) => {
+            got += d;
+            if (/^HTTP\/1\.1 \d{3}/.test(got)) done(got.split('\r\n')[0]);
+          });
+          s.on('error', (e) => done(`connection ${e.code}`));
+          s.write('GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+        });
+        if (!/EADDRNOTAVAIL/.test(String(probe))) break;
+        await sleep(1000);
+      }
+      assert.equal(probe, 'HTTP/1.1 200 OK', `a new connection to the relay got: ${probe}`);
+    } finally {
+      for (const s of socks) s.destroy();
+    }
+  });
+
+  // S3-RELAY-06: an answered socket kept open counts as a connection while it idles (keep-alive,
+  // 65 s), so the same flood needs no long-poll, nor a credential, on a port the relay listens on
+  test('a fresh connection still gets an answer while others keep answered connections open and idle', async () => {
+    const socks = [];
+    try {
+      for (let i = 0; i < 4200; i++) {
+        const s = net.connect(R.port, '127.0.0.1');
+        s.on('error', () => {});
+        s.write('GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n'); // keep-alive: answered, then left open
+        socks.push(s);
+      }
+      await sleep(1500);
+      let probe;
+      // a probe the test machine itself couldn't make (EADDRNOTAVAIL: out of its own ports, which the
+      // flood's closed sockets hold for a while) says nothing about the relay: it's made again
+      for (let tries = 0; tries < 20; tries++) {
+        probe = await new Promise((resolve) => {
+          const s = net.connect(R.port, '127.0.0.1');
+          let got = '';
+          const done = (v) => {
+            clearTimeout(t);
+            s.destroy();
+            resolve(v);
+          };
+          const t = setTimeout(() => done(`no answer: ${got.slice(0, 40)}`), 4000);
+          s.on('data', (d) => {
+            got += d;
+            if (/^HTTP\/1\.1 \d{3}/.test(got)) done(got.split('\r\n')[0]);
+          });
+          s.on('error', (e) => done(`connection ${e.code}`));
+          s.write('GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+        });
+        if (!/EADDRNOTAVAIL/.test(String(probe))) break;
+        await sleep(1000);
+      }
+      assert.equal(probe, 'HTTP/1.1 200 OK', `a new connection to the relay got: ${probe}`);
+    } finally {
+      for (const s of socks) s.destroy();
+    }
+  });
+});
