@@ -7725,6 +7725,13 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
       }
   }
   if (!validMessage(m)) throw new Error('The Sphere answered with something that is not a message.');
+  // an ask's answers are taken by the id the relay gave it, and a reply signs only that id: one the
+  // relay gave another of this Oby's sealed messages would pass that one's answers off as this one's
+  if (sealed && !sec.mine(m.id)) {
+    const why = `The Sphere gave what you just sent the id of another message you sent (${m.id}), or it couldn't be recorded: it could pass that one's answers off as answers to this, so nothing more is done with it.`;
+    log(red(`⚠ ${why}`));
+    throw new Error(why);
+  }
   return m;
 }
 
@@ -8013,7 +8020,8 @@ function getSec(p) {
   // seen/ holds, for the window, what this profile's processes saw of sealed messages: <key of an
   // envelope> holds the relay id it first came under (s1-<key>: a v1 envelope addressed to someone,
   // kept whatever its age, as it carries no time); i-<relay id> the key of the envelope first seen under
-  // that id; a-<relay id> says this Oby answered that ask. Each is made with O_EXCL, so of two
+  // that id; a-<relay id> says this Oby answered that ask; o-<relay id>, kept whatever its age, that
+  // the relay gave that id to a sealed message this Oby sent. Each is made with O_EXCL, so of two
   // processes only one is first. A file that can't be made or read is null: not first (refused).
   const seenDir = path.join(p.dir, 'seen');
   let seenErr = null;
@@ -8047,21 +8055,24 @@ function getSec(p) {
     }
   };
   // at most hourly, a step at a time (it never holds up the representative): what's past keeping
-  // goes; of the v1 keys kept whatever their age, the newest SEEN_V1_MAX stay
+  // goes; of the v1 keys, and of the ids given this Oby's messages, kept whatever their age, the
+  // newest SEEN_V1_MAX of each stay
   const prune = () => {
     if (pruning || Date.now() - prunedAt < 3600e3) return pruning;
     prunedAt = Date.now();
     pruning = (async () => {
       const lasting = [];
+      const own = [];
       for await (const e of await fs.promises.opendir(seenDir)) {
         const f = path.join(seenDir, e.name);
         try {
           const age = Date.now() - (await fs.promises.stat(f)).mtimeMs;
           if (e.name.startsWith('s1-')) lasting.push([age, f]);
+          else if (e.name.startsWith('o-')) own.push([age, f]);
           else if (age > SEEN_KEEP_MS) await fs.promises.rm(f, { force: true });
         } catch {}
       }
-      if (lasting.length > SEEN_V1_MAX) for (const [, f] of lasting.sort((a, b) => b[0] - a[0]).slice(0, lasting.length - SEEN_V1_MAX)) await fs.promises.rm(f, { force: true }).catch(() => {});
+      for (const kept of [lasting, own]) if (kept.length > SEEN_V1_MAX) for (const [, f] of kept.sort((a, b) => b[0] - a[0]).slice(0, kept.length - SEEN_V1_MAX)) await fs.promises.rm(f, { force: true }).catch(() => {});
     })()
       .catch(() => {})
       .finally(() => (pruning = null));
@@ -8188,6 +8199,13 @@ function getSec(p) {
         if (was !== m.id) return seenAs(was);
       }
       return stale;
+    },
+    // the relay gave this id to a message this Oby sent (o-<id>, made with O_EXCL, kept whatever its
+    // age): true the first time; false when it gave it to another before, or it can't be recorded
+    mine(id) {
+      if (!ID.m.test(String(id))) return false;
+      const v = `${new Date().toISOString()} ${randomBytes(6).toString('hex')}`;
+      return first(`o-${id}`, v) === v;
     },
     // this Oby answered that ask (a-<id>): never again, whatever the relay's reply lists say
     answered(id) {
