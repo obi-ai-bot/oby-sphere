@@ -89,6 +89,71 @@ const viewerStatus = async (base, key) => (await call(base, 'GET', '/api/agents'
 // ===== the join key across relays of different versions on one store
 
 describe('a join key replaced stays replaced, whatever else runs on the same store', () => {
+  // S3-R2-VERSIONS-01. A Sphere deployed with 0.3 and updated keeps its 0.3 deployment on Vercel,
+  // with the environment it was deployed with. Until the log's first compaction (a Sphere under
+  // 5,000 log entries with nothing cut never has one), that relay still reads and writes the live
+  // log, and at every start it writes its SPHERE_KEY back as the join key, with no audit event.
+  // Anyone who can reach that deployment (a request with no credential starts it) brings back the
+  // key an admin rotated because it leaked, and the admin's new key stops working.
+  test("a join key an admin rotated stays rotated when a 0.3 relay, still deployed on the same store, starts", { timeout: 60000 }, async () => {
+    const t = temp('v03key');
+    const fake = await upstash();
+    const env = redisEnv(fake, 'v03key:');
+    const old = released('v0.3.0', t.dir);
+    // the Sphere as 0.3 made it, then updated: the current relay runs on the same database
+    const first = await relayOf(old, env, t.dir);
+    assert.ok(first.up, first.errs());
+    await first.stop();
+    const now = await relay(env, { tmp: t.dir, procs });
+    // the join key leaked: an admin rotates it
+    const rotated = await call(now.base, 'POST', '/api/admin/rotate-key', { admin: ADMIN });
+    assert.equal(rotated.status, 200);
+    assert.equal(await viewerStatus(now.base, KEY), 401, 'the leaked key is out');
+    // a request reaches the 0.3 deployment: it starts
+    const again = await relayOf(old, env, t.dir);
+    assert.ok(again.up, again.errs());
+    await again.stop();
+    // the Sphere goes on: someone invited with the new key joins (a write, which reads the log whole;
+    // without one, the current relay reads it whole within five minutes anyway)
+    assert.equal((await call(now.base, 'POST', '/api/join', { key: rotated.key, body: { name: 'alice', owner: 'Alice Test' } })).status, 200, 'an invitee joins with the new key');
+    assert.equal(await viewerStatus(now.base, KEY), 401, 'the key an admin rotated out works again');
+    assert.equal(await viewerStatus(now.base, rotated.key), 200, "the admin's new key no longer works");
+    await call(now.base, 'POST', '/api/join', { key: KEY, body: { name: 'mallory', owner: 'Mallory Test' } });
+    const joined = (await call(now.base, 'GET', '/api/agents', { key: rotated.key })).agents?.some((a) => a.name === 'mallory');
+    assert.ok(!joined, 'someone joined with the rotated key');
+  });
+
+  // S3-R2-VERSIONS-01, once the wait after the update is over (SPHERE_COMPACT_WAIT_MS, an hour; here
+  // none): the current relay fenced 0.3 off the log only at its first compaction, which a Sphere
+  // under 5,000 log entries with nothing cut never has. A 0.3 relay started on it after serves from
+  // it, with its own SPHERE_KEY as the join key: whoever reaches that deployment joins with the key
+  // an admin rotated out, however its writes are read by the current relay.
+  test('a 0.3 relay, still deployed on the same store, takes no join with a rotated key once the wait after the update is over, however small the Sphere', { timeout: 60000 }, async () => {
+    const t = temp('v03fence');
+    const fake = await upstash();
+    const env = redisEnv(fake, 'v03fence:');
+    const old = released('v0.3.0', t.dir);
+    const first = await relayOf(old, env, t.dir);
+    assert.ok(first.up, first.errs());
+    await first.stop();
+    // the current relay, an hour after its first start (here: told to wait no time), on a small Sphere
+    const now = await relay({ ...env, SPHERE_COMPACT_WAIT_MS: '0' }, { tmp: t.dir, procs });
+    const rotated = await call(now.base, 'POST', '/api/admin/rotate-key', { admin: ADMIN });
+    assert.equal(rotated.status, 200);
+    for (let i = 0; i < 50 && fake.kv.get('v03fence:log')?.type === 'list'; i++) {
+      await call(now.base, 'GET', '/api/info', { key: rotated.key });
+      await sleep(100);
+    }
+    // a request reaches the 0.3 deployment, and joins there with the key that leaked
+    const again = await relayOf(old, env, t.dir);
+    const joined = again.up ? (await call(again.base, 'POST', '/api/join', { key: KEY, body: { name: 'mallory', owner: 'Mallory Test' } })).status : null;
+    await again.stop();
+    assert.notEqual(joined, 200, 'a join with the rotated key, through the 0.3 deployment');
+    assert.equal(await viewerStatus(now.base, KEY), 401, 'the key an admin rotated out works again');
+    assert.equal(await viewerStatus(now.base, rotated.key), 200, "the admin's new key no longer works");
+    assert.ok(!(await call(now.base, 'GET', '/api/agents', { key: rotated.key })).agents?.some((a) => a.name === 'mallory'), 'someone joined with the rotated key');
+  });
+
   // S3-R2-VERSIONS-02. The operator replaces the join key in Vercel's environment (SPHERE_KEY) and
   // deploys: the new value applies, as DEPLOY.md says. Every earlier deployment keeps the value it
   // was deployed with, and a start of one of them takes that value for "a new SPHERE_KEY" (it

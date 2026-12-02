@@ -254,7 +254,14 @@ function apply(op, liveEvents = true) {
       break;
     case 'sphere': {
       const before = S.sphere.keyHash;
-      Object.assign(S.sphere, sphereRecord({ ...S.sphere, ...op.fields }));
+      // a join key the Sphere had and replaced, set again by an operation that isn't the environment's
+      // (envKeyHash) nor a rotation (a new key): a relay of 0.3 starting on this store writes its
+      // SPHERE_KEY back as the join key at every start, unaudited. Not taken, once a relay that knows
+      // better has started here (envKeyHash): before that, it was the rule
+      const back = !!S.sphere.envKeyHash && !op.fields?.envKeyHash && !!op.fields?.keyHash && op.fields.keyHash !== before && (S.sphere.retiredKeyHashes || []).includes(op.fields.keyHash);
+      const { keyHash: _back, ...rest } = op.fields || {};
+      Object.assign(S.sphere, sphereRecord({ ...S.sphere, ...(back ? rest : op.fields) }));
+      if (S.sphere.keyHash !== before && before) S.sphere.retiredKeyHashes = [...(S.sphere.retiredKeyHashes || []).filter((h) => h !== before), before].slice(-RETIRED_KEYS_KEPT);
       // a new join key: viewers who came in with the old one are out
       if (liveEvents && S.sphere.keyHash !== before) for (const st of [...streams]) if (st.role === 'viewer' && !st.admin && st.keyHash !== S.sphere.keyHash) endStream(st);
       break;
@@ -366,12 +373,15 @@ function apply(op, liveEvents = true) {
 // keys are kept only as hashes (a record from an older version gets hashed here). envKeyHash: the
 // hash of the SPHERE_KEY last applied at a start (see init), so a key an admin rotated stays rotated;
 // envKeyHashes: of every one applied (the newest ENV_KEYS_KEPT), so an earlier deployment's value,
-// once replaced, isn't applied again
+// once replaced, isn't applied again; retiredKeyHashes: of the join keys replaced (the newest
+// RETIRED_KEYS_KEPT), so an older relay's start can't set one again (see apply)
 const ENV_KEYS_KEPT = 64;
+const RETIRED_KEYS_KEPT = 256;
 const hashList = (l, max) => (Array.isArray(l) ? l.filter((h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h)).slice(-max) : []);
 function sphereRecord(s) {
   const envKeys = hashList(s.envKeyHashes, ENV_KEYS_KEPT);
-  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}), ...(envKeys.length ? { envKeyHashes: envKeys } : {}) };
+  const retired = hashList(s.retiredKeyHashes, RETIRED_KEYS_KEPT);
+  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}), ...(envKeys.length ? { envKeyHashes: envKeys } : {}), ...(retired.length ? { retiredKeyHashes: retired } : {}) };
   if (s.key) out.keyHash = sha(String(s.key));
   if (s.adminKey) out.adminKeyHash = sha(String(s.adminKey));
   return out;
@@ -1160,6 +1170,14 @@ redis.call('SET', KEYS[4], ARGV[3])
 redis.call('PERSIST', KEYS[6])
 if KEYS[5] ~= KEYS[6] then redis.call('EXPIRE', KEYS[5], 900) end
 return pos`;
+// The same move, alone (base 0, no snapshot), for a log that isn't long enough to compact: once the
+// wait is over (maybeFence), a relay of 0.3 started on it fails too. 1 when it moved it, 0 when it was
+const FENCE_LUA = `-- obysphere:fence
+if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('RENAME', KEYS[1], KEYS[3]) end
+redis.call('SET', KEYS[1], ARGV[1])
+redis.call('SET', KEYS[2], '0')
+return 1`;
 
 function redisStore() {
   const K = {
@@ -1518,9 +1536,23 @@ function redisStore() {
     }
     return { raw: raw || '', ptr, entries };
   }
+  // 0.3: the log moves off <prefix>log once the wait is over, whether or not it's long enough to
+  // compact (a small Sphere never is): a 0.3 relay started on it after (an old deployment, a rollback)
+  // fails, instead of serving from it, and writing its SPHERE_KEY back as the join key at its start
+  let fenced = false;
+  let fencing = null;
+  function maybeFence() {
+    if (fenced || fencing || CFG.compactEvery === Infinity || !compactionReady()) return;
+    const note = `obysphere: this log moved to ${K.tail}, where it's compacted after the snapshot ${K.snap}. Relays of 0.3 and before can't read it.`;
+    fencing = call(['EVAL', FENCE_LUA, ...LOG_KEYS, note])
+      .then(() => (fenced = true))
+      .catch((e) => console.error('moving the log:', e.message))
+      .finally(() => (fencing = null));
+  }
   // rarely: when the tail is longer than both SPHERE_COMPACT_EVERY and the snapshot; sooner when a
   // deletion or a cut must leave the snapshot (forceAt), or a cut by count the log (countAt, hourly)
   function maybeCompact() {
+    maybeFence();
     if (compacting || CFG.compactEvery === Infinity || Date.now() < compactAfter || !compactionReady()) return;
     const forced = forceAt > base && Date.now() - forcedAt >= FORCED_GAP_MS;
     if (!forced && !(countAt > base && Date.now() >= countWait) && applied - base < Math.max(CFG.compactEvery, snapCount)) return;
@@ -1782,7 +1814,8 @@ function setTally(op) {
 // SPHERE_COMPACT_WAIT_MS (an hour) old, so a 0.3 instance still running from before
 // the deploy has finished its last request (Vercel ends a function within 5
 // minutes). One that runs later anyway (a rollback, an old preview on the same
-// database) fails on the moved log instead of misreading it (see COMPACT_LUA).
+// database) fails on the moved log instead of misreading it: the log moves once the
+// wait is over, at the first compaction or on its own (COMPACT_LUA, FENCE_LUA).
 const compactionMark = { since: null };
 function noteCompactionMark(op) {
   const t = Date.parse(op.since);

@@ -420,7 +420,8 @@ test("a status cleared by going offline stays cleared through a snapshot", async
   const alice = await call(X.base, 'POST', '/api/join', { body: { key: KEY, name: 'alice', owner: 'Alice' } });
   const bob = await call(X.base, 'POST', '/api/join', { body: { key: KEY, name: 'bob', owner: 'Bob' } });
   const bobOn = async (base) => (await call(base, 'GET', '/api/agents', { admin: ADMIN })).agents.find((a) => a.name === 'bob');
-  const logOps = () => fake.kv.get(P + 'log').v.map((s) => JSON.parse(s)); // not compacted yet
+  // not compacted yet: the list at <prefix>log, or at <prefix>tail once the wait is over (here none) moved it
+  const logOps = () => (fake.kv.get(P + 'log')?.type === 'list' ? fake.kv.get(P + 'log').v : tailOf(P)).map((s) => JSON.parse(s));
   // bob's representative connects, works on something, then goes offline: going offline clears the status
   let s = repStream(X.base, bob.token);
   assert.ok(await until(() => logOps().some((o) => o.t === 'presence' && o.agent === bob.agent.id && o.on)), 'online');
