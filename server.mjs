@@ -364,9 +364,14 @@ function apply(op, liveEvents = true) {
 }
 
 // keys are kept only as hashes (a record from an older version gets hashed here). envKeyHash: the
-// hash of the SPHERE_KEY last applied at a start (see init), so a key an admin rotated stays rotated
+// hash of the SPHERE_KEY last applied at a start (see init), so a key an admin rotated stays rotated;
+// envKeyHashes: of every one applied (the newest ENV_KEYS_KEPT), so an earlier deployment's value,
+// once replaced, isn't applied again
+const ENV_KEYS_KEPT = 64;
+const hashList = (l, max) => (Array.isArray(l) ? l.filter((h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h)).slice(-max) : []);
 function sphereRecord(s) {
-  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}) };
+  const envKeys = hashList(s.envKeyHashes, ENV_KEYS_KEPT);
+  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}), ...(envKeys.length ? { envKeyHashes: envKeys } : {}) };
   if (s.key) out.keyHash = sha(String(s.key));
   if (s.adminKey) out.adminKeyHash = sha(String(s.adminKey));
   return out;
@@ -4535,12 +4540,16 @@ async function init() {
   await store.commit((b) => {
     const fields = {};
     if (CFG.name && CFG.name !== S.sphere.name) fields.name = cleanLine(CFG.name, 80);
-    // the join key in the environment: applied when the operator changed it since it was last applied,
-    // never just because it differs from the stored one (an admin may have rotated the key since: a
-    // restart, a cold start or another instance must not bring a leaked key back). Audited
+    // the join key in the environment: applied when the operator changed it to a value never applied
+    // before, never just because it differs from the stored one (an admin may have rotated the key
+    // since: a restart, a cold start or another instance must not bring a leaked key back), nor
+    // because it differs from the last one applied (on Vercel an earlier deployment keeps the value it
+    // was deployed with, and may start again). Audited
     const envKey = CFG.key ? sha(String(CFG.key)) : null;
-    if (envKey && envKey !== S.sphere.envKeyHash) {
+    const applied = S.sphere.envKeyHashes || (S.sphere.envKeyHash ? [S.sphere.envKeyHash] : []);
+    if (envKey && envKey !== S.sphere.envKeyHash && !applied.includes(envKey)) {
       fields.envKeyHash = envKey;
+      fields.envKeyHashes = [...applied, envKey].slice(-ENV_KEYS_KEPT);
       if (envKey !== S.sphere.keyHash) {
         fields.keyHash = envKey;
         b.audit('rotate', { actor: 'operator', detail: 'the join key was set from SPHERE_KEY at start: old invite links and viewers on the old key are out; members keep their tokens' });

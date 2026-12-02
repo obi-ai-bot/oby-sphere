@@ -86,6 +86,31 @@ async function relayOf(file, env, tmp) {
 }
 const viewerStatus = async (base, key) => (await call(base, 'GET', '/api/agents', { key })).status;
 
+// ===== the join key across relays of different versions on one store
+
+describe('a join key replaced stays replaced, whatever else runs on the same store', () => {
+  // S3-R2-VERSIONS-02. The operator replaces the join key in Vercel's environment (SPHERE_KEY) and
+  // deploys: the new value applies, as DEPLOY.md says. Every earlier deployment keeps the value it
+  // was deployed with, and a start of one of them takes that value for "a new SPHERE_KEY" (it
+  // differs from the one last applied): the old key is the join key again, and the new one is out.
+  test('a join key replaced through SPHERE_KEY stays replaced when a deployment from before, with the earlier value, starts', { timeout: 60000 }, async () => {
+    const t = temp('envkey');
+    const fake = await upstash();
+    const env = redisEnv(fake, 'envkey:');
+    const NEW = 'join-key-replaced-0123456789abcdef';
+    const first = await relay(env, { tmp: t.dir, procs }); // deployment 1, SPHERE_KEY = KEY
+    await first.stop();
+    const now = await relay({ ...env, SPHERE_KEY: NEW }, { tmp: t.dir, procs }); // deployment 2: the operator's new value
+    assert.equal(await viewerStatus(now.base, NEW), 200);
+    assert.equal(await viewerStatus(now.base, KEY), 401, 'the earlier key is out');
+    // a request reaches deployment 1, which still has the earlier value: it starts
+    const old = await relay(env, { tmp: t.dir, procs });
+    await old.stop();
+    assert.equal(await viewerStatus(now.base, KEY), 401, 'the key the operator replaced works again');
+    assert.equal(await viewerStatus(now.base, NEW), 200, "the operator's new key no longer works");
+  });
+});
+
 // ===== GitHub: what the owner clicks is what happens
 
 describe('GitHub: an approval or a merge covers the pull request as your Oby read it', () => {
