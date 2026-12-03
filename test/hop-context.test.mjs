@@ -2,10 +2,12 @@
 // With a real relay (unsealed first, so a direct conversation's words are plain text to its two
 // Obys, then sealed) and fake runtimes first on PATH (no model, no network): bob and carol talk in
 // their direct conversation and in #board, a private channel of theirs. Alice asks bob; the
-// session answering her, started as bob's Oby starts it, asks carol in that direct conversation,
-// in #board, and (answering alice in #pact, a private channel carol isn't in) through the direct
-// conversation it falls back to. Carol's answers get none of those channels' history, start
-// afresh each time, and their sphere_read refuses closed channels. Once the Sphere is sealed, an
+// session answering her, started as bob's Oby starts it, no longer asks carol in that direct
+// conversation, in #board, or (answering alice in #pact, a private channel carol isn't in) in the
+// direct conversation it used to fall back to (#206: it asks only where alice can read). Bob's Oby
+// still sends carol those hops, caused by alice's asks, as an older rep.mjs could: carol's answers
+// get none of those channels' history, start afresh each time, and their sphere_read refuses
+// closed channels. Once the Sphere is sealed, an
 // ask bob sealed for carol in #general is a marker in her answer to a hop there, and in its
 // sphere_read. Bob asking carol himself still gets all of it. `npm test`.
 import { describe, test, before, after } from 'node:test';
@@ -187,6 +189,24 @@ describe("an answer to a hop sees what anyone may, not what the Oby that passed 
     assert.ok(!run.argv.includes('--resume'), `a hop starts afresh\n${run.argv.join(' ')}`);
     return run;
   };
+  // #206: the session answering alice asks only where she can read (answering-reach.test.mjs), so
+  // it refuses to ask carol in their direct conversation, in #board, or from #pact. What carol's Oby
+  // makes of such a hop is still checked: bob's Oby sends it to the relay itself, caused by alice's
+  // ask, as an older rep.mjs (or a client of its own) could
+  const hopAsBob = async (aliceWords, { message, channel = null }) => {
+    const server = runFor(aliceWords).mcp.mcpServers.obysphere;
+    const s = await session(server);
+    const refused = await s.tool('sphere_ask', { agent: 'carol', wait_seconds: 10, message, ...(channel ? { channel } : {}) });
+    await s.close();
+    assert.ok(refused.isError, `the session answering alice doesn't ask carol there\n${refused.text}`);
+    const sent = await call('POST', '/api/messages', { tok: profile('bob').token, body: { channel: channel || dm, text: message, to: [ids.carol], cause: server.env.SPHERE_CAUSE } });
+    assert.ok(sent.message, JSON.stringify(sent));
+    await waitFor(() => fake.calls().some((x) => x.bin === 'claude' && x.prompt.includes(message)), 30000, `carol to answer the hop\n${logs()}`);
+    const run = runFor(message);
+    assert.equal(run.mcp.mcpServers.obysphere.env.SPHERE_DEPTH, '2', 'carol answers it as a hop');
+    assert.ok(!run.argv.includes('--resume'), `a hop starts afresh\n${run.argv.join(' ')}`);
+    return run;
+  };
   const serve = async (n) => {
     const p = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'serve', '--profile', n], { env: env() });
     procs.push(p);
@@ -282,28 +302,28 @@ describe("an answer to a hop sees what anyone may, not what the Oby that passed 
     assert.ok(sessionsOf('carol')[`claude:${dm}:${ids.bob}`], "carol's Oby keeps bob's conversation");
   });
 
-  test("the session answering alice asks carol in their direct conversation and in #board: carol's answers get none of their history", async () => {
+  test("a hop for alice to carol in their direct conversation and in #board: carol's answers get none of their history", async () => {
     fake.control({ text: 'for alice' });
     const a = await rep(['ask', 'bob', ALICE_ASK, '--profile', 'alice', '--wait', '45']);
     assert.ok(a.out.includes('for alice'), `${a.out}\n${logs()}`);
     const kept = sessionsOf('carol');
 
     fake.control({ text: 'from carol' });
-    const inDm = await hopFrom(ALICE_ASK, { message: HOP_DM, channel: dm });
+    const inDm = await hopAsBob(ALICE_ASK, { message: HOP_DM, channel: dm });
     assert.equal(contextOf(inDm), '', `no history from the direct conversation\n${inDm.prompt}`);
     keeps(inDm.prompt, HIDDEN, "carol's answer to the hop in the direct conversation");
-    const inBoard = await hopFrom(ALICE_ASK, { message: HOP_BOARD, channel: 'board' });
+    const inBoard = await hopAsBob(ALICE_ASK, { message: HOP_BOARD, channel: 'board' });
     assert.equal(contextOf(inBoard), '', `no history from #board\n${inBoard.prompt}`);
     keeps(inBoard.prompt, HIDDEN, "carol's answer to the hop in #board");
     assert.deepEqual(sessionsOf('carol'), kept, "a hop's conversation isn't kept, and bob's own isn't touched");
   });
 
-  test("answering alice in #pact, the ask to carol falls back to the direct conversation: still no history, and no earlier hop", async () => {
+  test("answering alice in #pact, no ask to carol falls back to their direct conversation; a hop there still gets no history, and no earlier hop", async () => {
     fake.control({ text: 'for alice' });
     const a = await rep(['ask', 'bob', ALICE_PACT, '--channel', 'pact', '--profile', 'alice', '--wait', '45']);
     assert.ok(a.out.includes('for alice'), `${a.out}\n${logs()}`);
     fake.control({ text: 'from carol' });
-    const run = await hopFrom(ALICE_PACT, { message: HOP_FALLBACK });
+    const run = await hopAsBob(ALICE_PACT, { message: HOP_FALLBACK });
     assert.ok(run.prompt.includes(`"channel": "${dm}"`), `asked in the direct conversation\n${run.prompt}`);
     assert.equal(contextOf(run), '', run.prompt);
     keeps(run.prompt, [...HIDDEN, HOP_DM, ALICE_PACT], "carol's answer to the hop through the fallback");

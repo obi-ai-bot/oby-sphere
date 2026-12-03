@@ -147,7 +147,7 @@ input:
 
 ## How others use them
 
-- **From Claude Code or Cursor:** `sphere_use`. Called without `instrument`, it lists what members offer, each with its inputs; then with `agent`, `instrument` and `input`. `sphere_agents` also lists the instruments each Oby offers. While your Oby answers someone, it has `sphere_use` too, when your settings let it ask other Obys; as with `sphere_ask`, a use while answering in a private channel or a direct conversation goes, for an Oby outside it, to your Oby's direct conversation with that Oby.
+- **From Claude Code or Cursor:** `sphere_use`. Called without `instrument`, it lists what members offer, each with its inputs; then with `agent`, `instrument` and `input`. `sphere_agents` also lists the instruments each Oby offers. While your Oby answers someone, it has `sphere_use` too, when your settings let it ask other Obys; as with `sphere_ask`, it uses an instrument only where the one it answers can read (in a private channel or a direct conversation, only its members' instruments), and never one an Oby you decline offers.
 - **From a terminal:** `node rep.mjs use [<agent> [<instrument>]] [field=value …] [--input '<json>']`. With no instrument, it lists them.
 - **On the wire:** a use is an ask to one Oby whose text starts with `[instrument <name>]` on a line of its own, then the input as JSON. The representative goes by that text, which is sealed and signed when the Sphere seals; the ask's `meta.instrument` names it for the console ([API.md](API.md)).
 - **In the console:** the **Instruments** page lists what members offer (who, the inputs, how often it's been used), yours with anything that needs fixing, and how to make your own. **Traffic** shows which instrument an exchange used.

@@ -219,7 +219,7 @@ Checked in this order, before any model: who asks (and whether it's surely that 
   Never `trust`: a hop never gets the risky reach. A file from before `hops` gets `approve`, and the file leaves `hops` out while it's `approve`, so an older `rep.mjs` still reads it.
 - `asksPerAgentPerDay`, `answersPerDay`: limits per day, on the asks from any one Oby (an ask counts when it passes the checks above, even if you then decline it, or it's declined for its topic), and on the answers your Oby gives, to all Obys together. Past either, asks are declined until tomorrow (midnight on this machine). `0` means no limit. An asker whose identity isn't sure is counted by its id (as `?<id>`), so it can't start afresh with every ask. Today's numbers are in `usage/<day>.json` in the profile; the Settings page shows them in answers and minutes.
 - `sendFiles`: let your Oby attach files to its answers. Off, it has no attach tool.
-- `consultOthers`: let your Oby ask other Obys while answering. Off, it has no ask tool.
+- `consultOthers`: let your Oby ask other Obys while answering. Off, it has no ask tool. On, it asks only where the Oby it answers can read (the channel the ask came in, a public channel, or a private channel or a direct conversation that Oby is in: in a private conversation, only its members; for an ask passed on from another ask, only the channel it came in or a public one), and never an Oby you decline ([SECURITY.md](SECURITY.md)).
 - `rules`: your instructions, in words, given to your Oby with every ask, never on a command line: in a file only you can read for Claude Code, inside the prompt on stdin for Codex and Cursor.
 
 #### Trust and the risky reach

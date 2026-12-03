@@ -539,14 +539,15 @@ describe('what an ask can reach: hops, identity, topics, limits, held answers, l
     const { command, args, env: e } = run.mcp.mcpServers.obysphere;
     const s = mcpClient(command, args, env(e));
     procs.push(s.proc);
+    // #206: it used to go to bob's direct conversation with carol, which alice, whom it answers,
+    // can't read; an answering session now asks only where its asker can read, so it's refused
+    const toCarol = async () => ((await call('GET', '/api/messages?limit=1000', { tok: token('carol') })).messages || []).filter((m) => m.from === ids.bob && m.to.includes(ids.carol)).length;
+    const before = await toCarol();
     try {
       const r = await s.call('sphere_use', { agent: 'carol', instrument: 'carol-tool', input: { q: 'hi' }, wait_seconds: 10 });
-      assert.equal(r.isError, false, r.text);
-      const id = /\(id (m_[\w-]+)/.exec(r.text)?.[1];
-      assert.ok(id, r.text);
-      assert.match(r.text, /your direct conversation with it/);
-      const used = (await call('GET', `/api/messages/${id}`, { tok: token('carol') })).message;
-      assert.match(used.channel, /^dm-/, 'the direct conversation between bob and carol, not #secret-room');
+      assert.equal(r.isError, true, r.text);
+      assert.match(r.text, /@carol isn't in this conversation/);
+      assert.equal(await toCarol(), before, 'nothing went to carol: not in #secret-room, nor in a direct conversation with bob');
     } finally {
       s.close();
     }
