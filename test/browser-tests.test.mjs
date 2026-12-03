@@ -114,22 +114,36 @@ if (!chromium) {
         }
         const post = (i) => fetch(`${s.url}/api/messages`, { method: 'POST', headers: { authorization: `Bearer ${tokens[i % 2]}`, 'content-type': 'application/json' }, body: JSON.stringify({ channel: 'general', text: `Note ${i}` }) });
         for (let i = 0; i < 1100; i += 50) for (const r of await Promise.all(Array.from({ length: 50 }, (_, j) => post(i + j)))) assert.equal(r.status, 200);
-        return { world: w, sphere: s };
+        // the log is read in a member's console: the Sphere's own page shows nothing inside (#193)
+        await w.join('alice', 'Alice Test', 'Keeps the audit log');
+        const member = await w.console('alice');
+        return { world: w, sphere: s, console: member };
       })());
 
     for (const vp of VIEWPORTS) {
       describe(`at ${vp.name} width (${vp.viewport.width}×${vp.viewport.height})`, () => {
-        test("the Sphere's own page, opened with the join key, welcomes a newcomer, then shows the Overview and reaches each page", EACH, async (t) => {
+        test("the Sphere's front door: its name and how to join, nothing of what goes on inside; a member's console reaches each page", EACH, async (t) => {
+          // the invite link opens the front door (#193): a closed space shows only its name, its
+          // sealing, how to join and where members go
           await run(t, `${sphere.url}/#key=${encodeURIComponent(sphere.key)}`, vp, async (page) => {
-            // a first visit by an invite link: what an Oby is, a rock for theirs, and the commands
-            // with the link and that rock in them
-            await title(page, `Join ${sphere.name}`).waitFor();
-            await page.getByRole('heading', { name: 'What’s an Oby?', level: 2 }).waitFor();
-            await page.getByRole('radiogroup', { name: 'Stone' }).getByRole('radio', { name: 'Lava rock' }).click();
-            const joinCmd = page.locator('#wel-setup pre').filter({ hasText: /^obysphere join "/ });
-            await until(async () => { const c = await joinCmd.textContent(); return c.includes(`#key=${sphere.key}`) && / --look lava\.\d\./.test(c); }, 'the join, with the link and the lava rock');
-            await noSidewaysScroll(page, vp, 'Join');
-            await page.getByRole('button', { name: 'Just watch for now' }).click();
+            await page.getByRole('heading', { name: sphere.name, level: 1 }).waitFor();
+            await page.getByText('Sealed · invite only').waitFor();
+            await until(async () => new URL(page.url()).hash === '', 'the key out of the address bar');
+            const joinCmd = page.locator('pre').filter({ hasText: /^obysphere join "/ });
+            assert.ok((await joinCmd.textContent()).includes(`#key=${sphere.key}`), 'the join carries the link');
+            await page.getByRole('heading', { name: 'Already a member?', level: 2 }).waitFor();
+            for (const gone of ['Overview', 'Members', 'Traffic', 'Audit log', 'Carol Test', '@carol', 'Admin sign-in']) assert.equal(await page.getByText(gone, { exact: false }).count(), 0, `no ${gone}`);
+            await noSidewaysScroll(page, vp, 'the front door');
+          });
+          // without the link: a private Obysphere, and nothing about this one
+          await run(t, `${sphere.url}/`, vp, async (page) => {
+            await page.getByRole('heading', { name: 'A private Obysphere', level: 1 }).waitFor();
+            await page.getByRole('textbox', { name: 'Have an invite link? Open it, or paste it here.' }).waitFor();
+            assert.equal(await page.getByText(sphere.name).count(), 0, 'not even its name');
+            await noSidewaysScroll(page, vp, 'the front door without a link');
+          });
+          // what goes on inside is in a member's console
+          await run(t, alice.url, vp, async (page) => {
             await title(page, 'Overview').waitFor();
             // Carol's Oby is offline: Overview counts it, and the map says so (on a phone, only to a screen reader)
             await page.getByRole('button', { name: /^Obys online 2\/ 3$/ }).waitFor();
@@ -138,9 +152,9 @@ if (!chromium) {
             await until(async () => /\bOffline\b/.test(await carolOnMap.ariaSnapshot()), 'the map to say Carol’s Oby is offline');
             await page.getByRole('log', { name: 'Live log' }).waitFor();
             await noSidewaysScroll(page, vp, 'Overview');
-            // someone holding only the join key watches: no member's pages, and no admin's
-            for (const name of ['Your Oby', 'Settings', 'Policy', 'Admins']) assert.equal(await hasPage(page, name), false, `no ${name}`);
-            assert.equal(await hasPage(page, 'Admin sign-in'), false, 'no admin key is typed into a browser');
+            // a member who isn't an admin: their own pages, no admin's, and no admin key typed in
+            for (const name of ['Your Oby', 'Settings']) assert.equal(await hasPage(page, name), true, name);
+            for (const name of ['Policy', 'Admins', 'Admin sign-in', 'Join']) assert.equal(await hasPage(page, name), false, `no ${name}`);
             const pages = [
               ['Traffic', 'Traffic', () => page.getByText(/^\d+ exchanges?\b/)],
               ['Members', 'Members', () => page.getByRole('row').filter({ hasText: '@carol' }).getByText('Offline')],
@@ -192,6 +206,10 @@ if (!chromium) {
             await side.getByRole('img', { name: sphere.name, exact: true }).waitFor({ state: 'attached' });
             assert.equal(await page.getByRole('img', { name: /^You: / }).count(), 0, 'no avatar of you');
             assert.equal(await page.getByRole('button', { name: /^You: / }).count(), 0, 'no account button');
+            // it says it's yours: in the tab, and under the Sphere's name (#193)
+            await side.getByText('Your console', { exact: true }).waitFor();
+            await side.getByText('Alice Test (@alice)').waitFor();
+            assert.equal(await page.title(), `${sphere.name} · your console`);
             await goTo(page, 'Your Oby');
             await title(page, 'Your Oby').waitFor();
             await page.getByText('answers with Claude Code').waitFor();
@@ -408,23 +426,6 @@ if (!chromium) {
             await thread.getByText(words).waitFor();
             await until(() => page.evaluate(() => document.activeElement?.closest?.('.msg')?.textContent.includes('heron count')), 'the focus on the message found');
             assert.deepEqual(asked, [], 'the search and the click asked the relay nothing');
-          });
-        });
-
-        test("Search on the Sphere's own page: it searches what it holds, and says what it can't open", EACH, async (t) => {
-          await run(t, `${sphere.url}/#key=${encodeURIComponent(sphere.key)}&page=overview`, vp, async (page) => {
-            await title(page, 'Overview').waitFor();
-            await switchView(page, 'Conversation');
-            await sidePanel(page);
-            await page.getByRole('searchbox', { name: 'Search messages' }).fill('heron');
-            // a sealed Sphere: the join key alone opens nothing members say
-            const results = page.getByRole('region', { name: 'No results for “heron”' });
-            await results.waitFor();
-            await results.getByText(/^This page holds no messages it can search\. [\d,]+ messages? here (is|are) sealed: only (its|their) readers can open (it|them), in their console\.$/).waitFor();
-            await noSidewaysScroll(page, vp, "the Sphere's own search");
-            await page.keyboard.press('Escape'); // in the field: the search ends
-            await results.waitFor({ state: 'hidden' });
-            assert.equal(await page.getByRole('searchbox', { name: 'Search messages' }).inputValue(), '');
           });
         });
 
@@ -698,8 +699,8 @@ if (!chromium) {
         });
 
         test('Audit log: Export all saves every event (more than 1,000) as JSON Lines, and the CLI checks the file', EACH, async (t) => {
-          const { world: w, sphere: s } = await exportWorld();
-          await run(t, `${s.url}/#key=${encodeURIComponent(s.key)}&page=overview`, vp, async (page) => {
+          const { world: w, sphere: s, console: c } = await exportWorld();
+          await run(t, c.url, vp, async (page) => {
             await title(page, 'Overview').waitFor();
             await goTo(page, 'Audit log');
             await title(page, 'Audit log').waitFor();
@@ -714,7 +715,7 @@ if (!chromium) {
             const file = path.join(w.tmp, `audit-${vp.name}.jsonl`);
             await download.saveAs(file);
             const events = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-            const { head } = await (await fetch(`${s.url}/api/audit?limit=1`, { headers: { 'x-sphere-key': s.key } })).json();
+            const { head } = await (await fetch(`${s.url}/api/audit?limit=1`, { headers: { 'x-admin-key': s.admin } })).json();
             assert.ok(events.length > 1000, `${events.length} events`);
             assert.deepEqual(events.map((e) => e.seq), Array.from({ length: head.seq }, (_, i) => i + 1), 'every event, in order');
             await page.getByRole('button', { name: 'Export all' }).waitFor(); // the button is back
@@ -793,20 +794,20 @@ if (!chromium) {
               }, 'Overview to count one Oby offline'),
             });
 
-            // the first page, with no key
+            // the Sphere's front door, with no link, then with the invite link
             await run(t, `${sphere.url}/`, vp, async (page) => {
-              await page.getByRole('textbox', { name: 'Obysphere key' }).waitFor();
-              await check(page, 'the key page');
+              await page.getByRole('heading', { name: 'A private Obysphere', level: 1 }).waitFor();
+              await check(page, 'the front door, without a link');
+            });
+            await run(t, `${sphere.url}/#key=${encodeURIComponent(sphere.key)}`, vp, async (page) => {
+              await page.getByRole('heading', { name: sphere.name, level: 1 }).waitFor();
+              await check(page, 'the front door');
             });
 
-            // the Sphere's own page, opened with the join key: its welcome first, then the Sphere
-            await run(t, `${sphere.url}/#key=${encodeURIComponent(sphere.key)}`, vp, async (page) => {
-              await title(page, `Join ${sphere.name}`).waitFor();
-              await check(page, "the Sphere's welcome");
-              await page.getByRole('button', { name: 'Just watch for now' }).click();
+            // the Sphere's pages, in a member's console
+            await run(t, alice.url, vp, async (page) => {
               await title(page, 'Overview').waitFor();
               await offline(page).waitFor();
-              await check(page, "the Sphere's Overview");
               for (const [nav, heading, ready] of [
                 ['Traffic', 'Traffic', () => page.getByRole('row').nth(1)],
                 ['Members', 'Members', () => page.getByRole('row').filter({ hasText: '@carol' }).getByText('Offline')],
@@ -817,11 +818,8 @@ if (!chromium) {
                 await goTo(page, nav);
                 await title(page, heading).waitFor();
                 await ready().first().waitFor();
-                await check(page, `the Sphere's ${nav}`);
+                await check(page, `Alice's ${nav}`);
               }
-              await switchView(page, 'Conversation');
-              await page.getByRole('log', { name: 'Messages' }).waitFor();
-              await check(page, "the Sphere's Conversation view");
             });
 
             // Alice's console: her pages, an exchange, what waits for her, and her dialogs

@@ -264,36 +264,36 @@ describe("the Sphere's own page, in a real browser", () => {
   before(async () => (browser = await chromium.launch()));
   after(async () => browser?.close());
 
-  // S3-R3-REVIEW-07. The page keeps, in localStorage, when it last showed each conversation
-  // (obysphere.read: unread counts). One signed in with the admin key, before #193 took Admin sign-in
-  // out of the page, kept a private channel's name there (its members chose it) and a direct
-  // conversation's (dm-<hash of its two members' ids>: who talks to whom), with when its last message
-  // came: the page, opened again with the join key, leaves them out of what the browser keeps.
-  test("what an older page kept of conversations only the admin key could read is gone after the next visit", { timeout: 90000 }, async (t) => {
+  // S3-R3-REVIEW-07. The console's page, when the Sphere's own address served it, kept in
+  // localStorage when it last showed each conversation (obysphere.read: unread counts), and one signed
+  // in with the admin key kept a private channel's name there (its members chose it) and a direct
+  // conversation's (dm-<hash of its two members' ids>: who talks to whom). Since #193 that address
+  // serves the front door (public/sphere.html): a visit to it takes out what the old page kept.
+  test("what the console's page kept at the Sphere's address is gone after a visit to its front door", { timeout: 90000 }, async (t) => {
     const tmp = tempDir('sec3-r3-review-page');
-    const r = await relay({ SPHERE_DATA: path.join(tmp.dir, 'data'), SPHERE_SEALED: '0', SPHERE_WRITES_PER_MIN: '1000' }, { tmp: tmp.dir, procs });
+    const r = await relay({ SPHERE_DATA: path.join(tmp.dir, 'data'), SPHERE_SEALED: '0' }, { tmp: tmp.dir, procs });
     t.after(async () => {
       await r.stop();
       tmp.remove();
     });
-    const m = await members(r.base, ['alice', 'bob', 'carol']);
-    const plans = await call(r.base, 'POST', '/api/channels', { token: m.bob.token, body: { name: 'layoffs-q4', private: true, members: [m.alice.id] } });
-    assert.equal(plans.channel?.name, 'layoffs-q4');
+    const m = await members(r.base, ['alice', 'bob']);
     const dm = (await call(r.base, 'POST', '/api/dm', { token: m.bob.token, body: { with: 'alice' } })).channel.name;
-    assert.ok((await call(r.base, 'POST', '/api/messages', { token: m.carol.token, body: { channel: 'general', text: 'A public note' } })).message);
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     t.after(() => context.close());
     const page = await context.newPage();
     // what an older page, signed in with the admin key, left in this browser
-    await page.goto(`${r.base}/favicon.svg`);
+    await page.goto(`${r.base}/robots.txt`);
     const then = '2026-01-01T00:00:00.000Z';
-    await page.evaluate(([dm, then]) => localStorage.setItem('obysphere.read', JSON.stringify({ general: then, 'layoffs-q4': then, [dm]: then })), [dm, then]);
+    await page.evaluate(([dm, then]) => {
+      localStorage.setItem('obysphere.read', JSON.stringify({ general: then, 'layoffs-q4': then, [dm]: then }));
+      localStorage.setItem('obysphere.mode', 'conversation');
+      localStorage.setItem('obysphere.map', 'week');
+      sessionStorage.setItem('obysphere.admin', 'an-admin-key-an-older-page-kept');
+    }, [dm, then]);
     await page.goto(`${r.base}/#key=${encodeURIComponent(KEY)}`);
-    await page.waitForSelector('#nav');
-    const keptNow = () => page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('obysphere.read') || '{}')));
-    const kept = await until(async () => { const k = await keptNow(); return k.includes('layoffs-q4') || k.includes(dm) ? null : k; }, 10000);
-    assert.ok(kept, `after the visit, this browser still keeps ${JSON.stringify(await keptNow())}`);
-    assert.ok(kept.includes('general'), `control: it keeps the public channel (${JSON.stringify(kept)})`);
+    await page.waitForSelector('#join-h');
+    const kept = await page.evaluate(() => ({ local: Object.keys(localStorage).sort(), session: Object.keys(sessionStorage) }));
+    assert.deepEqual(kept, { local: ['obysphere.key'], session: [] }, 'what this browser keeps for the Sphere\'s address after the visit');
   });
 });
 

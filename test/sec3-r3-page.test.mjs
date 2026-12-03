@@ -103,35 +103,32 @@ describe("the Sphere's own page in a real browser", () => {
   after(async () => browser?.close());
 
   // S3-R3-PAGE-03. Its fix had Admin sign-out load the page again, so that nothing read with the
-  // admin key stayed in it. Since #193 the page has no Admin sign-in: no admin key reaches it, from a
-  // field or a link, so nothing only the key reads ever does
-  test("the Sphere's page has no Admin sign-in, and shows nothing only the admin key could read", { timeout: 90000 }, async (t) => {
+  // admin key stayed in it. Since #193 the Sphere's own page is its front door (public/sphere.html):
+  // the join key opens the Sphere's name and whether it's sealed, and nothing else reaches the page,
+  // neither what goes on inside nor an admin key a link carries
+  test("the Sphere's own page shows nothing of what goes on inside, and takes no admin key", { timeout: 90000 }, async (t) => {
     const r = await sphere(t, { SPHERE_SEALED: '0', SPHERE_WRITES_PER_MIN: '1000' });
     const m = await members(r.base, ['alice', 'bob', 'carol']);
-    const plans = await call(r.base, 'POST', '/api/channels', { token: m.bob.token, body: { name: 'plans', private: true, members: [m.alice.id] } });
-    assert.equal(plans.channel?.name, 'plans');
+    const plans = await call(r.base, 'POST', '/api/channels', { token: m.bob.token, body: { name: 'layoffs-q4', private: true, members: [m.alice.id] } });
+    assert.equal(plans.channel?.name, 'layoffs-q4');
     const dm = (await call(r.base, 'POST', '/api/dm', { token: m.bob.token, body: { with: 'alice' } })).channel.name;
-    // bob writes to alice, directly and in their private channel: words only they and the admin key read
     const DM = 'Bob to Alice directly: the offer is 140k';
-    const PRIVATE = 'In plans: we let Carol go on Friday';
+    const PRIVATE = 'In layoffs-q4: we let Carol go on Friday';
     const PUBLIC = 'A public note in general';
     assert.ok((await call(r.base, 'POST', '/api/messages', { token: m.bob.token, body: { channel: dm, text: DM, to: ['alice'] } })).message);
-    assert.ok((await call(r.base, 'POST', '/api/messages', { token: m.bob.token, body: { channel: 'plans', text: PRIVATE } })).message);
+    assert.ok((await call(r.base, 'POST', '/api/messages', { token: m.bob.token, body: { channel: 'layoffs-q4', text: PRIVATE } })).message);
     assert.ok((await call(r.base, 'POST', '/api/messages', { token: m.carol.token, body: { channel: 'general', text: PUBLIC } })).message);
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     t.after(() => context.close());
     const page = await context.newPage();
-    const withAdminKey = []; // each request the page makes with the admin key
-    page.on('request', (q) => { if (q.headers()['x-admin-key']) withAdminKey.push(new URL(q.url()).pathname); });
+    const asked = []; // each call the page makes to the relay's API, and whether it sent the admin key
+    page.on('request', (q) => { const u = new URL(q.url()); if (u.pathname.startsWith('/api/')) asked.push([u.pathname, !!q.headers()['x-admin-key']]); });
     // a link that carries the admin key too: ignored
     await page.goto(`${r.base}/#key=${encodeURIComponent(KEY)}&admin=${encodeURIComponent(ADMIN)}`);
-    await page.waitForSelector('#nav');
-    await page.click('#nav [data-page="traffic"]');
-    await page.waitForFunction((w) => document.body.innerText.includes(w), PUBLIC, { timeout: 15000 }); // control: what the join key shows
-    assert.equal(await page.locator('[data-admin-signin], #adm-key:visible').count(), 0, 'the page offers an Admin sign-in');
-    const traffic = await page.evaluate(() => document.body.innerText);
-    for (const w of [DM, PRIVATE]) assert.ok(!traffic.includes(w), `the page shows "${w}"`);
-    assert.deepEqual(withAdminKey, [], 'the page sent the admin key');
+    await page.waitForSelector('#join-h'); // the front door, opened with the key
+    const text = await page.evaluate(() => document.body.innerText);
+    for (const w of [DM, PRIVATE, PUBLIC, 'layoffs-q4', dm]) assert.ok(!text.includes(w), `the page shows "${w}"`);
+    assert.deepEqual(asked, [['/api/info', false]], 'the page asks the relay for its name and sealing only, and never with the admin key');
   });
 
   // S3-R3-PAGE-04
@@ -140,13 +137,13 @@ describe("the Sphere's own page in a real browser", () => {
     await members(r.base, ['alice']);
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     t.after(() => context.close());
-    // what the page does when it's opened with no link: it opens the Sphere, asks for a key (the
-    // gate), or stops (an error in its console, and nothing on the screen)
+    // what the front door does when it's opened with no link: it opens (the Sphere's name and how to
+    // join), asks for an invite link, or stops (an error in its console, and nothing on the screen)
     const comeBack = async () => {
       const p = await context.newPage();
       const failed = p.waitForEvent('console', { predicate: (m) => m.type() === 'error' && !/Failed to load resource/.test(m.text()), timeout: 15000 }).then(() => 'stopped', () => 'nothing');
       await p.goto(`${r.base}/`);
-      const shown = p.waitForSelector('#nav, .gate', { timeout: 15000 }).then((el) => el.evaluate((n) => (n.id === 'nav' ? 'opened' : 'asks for a key')), () => 'nothing');
+      const shown = p.waitForSelector('#join-h, #open', { timeout: 15000 }).then((el) => el.evaluate((n) => (n.id === 'join-h' ? 'opened' : 'asks for a key')), () => 'nothing');
       const what = await Promise.race([shown, failed]);
       const kept = await p.evaluate(() => localStorage.getItem('obysphere.key'));
       await p.close();
@@ -156,17 +153,18 @@ describe("the Sphere's own page in a real browser", () => {
     // a link anyone can make to the Sphere's address (a member posts it, any web page holds it),
     // with a key that isn't this Sphere's: a wrong one, and one no header can carry
     for (const bad of ['not-this-spheres-key-0123456789abcd', '\u2603-not-a-key-\u2603']) {
-      // the viewer opened the Sphere with their invite link: the page keeps its key
+      // the newcomer opened the Sphere's page with their invite link: the page keeps its key
       const first = await context.newPage();
       await first.goto(`${r.base}/#key=${encodeURIComponent(KEY)}`);
-      await first.waitForSelector('#nav');
+      await first.waitForSelector('#join-h');
       await first.close();
       assert.deepEqual(await comeBack(), { what: 'opened', kept: KEY }, 'the invite link opened the Sphere');
       const other = await context.newPage();
       await other.goto(`${r.base}/#key=${encodeURIComponent(bad)}`);
       await other.waitForFunction(() => !location.hash.includes('key='), null, { timeout: 10000 }); // the page read it
+      await other.waitForSelector('#join-h, #open', { timeout: 15000 }); // and answered it
       await other.close();
-      // the viewer comes back later, as always, with no link
+      // they come back later, as always, with no link
       got[bad] = await comeBack();
     }
     assert.deepEqual(got, { 'not-this-spheres-key-0123456789abcd': { what: 'opened', kept: KEY }, '\u2603-not-a-key-\u2603': { what: 'opened', kept: KEY } });

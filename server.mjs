@@ -3328,7 +3328,9 @@ async function route(req, res, url) {
   // ---- what answers without a key (#193): the page, its icon, that the relay is up, and that no
   // search engine may list it. Nothing about the Sphere itself (its version, store, sealing or
   // pause are /api/info's, for a credential), and no code or docs: those are on GitHub
-  if (m === 'GET' && (p === '/' || p === '/index.html')) return sendPage(res, path.join(HERE, 'public', 'index.html'));
+  // the Sphere's own page is its front door (public/sphere.html); the console's page (index.html)
+  // is each member's rep.mjs's to serve, never the relay's
+  if (m === 'GET' && (p === '/' || p === '/index.html')) return sendPage(res, path.join(HERE, 'public', 'sphere.html'));
   if (m === 'GET' && p === '/favicon.svg') return sendFile(res, path.join(HERE, 'public', 'favicon.svg'), 'image/svg+xml');
   if (m === 'GET' && p === '/healthz') return send(res, 200, { ok: true });
   if (m === 'GET' && p === '/robots.txt') {

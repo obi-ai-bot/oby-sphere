@@ -37,9 +37,10 @@ describe('what a Sphere says without a key', () => {
     }
     throw new Error('the relay did not start');
   });
-  after(() => {
-    relay?.kill();
-    fs.rmSync(dir, { recursive: true, force: true });
+  after(async () => {
+    // the relay gone first, so its last writes don't race the folder's removal
+    if (relay && relay.exitCode === null && relay.signalCode === null) { const gone = new Promise((r) => relay.once('exit', r)); relay.kill(); await gone; }
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
   test('/healthz says only that the relay is up', async () => {

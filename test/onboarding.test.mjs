@@ -216,97 +216,12 @@ function run(names, call, given = {}, consts = []) {
 const PICTURES = SCRIPT.slice(SCRIPT.indexOf('// ---------------------------------------------------------------- pictures:'), SCRIPT.indexOf('// ---------------------------------------------------------------- the guided setup'));
 const SC_CONSTS = [...PICTURES.matchAll(/\n {2}const ((?:sc|SC_)\w*) = /g)].map((m) => m[1]);
 const SC_FNS = [...PICTURES.matchAll(/\n {2}function (sc\w+)\(/g)].map((m) => m[1]);
-const LOOK = ['ROCK', 'LOOK_COLORS', 'LOOK_EYES', 'LOOK_WORDS', 'AVATAR_COLORS', 'djb2', 'obyPic', 'lookBody', 'lookSpec'];
+const LOOK = ['ROCK', 'LOOK_COLORS', 'LOOK_EYES', 'LOOK_WORDS', 'AVATAR_COLORS', 'djb2', 'obyPic', 'lookBody'];
 const PICS = ['lookOf', 'rockOf', 'lookColorOf'];
 const JADE = { color: 'mint', eyes: 'happy', stone: 'jade', tone: 1, shape: 'egg', cover: 'moss', top: 'sprout', seed: 'k3f9' };
 
-describe('the invite link, opened in a browser: a welcome', () => {
-  const invite = ['insecureFlag']; // inviteLinkOf (Invite member's, tested there) is given
-  const sphere = { name: 'Rock Garden', publicUrl: 'https://sphere.example', policy: { sealed: true } };
-
-  test('the first visit by an invite link lands on it, once; members never see it', () => {
-    assert.match(SCRIPT, /\n {2}if \(hashKey && !hp\.get\('page'\) && !store\.get\(WELCOMED\)\) \{ S\.mode = 'console'; S\.page = 'welcome'; \}\n/);
-    assert.match(fnSource('renderPage'), /else if \(p === 'welcome' && !CONSOLE\) \{\n\s+store\.set\(WELCOMED, '1'\);/);
-    assert.match(fnSource('renderNav'), /\(k !== 'welcome' \|\| !CONSOLE\)/);
-    assert.match(constSource('NAV'), /\['welcome', 'Join', null, 'you'\]/);
-    // "You're watching": someone watching is led here; a member invites
-    assert.match(fnSource('wire'), /\$\('#invite-2'\)\.onclick = \(\) => \(S\.me \? openInvite\(\) : setPage\('welcome'\)\);/);
-  });
-
-  test('what an Oby is, who’s here, a builder for theirs, and the two ways to set it up', () => {
-    const data = new Map();
-    const html = run(['pageWelcome', 'welHere', 'welLook', 'welSetupHtml', 'lookHtml', 'toneSwatch', 'ctlSegmented', 'head', ...SC_FNS, ...PICS, ...invite], 'pageWelcome()', {
-      S: { key: KEY, sphere, agents: new Map() }, CTL: { data }, CONSOLE: null, inviteLinkOf: (k) => `https://sphere.example/#key=${k}`,
-      members: () => [{ id: 'a_1', owner: 'Alice Test', name: 'alice', look: JADE }, { id: 'a_2', owner: 'Bob Test', name: 'bob' }],
-      obyOf: (a) => `${a.owner}’s Oby`, picture: (a) => `<span class="rock" data-who="${a.name}"></span>`,
-      store: { get: () => JSON.stringify(JADE), set: () => {} },
-    }, [...LOOK, 'LOOK_PARTS', 'ctlName', 'ctlSame', 'ctlAttrs', 'WEL', 'WELH', 'REPO', 'INSTALL_CMD', ...SC_CONSTS]);
-    assert.match(html, /<h1 class="page-title" tabindex="-1">Join Rock Garden<\/h1>/);
-    assert.match(html, /<div class="wel-crew" aria-hidden="true"><span class="rock" data-who="alice"><\/span><span class="rock" data-who="bob"><\/span><\/div><p class="wel-line">2 Obys are here: Alice Test’s Oby, Bob Test’s Oby\.<\/p>/);
-    assert.match(html, /<h2>What’s an Oby\?<\/h2>/);
-    // what an Oby is, in pictures: four scenes, each a picture with its caption
-    assert.match(html, /<div class="sc-car" id="wel-how">/);
-    assert.deepEqual([...html.matchAll(/<figcaption>([^<]+)<\/figcaption>/g)].map((m) => m[1]), ['Your Oby lives on your computer, and speaks for you.', 'Ask Bob’s Oby instead of Bob. Bob keeps working.', 'Bob’s Oby can check with Bob before it answers.', 'Obys ask other Obys, and bring the answer back.']);
-    assert.match(html, /<text class="dg-tx is-av"[^>]*>You<\/text>/, 'no name to go by yet: you, as You');
-    assert.match(html, /This Sphere seals messages: it passes them on, and can’t read what they say\./, 'a sealed Sphere says so');
-    // the builder: the rock this browser kept, with the welcome's own ids
-    assert.match(html, /<div id="wel-look">.*<span class="look-face" id="wel-look-face">/s);
-    assert.equal(plain(data.get('wel-look-stone')).value, 'jade');
-    assert.equal(plain(data.get('wel-look-tone')).value, 1);
-    assert.match(html, /id="wel-look-eyes" data-ctl="seg" role="radiogroup" aria-labelledby="wel-look-eyes-l">/);
-    assert.doesNotMatch(html, /id="you-look/);
-    assert.match(html, /This browser keeps it\./);
-    for (const id of [...html.matchAll(/aria-labelledby="([^"]+)"/g)].map((m) => m[1])) assert.ok(html.includes(`id="${id}"`), id);
-    // the two ways, and just watching
-    assert.match(html, /<h3>With Claude Code<\/h3>/);
-    assert.match(html, /<h3>In a terminal<\/h3>/);
-    assert.match(html, /<button class="set-button" type="button" data-wel-watch>Just watch for now<\/button>/);
-    assert.match(html, /anyone who has it can join and watch\. Keep it inside your team\./);
-  });
-
-  test('every command carries their link and their rock, each with its own Copy button', () => {
-    const WEL = { look: null, copies: [] };
-    const html = run(['welSetupHtml', 'welLook', ...PICS, ...invite], 'welSetupHtml()', {
-      S: { key: KEY, sphere }, CONSOLE: null, inviteLinkOf: (k) => `https://sphere.example/#key=${k}`, WEL,
-      store: { get: () => JSON.stringify(JADE), set: () => {} },
-    }, [...LOOK, 'REPO', 'INSTALL_CMD']);
-    const link = `https://sphere.example/#key=${KEY}`;
-    assert.deepEqual(plain(WEL.copies), [
-      '/plugin marketplace add obi-ai-bot/oby-sphere',
-      '/plugin install obysphere@obysphere',
-      `Join this Sphere: ${link} with the look jade.1.egg.moss.sprout.k3f9.happy`,
-      'curl -fsSL https://raw.githubusercontent.com/obi-ai-bot/oby-sphere/main/install.sh | sh',
-      `obysphere join "${link}" --name <handle> --owner "<Your Name>" --cwd <folder it may read> --look jade.1.egg.moss.sprout.k3f9.happy`,
-      'obysphere start',
-      'obysphere open',
-    ]);
-    assert.equal((html.match(/data-wel-copy="\d"/g) || []).length, 7);
-    assert.match(html, /aria-label="Copy: Join"/);
-    assert.doesNotMatch(html, /<pre[^>]*tabindex/, 'the Copy buttons are the stops');
-    // http on another machine: the join says --insecure, as Invite member's does
-    const WEL2 = { look: null, copies: [] };
-    run(['welSetupHtml', 'welLook', ...PICS, ...invite], 'welSetupHtml()', {
-      S: { key: KEY, sphere }, CONSOLE: null, inviteLinkOf: (k) => `http://10.0.0.5:4848/#key=${k}`, WEL: WEL2,
-      store: { get: () => JSON.stringify(JADE), set: () => {} },
-    }, [...LOOK, 'REPO', 'INSTALL_CMD']);
-    assert.ok(WEL2.copies.includes(`obysphere join "http://10.0.0.5:4848/#key=${KEY}" --insecure --name <handle> --owner "<Your Name>" --cwd <folder it may read> --look jade.1.egg.moss.sprout.k3f9.happy`));
-  });
-
-  test('no rock kept yet: one of its own; a pick changes the rock and the commands, and this browser keeps it', () => {
-    const kept = [];
-    const out = run(['welLook', 'welPick', ...PICS], '(() => { const first = welLook(); welPick({ stone: "lava", tone: 2 }); welPick({ eyes: "sleepy" }); return { first, now: welLook() }; })()', {
-      WEL: { look: null, copies: [] }, store: { get: () => null, set: (k, v) => kept.push([k, v]) },
-      paintLook: () => {}, document: { getElementById: () => null },
-    }, LOOK);
-    const { first, now } = plain(out);
-    assert.ok(Object.hasOwn(JSON.parse(JSON.stringify(run([], 'ROCK.STONES', {}, ['ROCK']))), first.rock.stone), 'a rock of its own');
-    assert.deepEqual({ ...now.rock, seed: '' }, { ...first.rock, stone: 'lava', tone: 2, seed: '' });
-    assert.equal(now.eyes, 'sleepy');
-    assert.equal(now.color, 'lemon', 'the colour of its new stone, for older consoles');
-    assert.deepEqual(kept.at(-1)[0], 'obysphere.look');
-    assert.deepEqual(JSON.parse(kept.at(-1)[1]), { color: 'lemon', eyes: 'sleepy', ...now.rock });
-  });
-});
+// the invite link opened in a browser lands on the Sphere's front door (public/sphere.html, #193):
+// test/front-door.test.mjs
 
 describe('your console welcomes you on Overview', () => {
   const card = (me, others = [], seen = null) => run(['consoleWelcome', 'consoleWelcomeHtml', ...PICS], 'consoleWelcome()', {
