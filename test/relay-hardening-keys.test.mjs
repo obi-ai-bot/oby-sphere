@@ -77,25 +77,21 @@ describe('on the fs store with SPHERE_KEY set', () => {
   });
 
   test('a Sphere from before keeps its key silently when SPHERE_KEY is the same, and takes a different one as before, audited', async () => {
-    const dir = path.join(T.dir, 'older');
-    let R = await relay({ SPHERE_DATA: dir }, { tmp: T.dir, procs });
-    await R.stop();
     // as an older relay wrote it: no record of which SPHERE_KEY was applied (nor of the values this
-    // version applied, which it keeps from its first start: S3-R3-CHAINS-01)
-    const file = path.join(dir, 'sphere.json');
-    const snap = JSON.parse(fs.readFileSync(file, 'utf8'));
-    delete snap.sphere.envKeyHash;
-    delete snap.sphere.envKeyHashes;
-    assert.equal(snap.sphere.keyHash, sha(KEY));
-    fs.writeFileSync(file, JSON.stringify(snap), { mode: 0o600 });
-    R = await relay({ SPHERE_DATA: dir }, { tmp: T.dir, procs });
+    // version applied, which it keeps from its first start: S3-R3-CHAINS-01), and its hashes bare
+    // (keyed at the first start of this version: credhash.test.mjs)
+    const older = (dir, keyHash) => {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(dir, 'sphere.json'), JSON.stringify({ sphere: { name: 'Older', keyHash, adminKeyHash: sha(ADMIN), createdAt: new Date().toISOString() } }), { mode: 0o600 });
+    };
+    let dir = path.join(T.dir, 'older');
+    older(dir, sha(KEY));
+    let R = await relay({ SPHERE_DATA: dir }, { tmp: T.dir, procs });
     assert.equal(await opens(R.base, KEY), 200);
     assert.equal((await rotations(R.base)).length, 0, 'the same key: no event');
     await R.stop();
-    delete snap.sphere.envKeyHash;
-    delete snap.sphere.envKeyHashes;
-    snap.sphere.keyHash = sha('a-key-rotated-before-the-upgrade-0123');
-    fs.writeFileSync(file, JSON.stringify(snap), { mode: 0o600 });
+    dir = path.join(T.dir, 'older-rotated');
+    older(dir, sha('a-key-rotated-before-the-upgrade-0123'));
     R = await relay({ SPHERE_DATA: dir }, { tmp: T.dir, procs });
     assert.equal(await opens(R.base, KEY), 200, 'SPHERE_KEY wins, as it did before');
     assert.equal((await rotations(R.base)).length, 1, 'and that is audited');

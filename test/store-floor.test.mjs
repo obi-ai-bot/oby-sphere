@@ -140,7 +140,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       assert.equal(again.how, 'exited', `a ${THIS} relay started on a store that takes 99.0 or later`);
       assert.notEqual(await again.exited, 0, 'it stops with an error');
       assert.match(again.errs(), /takes relays of 99\.0 or later/, 'it says which relays the store takes');
-      assert.match(again.errs(), /this one is 0\.6/, 'and which version it is');
+      assert.match(again.errs(), /this one is 0\.6\.2\b/, 'and which version it is');
       assert.match(again.errs(), /DEPLOY\.md/, 'and where to read what to do');
       assert.deepEqual(s.held(), before, 'it changed nothing in the store');
     });
@@ -154,7 +154,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       await old.stop();
       assert.deepEqual(s.floors(), [], 'a store 0.6.1 wrote has no floor');
       const now = await relay(s.env, { tmp: s.t.dir, procs });
-      assert.equal(highest(s.floors()), '0.6', 'the store takes relays of 0.6 or later');
+      assert.equal(highest(s.floors()), '0.6.2', 'the store takes relays of 0.6.2 or later (credential hashes keyed: credhash.test.mjs)');
       assert.equal((await call(now.base, 'GET', '/api/agents', { admin: ADMIN })).agents.filter((a) => a.name === 'alice').length, 1, 'and its Sphere is as it was');
       await now.stop();
       if (kind === 'fs') assert.equal(fs.statSync(path.join(s.dir, 'floor.json')).mode & 0o777, 0o600, 'only the relay reads it');
@@ -165,7 +165,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
         await s.raise('0.5');
       }
       const next = await relay(s.env, { tmp: s.t.dir, procs });
-      assert.equal(highest(s.floors()), '0.6', 'raised to 0.6');
+      assert.equal(highest(s.floors()), '0.6.2', 'raised to 0.6.2');
       await next.stop();
     });
 
@@ -176,10 +176,11 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       const s = await stores[kind](`held-${kind}`);
       const first = await relay(s.env, { tmp: s.t.dir, procs });
       await first.stop();
-      assert.equal(highest(s.floors()), '0.6');
+      assert.equal(highest(s.floors()), '0.6.2');
       await s.raise('99.0'); // a newer relay's raise
       const old = await relayOf(released('v0.6.1', s.t.dir), s.env, s.t.dir); // it starts: it doesn't read the floor
-      assert.equal((await call(old.base, 'POST', '/api/join', { key: KEY, body: { name: 'bob', owner: 'Bob Test' } })).status, 200);
+      // it writes (an invite; it can't read the keyed hashes this relay stores, so the join key opens nothing there)
+      assert.equal((await call(old.base, 'POST', '/api/admin/invites', { admin: ADMIN, body: {} })).status, 200);
       await old.stop();
       assert.equal(highest(s.floors()), '99.0', 'the floor is still there');
       const again = await start(s.env, s.t.dir);

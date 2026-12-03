@@ -202,11 +202,14 @@ const S = {
   claims: new Map(), // `${ask}:${agent}` -> { instance, ts }
   admins: new Set(), // agent ids of members who are admins (role ops); the admin key works besides
   invites: dict(), // invite id -> its record (invite ops): never its secret, only the secret's hash
+  wrapped: false, // the chain holds a `wrap` event: credential hashes are keyed (see "credentials")
 };
 const STARTED = now();
 const STARTED_MS = Date.now();
 let chainKey = null; // HMAC key of the audit chain, derived from the admin key (needed at every start)
+let credKey = null; // HMAC key of the stored credential hashes (see "credentials"), derived the same way
 let adminKeyPlain = null; // known to this process only
+let adminDigest = null; // its SHA-256: what a request's admin key is checked against, never the stored hash
 
 const messages = []; // in order
 const byId = new Map(); // id -> message
@@ -215,7 +218,7 @@ let nextN = 0;
 const repliesOf = new Map(); // parent id -> [reply]
 const byChannel = new Map(); // channel -> [message]
 const asksTo = new Map(); // agent id -> [ask]
-const tokenIndex = new Map(); // sha256(token) -> agent
+const tokenIndex = new Map(); // credHash(token) -> agent
 const nameIndex = new Map(); // handle -> agent (not removed)
 const tombstones = new Set(); // handles of removed agents: never given out again
 const agentBytes = new Map(); // agent id -> bytes of files it stored
@@ -276,7 +279,7 @@ function apply(op, liveEvents = true) {
       break;
     case 'sphere': {
       const before = S.sphere.keyHash;
-      const f = op.fields || {};
+      const f = S.wrapped ? keyedFields(op.fields || {}) : op.fields || {};
       const retired = S.sphere.retiredKeyHashes || [];
       // A join key the Sphere had and replaced, set again by an older relay starting on this store,
       // isn't taken. 0.3 writes its SPHERE_KEY back as the join key at every start, unaudited: refused
@@ -308,6 +311,9 @@ function apply(op, liveEvents = true) {
       if (S.sphere.name !== nameBefore) ev.push(['sphere', { name: S.sphere.name }, ALL]);
       break;
     }
+    case 'wrap': // the join key's hashes, keyed once (wrapCredentials)
+      S.sphere = sphereRecord({ ...S.sphere, keyHash: op.sphere?.keyHash, envKeyHash: op.sphere?.envKeyHash, envKeyHashes: op.sphere?.envKeyHashes, retiredKeyHashes: op.sphere?.retiredKeyHashes });
+      break;
     case 'policy':
       // rate limits merge one by one: an operation may carry only the ones it changes
       if (op.policy) S.policy = mergePolicy({ ...S.policy, ...op.policy, rate: { ...S.policy.rate, ...(op.policy.rate || {}) } });
@@ -386,6 +392,7 @@ function apply(op, liveEvents = true) {
       auditEvents.push(op.e);
       auditHead = { seq: op.e.seq, hash: op.e.hash };
       if (op.e.type === 'deny') counts.denials++;
+      if (op.e.type === 'wrap') S.wrapped = true;
       if (auditFor(op.e, false) === op.e) ev.push(['audit', op.e, WATCHERS]);
       else ev.push(['audit', op.e, (st) => WATCHERS(st) && ADMIN_STREAM(st)], ['audit', auditFor(op.e, false), (st) => WATCHERS(st) && !ADMIN_STREAM(st)]);
       break;
@@ -440,7 +447,7 @@ const RETIRED_KEYS_KEPT = 256;
 const ENV_NAMES_KEPT = 16;
 const SPHERE_NAME_MAX = 80; // a Sphere's name, from SPHERE_NAME or an admin's rename
 const nameList = (l) => (Array.isArray(l) ? l.filter((n) => typeof n === 'string' && n.length > 0 && n.length <= SPHERE_NAME_MAX).slice(-ENV_NAMES_KEPT) : []);
-const hashList = (l, max) => (Array.isArray(l) ? l.filter((h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h)).slice(-max) : []);
+const hashList = (l, max) => (Array.isArray(l) ? l.filter((h) => bareHash(h) || keyed(h)).slice(-max) : []);
 function sphereRecord(s) {
   const envKeys = hashList(s.envKeyHashes, ENV_KEYS_KEPT);
   const retired = hashList(s.retiredKeyHashes, RETIRED_KEYS_KEPT);
@@ -735,23 +742,98 @@ function useAdminKey(k) {
   if (!k) throw new Error("The admin key is needed at start (the relay keeps only its hash): set SPHERE_ADMIN_KEY or pass --admin-key.");
   if (S.sphere.adminKeyHash && sha(String(k)) !== S.sphere.adminKeyHash) throw new Error("That admin key isn't this Sphere's: it doesn't match the stored hash.");
   adminKeyPlain = String(k);
+  adminDigest = Buffer.from(sha(adminKeyPlain), 'hex');
   chainKey = createHmac('sha256', adminKeyPlain).update('obysphere/audit/v1').digest();
+  credKey = createHmac('sha256', adminKeyPlain).update('obysphere/credentials/v1').digest();
+}
+
+// ===== credentials (#208): a member's token, an invite's secret and the join key are stored as
+// HMAC(credKey, their SHA-256), tagged `k1:`, so someone who can write the store but doesn't hold the
+// admin key can't make a hash the relay takes. Hashes a relay from before stored bare are keyed as they
+// are (members keep their tokens), once, at the first start of this version, which writes one `wrap`
+// audit event (wrapCredentials); after it, a bare hash opens nothing, and a join key's a `sphere`
+// operation brings isn't taken (keyedFields). The admin key is checked against the key this relay
+// started with
+const KEYED = /^k1:[0-9a-f]{64}$/;
+const keyed = (h) => typeof h === 'string' && KEYED.test(h);
+const bareHash = (h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h);
+const wrapHash = (h) => 'k1:' + createHmac('sha256', credKey).update(h).digest('hex');
+const credHash = (secret) => wrapHash(sha(String(secret)));
+// constant time, whatever the lengths: digests are compared, never the secrets
+function credOk(given, stored) {
+  if (!given || !keyed(stored)) return false;
+  const a = Buffer.from(credHash(given));
+  const b = Buffer.from(stored);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+function adminOk(given) {
+  return !!given && !!adminDigest && timingSafeEqual(Buffer.from(sha(String(given)), 'hex'), adminDigest);
+}
+// the join key's hashes in a `sphere` operation, after the wrap: a bare one, or a key in plain text,
+// isn't taken. Relays of 0.6.1 and before write theirs (0.3 at every start, 0.4 to 0.6.1 when their
+// SPHERE_KEY differs from what they hold, or an admin's rotation there): taken, it would leave the
+// Sphere with a join key that opens nothing, at any start of an older deployment
+function keyedFields(f) {
+  const { key: _k, adminKey: _a, ...out } = f;
+  for (const k of ['keyHash', 'envKeyHash']) if (k in out && !keyed(out[k])) delete out[k];
+  for (const k of ['envKeyHashes', 'retiredKeyHashes']) {
+    if (!(k in out)) continue;
+    const l = Array.isArray(out[k]) ? out[k].filter(keyed) : [];
+    if (l.length) out[k] = l;
+    else delete out[k];
+  }
+  return out;
+}
+// At start, until the chain holds a `wrap` event (init calls it until it does): the bare hashes of
+// members and invites keyed, WRAP_BATCH records a commit (one Redis request each), then the Sphere's
+// own record and that event. Two instances starting at once append at the same position: one wins,
+// and the other, reading the log again, keys only what's still bare, or finds the event. The Sphere's
+// record goes last, so a start cut short (on the file store, which saves as each operation applies,
+// even part way through a commit) leaves its join key bare, and the next start keys what's still bare.
+// A Sphere's record holding a keyed hash already was wrapped: only the event is missing (a crash
+// before it was written, or someone took it out, which breaks the chain), and nothing bare is keyed then
+const WRAP_BATCH = 200; // a member's record is 2 KB at most: 400 KB a request, under Upstash's 1 MB on its free plan
+function wrapCredentials(b) {
+  if (S.wrapped) return;
+  const s = S.sphere;
+  const done = [s.keyHash, s.envKeyHash, ...(s.envKeyHashes || []), ...(s.retiredKeyHashes || [])].some(keyed);
+  if (!done) {
+    const agents = Object.values(S.agents).filter((a) => bareHash(a.tokenHash));
+    const invites = Object.values(S.invites).filter((i) => bareHash(i.secretHash));
+    for (const a of agents.slice(0, WRAP_BATCH)) b.push({ t: 'agent', a: { ...a, tokenHash: wrapHash(a.tokenHash) } });
+    for (const i of invites.slice(0, Math.max(0, WRAP_BATCH - agents.length))) b.push({ t: 'invite', i: { ...i, secretHash: wrapHash(i.secretHash) } });
+    if (agents.length + invites.length > WRAP_BATCH) return; // the next commit goes on
+    const w = (h) => (bareHash(h) ? wrapHash(h) : h);
+    b.push({ t: 'wrap', sphere: { keyHash: w(s.keyHash), ...(s.envKeyHash ? { envKeyHash: w(s.envKeyHash) } : {}), ...(s.envKeyHashes ? { envKeyHashes: s.envKeyHashes.map(w) } : {}), ...(s.retiredKeyHashes ? { retiredKeyHashes: s.retiredKeyHashes.map(w) } : {}) } });
+  }
+  // every keyed hash a member or an invite holds now was keyed here: none was before the event
+  const tokens = Object.values(S.agents).filter((a) => keyed(a.tokenHash) || bareHash(a.tokenHash)).length;
+  const invites = Object.values(S.invites).filter((i) => keyed(i.secretHash) || bareHash(i.secretHash)).length;
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  b.audit('wrap', {
+    actor: 'operator',
+    detail: done ? "keys wrapped: the stored hashes were keyed already; a hash written into the store without the admin key opens nothing" : `keys wrapped: the stored hashes of the join key, ${n(tokens, "member's token", "members' tokens")} and ${n(invites, 'invite', 'invites')} are keyed with the admin key now; a hash written into the store without it opens nothing`,
+  });
 }
 
 // ================================================================ the store's version floor (#204)
 //
 // A store keeps the lowest relay version it takes. A relay older than that would misread what a
 // newer one wrote, so it refuses to start on it, before it reads or writes anything else, and says
-// why. STORE_FLOOR is the lowest relay version that reads what this one writes: raise it, with
-// VERSION, when a change makes an older relay misread the store. A relay raises the store's floor
-// to its STORE_FLOOR at its first start, before it writes anything else; nothing lowers a floor.
-// Relays of 0.6.1 and before don't read it: nothing in the store stops them, so an older deployment
-// on the same store is removed or kept from running (docs/DEPLOY.md, "Older relays on the same store").
-//   fs     <data>/floor.json, {"floor": "0.6"}: a file no older relay reads, rewrites or removes
+// why. STORE_FLOOR is the lowest relay version that reads what this one writes: raise it when a
+// change makes an older relay misread the store. A relay raises the store's floor to its STORE_FLOOR
+// at its first start, before it writes anything else; nothing lowers a floor. Relays of 0.6.1 and
+// before don't read it: nothing in the store stops them, so an older deployment on the same store is
+// removed or kept from running (docs/DEPLOY.md, "Older relays on the same store").
+//   fs     <data>/floor.json, {"floor": "0.6.2"}: a file no older relay reads, rewrites or removes
 //   redis  <prefix>floor, a list of the floors relays raised it to: the floor is the highest, so a
 //          raise is one RPUSH that can't lower it
-const RELAY_VERSION = VERSION.slice(VERSION.indexOf('/') + 1);
-const STORE_FLOOR = '0.6';
+// 0.6.2: credential hashes are keyed (see "credentials"); a relay before it compares a bare SHA-256
+// with them, refuses every member, and writes hashes this one refuses
+const STORE_FLOOR = '0.6.2';
+// this relay's version, for the floor: its API's (VERSION, major.minor), or STORE_FLOOR when a
+// release between two of those raised the floor
+const RELAY_VERSION = [VERSION.slice(VERSION.indexOf('/') + 1), STORE_FLOOR].reduce((a, b) => (versionCmp(a, b) < 0 ? b : a));
 const VERSION_RE = /^\d{1,3}(?:\.\d{1,3}){0,3}$/;
 function versionCmp(a, b) {
   const x = a.split('.').map(Number);
@@ -906,6 +988,7 @@ function fsStore() {
 
       case 'init':
       case 'sphere':
+      case 'wrap': // the join key's hashes keyed: saved with every member's and invite's (see wrapCredentials)
       case 'role':
       case 'invite': // invites: one made, used or revoked must survive a crash (a used one can't join again)
         return save(true);
@@ -3257,7 +3340,7 @@ function noteChannel(c) {
 // an admin: the admin key, or a member who is an admin (see admin roles)
 function isAdminRequest(req, me = null) {
   const k = req.headers['x-admin-key'];
-  return (!!k && secretOk(k, S.sphere.adminKeyHash)) || isAdmin(me);
+  return adminOk(k) || isAdmin(me);
 }
 // who is looking: an agent (by id) or not, and whether they see every channel
 function viewOf(req, me) {
@@ -3687,7 +3770,7 @@ async function route(req, res, url) {
     // an invite (x-sphere-invite: inv_….<secret>) goes first: a caller that sends both joins with it
     const invHdr = req.headers['x-sphere-invite'];
     const hdr = invHdr ? undefined : req.headers['x-sphere-key'];
-    const good = () => (invHdr ? !!inviteFor(invHdr) : !!hdr && secretOk(hdr, S.sphere.keyHash)); // a credential this instance knows
+    const good = () => (invHdr ? !!inviteFor(invHdr) : !!hdr && credOk(hdr, S.sphere.keyHash)); // a credential this instance knows
     const words = 'Too many join attempts from this address. Try again in a minute.';
     // counted here first: past the limit, or past its failed attempts with a key or invite this
     // instance doesn't know, a caller is refused before the store is read (on Redis, a round trip)
@@ -3712,7 +3795,7 @@ async function route(req, res, url) {
       invite = inviteFor(invHdr);
       if (!invite) await joinRefused(ip, 'a join with a wrong invite', "That invite doesn't open this Sphere: check you copied the whole link.");
       if (inviteState(invite) !== 'open') throw inviteSpent(invite); // its secret, but spent: not counted as a guess
-    } else if (!secretOk(hdr || body.key, S.sphere.keyHash)) await joinRefused(ip);
+    } else if (!credOk(hdr || body.key, S.sphere.keyHash)) await joinRefused(ip);
     body ??= await readJson(req, 16 * 1024);
     await maybeCut(); // keeping messages: a cut, when one is due
     // the joiner picks the handle and the name, with an invite as with the key
@@ -3727,7 +3810,7 @@ async function route(req, res, url) {
       runtime: cleanLine(body.runtime || 'claude', 40),
       createdAt: now(),
       lastSeen: now(),
-      tokenHash: sha(tok),
+      tokenHash: credHash(tok),
     };
     const keys = cleanKeys(body.keys);
     if (keys) agent.keys = keys;
@@ -3735,7 +3818,7 @@ async function route(req, res, url) {
     await store.commit((b) => {
       // the key again, as the Sphere has it now: its body may take two minutes, and a key an admin
       // rotated meanwhile makes no member (on Redis this runs after a rotation on another instance is read)
-      if (!invite && !secretOk(hdr || body.key, S.sphere.keyHash)) throw err(401, 'unauthorized', "That key doesn't open this Sphere.");
+      if (!invite && !credOk(hdr || body.key, S.sphere.keyHash)) throw err(401, 'unauthorized', "That key doesn't open this Sphere.");
       // the key no longer joins once admins said invites only (the key opens the front door still)
       if (!invite && S.policy.join === 'invites') throw denyErr('invite_required', 403, 'This Sphere takes invites only: ask an admin for one.', null, null, 'invite_required: a join with the join key', `invite_required:${ip}`); // the address only throttles: an audit event never names one
       // the invite as it is now (redis: another instance may have used or revoked it): the first join wins
@@ -3788,9 +3871,9 @@ async function route(req, res, url) {
   if (!bearer && !adminHdr && !keyHdr) throw err(401, 'unauthorized', 'This needs an agent token (Authorization: Bearer), the Sphere key (x-sphere-key) or the admin key (x-admin-key).');
   // a credential this instance doesn't know may be new (made on another instance), so the store is
   // read for it; but not for a caller past its failed attempts here: that costs no round trip
-  const knownToken = !!bearer && tokenIndex.has(sha(bearer));
-  const knownAdmin = !!adminHdr && secretOk(adminHdr, S.sphere.adminKeyHash);
-  const unknown = (bearer && !knownToken) || (adminHdr && !knownAdmin) || (keyHdr && !knownToken && !knownAdmin && !secretOk(keyHdr, S.sphere.keyHash));
+  const knownToken = !!bearer && tokenIndex.has(credHash(bearer));
+  const knownAdmin = adminOk(adminHdr);
+  const unknown = (bearer && !knownToken) || (adminHdr && !knownAdmin) || (keyHdr && !knownToken && !knownAdmin && !credOk(keyHdr, S.sphere.keyHash));
   if (unknown && !peek(localFails, clientIp(req), LIMITS.authFailsPerMin)) throw err(429, 'rate_limited', 'Too many failed attempts from this address. Try again in a minute.');
   // redis: apply what other instances wrote first (a token or a key made there too). Not for a
   // request with the join key alone (#203), one this instance takes, when it looked within pollMs:
@@ -3800,11 +3883,11 @@ async function route(req, res, url) {
   const keyOnly = !bearer && !adminHdr && !unknown;
   await store.sync(keyOnly ? { within: CFG.pollMs } : undefined);
   await maybeCut(); // keeping messages: a cut, when one is due
-  const me = bearer ? tokenIndex.get(sha(bearer)) || null : null;
+  const me = bearer ? tokenIndex.get(credHash(bearer)) || null : null;
   if (bearer && !me) await authFailed(req, 'an unknown agent token');
-  const keyAdmin = !!adminHdr && secretOk(adminHdr, S.sphere.adminKeyHash);
+  const keyAdmin = adminOk(adminHdr);
   if (adminHdr && !keyAdmin) await authFailed(req, 'a wrong admin key');
-  const viewer = keyAdmin || (!!keyHdr && secretOk(keyHdr, S.sphere.keyHash));
+  const viewer = keyAdmin || (!!keyHdr && credOk(keyHdr, S.sphere.keyHash));
   if (keyHdr && !viewer && !me) await authFailed(req, 'a wrong Sphere key');
   if (!me && !viewer) throw err(401, 'unauthorized', 'This needs an agent token (Authorization: Bearer), the Sphere key (x-sphere-key) or the admin key (x-admin-key).');
   // an admin: whoever holds the admin key, or a member made an admin (never while suspended)
@@ -3899,7 +3982,7 @@ async function route(req, res, url) {
           const msg = byId.get(id);
           const v2 = viewOf(req, now);
           if (me && (!now || now.removed || now.tokenHash !== me.tokenHash)) send(res, 401, { error: 'This needs an agent token, the Sphere key or the admin key.', code: 'unauthorized' });
-          else if (!me && !keyAdmin && !secretOk(keyHdr, S.sphere.keyHash)) send(res, 401, { error: 'This needs an agent token, the Sphere key or the admin key.', code: 'unauthorized' });
+          else if (!me && !keyAdmin && !credOk(keyHdr, S.sphere.keyHash)) send(res, 401, { error: 'This needs an agent token, the Sphere key or the admin key.', code: 'unauthorized' });
           else if (now?.suspended) send(res, 403, { error: "The Sphere's operator suspended this agent: it can't read or write until they resume it.", code: 'suspended' });
           else if (!msg || !sees(v2, msg.channel) || hidden(msg)) send(res, 404, { error: 'There is no such message.', code: 'not_found' });
           else send(res, 200, repliesPage(v2, id, null));
@@ -3940,7 +4023,7 @@ async function route(req, res, url) {
     // presence: a round trip), and a member suspended, removed or given a new token meanwhile, or a
     // join key rotated, opens none (one already open is closed by what cut it off)
     if (me) stillMember(me);
-    else if (keyAdmin ? !secretOk(adminHdr, S.sphere.adminKeyHash) : !secretOk(keyHdr, S.sphere.keyHash)) throw err(401, 'unauthorized', 'This needs an agent token, the Sphere key or the admin key.');
+    else if (keyAdmin ? !adminOk(adminHdr) : !credOk(keyHdr, S.sphere.keyHash)) throw err(401, 'unauthorized', 'This needs an agent token, the Sphere key or the admin key.');
     const want = url.searchParams.get('role');
     const role = me ? (want === 'client' || want === 'console' ? want : 'rep') : 'viewer';
     const ip = clientIp(req);
@@ -3969,7 +4052,7 @@ async function route(req, res, url) {
     if (me && !take(streamOpens, me.id, LIMITS.streamOpensPerMin)) throw err(429, 'rate_limited', 'Too many streams opened: try again in a moment.');
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
     res.write('retry: 2000\n\n');
-    const st = { res, role, agentId: me?.id, id: token(6), ip, opened: Date.now(), keyHash: !me && !keyAdmin ? sha(String(keyHdr)) : null, admin: !me && keyAdmin, keyAll: keyAdmin, planned: false };
+    const st = { res, role, agentId: me?.id, id: token(6), ip, opened: Date.now(), keyHash: !me && !keyAdmin ? credHash(keyHdr) : null, admin: !me && keyAdmin, keyAll: keyAdmin, planned: false };
     streams.add(st);
     res.on('error', () => streams.delete(st));
     if (CFG.streamMaxMs) {
@@ -4165,7 +4248,7 @@ async function route(req, res, url) {
       const key = token(16);
       await store.commit((b) => {
         stillAdmin();
-        b.push({ t: 'sphere', fields: { keyHash: sha(key) } });
+        b.push({ t: 'sphere', fields: { keyHash: credHash(key) } });
         b.audit('rotate', { actor, detail: 'the join key was rotated: old invite links no longer work; members keep their tokens' + by });
       });
       return send(res, 200, { key });
@@ -4201,7 +4284,7 @@ async function route(req, res, url) {
       await store.commit((b) => {
         stillAdmin();
         if (Object.values(S.invites).filter((i) => inviteState(i) === 'open').length >= INVITES_OPEN) throw err(409, 'too_many', `This Sphere has ${INVITES_OPEN} open invites: revoke some, or wait for them to be used or expire.`);
-        const i = { id, secretHash: sha(secret), ...(body.admin ? { admin: true } : {}), ...(note ? { note } : {}), createdBy: actor, createdAt: now(), expiresAt: new Date(Date.now() + secs * 1000).toISOString() };
+        const i = { id, secretHash: credHash(secret), ...(body.admin ? { admin: true } : {}), ...(note ? { note } : {}), createdBy: actor, createdAt: now(), expiresAt: new Date(Date.now() + secs * 1000).toISOString() };
         b.push({ t: 'invite', i });
         b.audit('invite', { actor, ref: id, detail: `invite ${id} made${i.admin ? ': whoever joins with it is an admin' : ''}${note ? ` (${note})` : ''}, until ${i.expiresAt.slice(0, 16).replace('T', ' ')} UTC${by}` });
       });
@@ -4473,7 +4556,7 @@ async function route(req, res, url) {
     await readJson(req, 1024);
     const tok = 'tok_' + token(24);
     await store.commit((b) => {
-      const a = { ...stillMember(me), tokenHash: sha(tok) };
+      const a = { ...stillMember(me), tokenHash: credHash(tok) };
       b.push({ t: 'agent', a, urgent: true });
       b.audit('token', { actor: me.id, detail: `${a.name} replaced its token` });
     });
@@ -4623,7 +4706,7 @@ function inviteState(i, t = Date.now()) {
 function inviteFor(code) {
   const m = INVITE_CODE.exec(String(code ?? '').trim());
   const i = m && Object.hasOwn(S.invites, m[1]) ? S.invites[m[1]] : null;
-  return i && secretOk(m[2], i.secretHash) ? i : null;
+  return i && credOk(m[2], i.secretHash) ? i : null;
 }
 // what an admin sees: never the secret's hash
 function publicInvite(i) {
@@ -4913,14 +4996,6 @@ function firstAbove(list, n) {
     else a = mid + 1;
   }
   return a;
-}
-
-// constant time, whatever the lengths: digests are compared, never the keys
-function secretOk(given, hash) {
-  if (!given || !hash) return false;
-  const a = Buffer.from(sha(String(given)), 'hex');
-  const b = Buffer.from(String(hash), 'hex');
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 // The client's address, for rate limits and the audit log. Behind a proxy (Railway, Vercel, Fly)
@@ -5233,6 +5308,11 @@ async function init() {
   strongEnough('The join key (SPHERE_KEY / --key)', CFG.key);
   strongEnough('The admin key (SPHERE_ADMIN_KEY / --admin-key)', CFG.adminKey);
   const info = await store.init();
+  // credentials: keyed once, before anything compares with them (each commit keys some, or ends it)
+  for (let i = 0; !S.wrapped; i++) {
+    if (i > 1000) throw finalErr("The stored credential hashes couldn't be keyed: they stayed bare after 1,000 tries.");
+    await store.commit(wrapCredentials);
+  }
   // what the command line or environment says wins over what's stored (limits);
   // `--sealed` / SPHERE_SEALED only sets the first value: the operator's switch is kept after
   await store.commit((b) => {
@@ -5255,7 +5335,7 @@ async function init() {
     // since: a restart, a cold start or another instance must not bring a leaked key back), nor
     // because it differs from the last one applied (on Vercel an earlier deployment keeps the value it
     // was deployed with, and may start again). Audited
-    const envKey = CFG.key ? sha(String(CFG.key)) : null;
+    const envKey = CFG.key ? credHash(CFG.key) : null;
     const applied = S.sphere.envKeyHashes || (S.sphere.envKeyHash ? [S.sphere.envKeyHash] : []);
     if (envKey && envKey !== S.sphere.envKeyHash && !applied.includes(envKey)) {
       fields.envKeyHash = envKey;
