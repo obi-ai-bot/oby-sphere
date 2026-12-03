@@ -202,6 +202,34 @@ describe('cleaning what members write takes time in line with its length', () =>
   });
 });
 
+// ---- S3-RELAY-04: GET /api/audit?limit=-1 returns the whole log, past the 1,000 cap
+//
+// auditPage takes `Math.min(1000, Number(limit) || 200)` and then `auditEvents.slice(-limit)`: a
+// negative limit passes the cap and turns into slice(1), every event but the first. The audit log
+// never expires, so a join-key holder makes the relay build and hold the Sphere's whole history in
+// one answer, as often as its read limit allows.
+describe('a read of the audit log is at most 1,000 events', () => {
+  const procs = new Set();
+  let R, m;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'audit'), SPHERE_WRITES_PER_MIN: '100000' }, { tmp: T.dir, procs });
+    m = await members(R.base, ['alice']);
+    for (let i = 0; i < 1010; i += 50) await Promise.all(Array.from({ length: 50 }, (_, j) => call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { text: `post ${i + j}` } })));
+  });
+  after(() => [...procs].forEach((p) => p.kill()));
+
+  // S3-RELAY-04
+  test('a negative limit, from a join-key holder, gets no more than 1,000 events', async () => {
+    const all = await call(R.base, 'GET', '/api/audit?limit=1000', { key: KEY });
+    assert.ok(all.total > 1000, `the log holds ${all.total} events`);
+    for (const limit of ['-1', '-5', '0.5', '-0.5', '-Infinity']) {
+      const a = await call(R.base, 'GET', `/api/audit?limit=${limit}`, { key: KEY });
+      assert.equal(a.status, 200);
+      assert.ok(a.events.length <= 1000, `limit=${limit} returned ${a.events.length} events`);
+    }
+  });
+});
+
 // ---- S3-RELAY-05: a request started before its member was removed, or its token replaced, still acts
 //
 // Credentials are checked once, when a request's headers arrive. A body may take up to two minutes

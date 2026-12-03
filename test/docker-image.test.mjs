@@ -442,14 +442,16 @@ describe('the release workflow publishes the image', () => {
 
   test('only on a v* tag, after the tests and the release, with packages: write for that job alone', () => {
     assert.deepEqual(wf.on, { push: { tags: ['v*'] } }, 'never on a pull request or a push to a branch');
-    assert.deepEqual(wf.permissions, { contents: 'write' }, "the release job's permissions are as they were");
-    assert.equal(wf.jobs.release.permissions, undefined);
+    assert.deepEqual(wf.permissions, { contents: 'read' }, 'a job reads, unless it says otherwise');
+    assert.equal(wf.jobs.test.permissions, undefined, 'the tests can only read');
+    assert.deepEqual(wf.jobs.release.permissions, { contents: 'write' }, 'only the release job writes the release');
+    assert.equal(wf.jobs.release.needs, 'test', 'the release, after the tests');
     assert.equal(read('.github/workflows/release.yml').match(/packages: write/g).length, 1, 'no other job writes packages');
     assert.deepEqual(job.permissions, { contents: 'read', packages: 'write' });
     assert.equal(job.needs, 'release', 'after the tests and the release');
+    assert.match(wf.jobs.test.steps.map((s) => s.run || '').join('\n'), /npm test/);
     const releaseRuns = wf.jobs.release.steps.map((s) => s.run || '').join('\n');
-    assert.match(releaseRuns, /npm test/);
-    assert.doesNotMatch(releaseRuns, /docker/);
+    assert.doesNotMatch(releaseRuns, /npm|docker/);
   });
 
   test('QEMU, Buildx, a login with GITHUB_TOKEN, and one push for linux/amd64 and linux/arm64', () => {

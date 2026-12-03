@@ -70,6 +70,18 @@ while [ $# -gt 0 ]; do
 done
 case "$channel" in stable|main) ;; *) fail "--channel is stable or main" ;; esac
 
+# ---- programs from PATH's full folders only, as obysphere and rep.mjs run them: never one in the
+# folder this runs in, or found through an empty, `.` or other relative entry (node_modules/.bin)
+full=""
+left="${PATH:-}:"
+while [ -n "$left" ]; do
+  d="${left%%:*}"
+  left="${left#*:}"
+  case "$d" in /*) full="${full:+$full:}$d" ;; esac
+done
+[ -n "$full" ] || fail "your PATH has no full folders (ones starting with /), so there's no node, curl or tar to run."
+PATH="$full"
+
 # ---- Node 22 or later
 if ! command -v node >/dev/null 2>&1; then
   fail "the Obysphere needs Node 22 or later, and there's no node on this computer.
@@ -88,7 +100,41 @@ fi
 # recursive downloads, and doesn't keep a single download's redirects on https.
 command -v curl >/dev/null 2>&1 || fail "this needs curl to download the Obysphere: it keeps every redirect on HTTPS, which wget can't promise. Install curl (on Debian or Ubuntu: sudo apt install curl), then run this again."
 if [ "$testing" = 1 ]; then protos='=https,http'; else protos='=https'; fi
-fetch() { curl -fsSL --proto "$protos" --proto-redir '=https' -o "$2" "$1"; }
+# GitHub over https and nothing else, redirects too (with the test variables, the test server and
+# nothing else), as obysphere update does
+from_github() {
+  if [ "$testing" = 1 ]; then
+    case "$1" in
+      http://127.0.0.1:*) p="${1#http://127.0.0.1:}" ;;
+      http://localhost:*) p="${1#http://localhost:}" ;;
+      *) return 1 ;;
+    esac
+    case "${p%%/*}" in ''|*[!0-9]*) return 1 ;; esac
+    return 0
+  fi
+  case "$1" in
+    https://github.com/*|https://api.github.com/*|https://codeload.github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*|https://github-releases.githubusercontent.com/*) return 0 ;;
+  esac
+  return 1
+}
+# GitHub sends a release's files on to where it keeps them: curl follows no redirect itself, and each
+# is checked before it's followed, at most 5. Cut off at 64 MB, as obysphere update does (the app is
+# far smaller).
+fetch() {
+  url="$1"
+  hops=0
+  while :; do
+    if ! from_github "$url"; then
+      p="${url#*://}"
+      printf 'obysphere install: refusing to download from %s: the app comes from GitHub only\n' "${url%%://*}://${p%%/*}" >&2
+      return 1
+    fi
+    url="$(curl -fsS --no-location --proto "$protos" --max-filesize 67108864 -w '%{redirect_url}' -o "$2" "$url")" || return 1
+    [ -n "$url" ] || return 0
+    hops=$((hops + 1))
+    [ "$hops" -le 5 ] || { printf 'obysphere install: the download was sent on too many times\n' >&2; return 1; }
+  done
+}
 if command -v shasum >/dev/null 2>&1; then
   sha256() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
 elif command -v sha256sum >/dev/null 2>&1; then

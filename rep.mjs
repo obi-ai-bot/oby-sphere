@@ -1011,25 +1011,26 @@ async function ui() {
     }
     keysOf.delete(id);
   };
-  // a verified message's file keys, with when it was sent (the page's reads and search's index both
-  // keep them here)
-  const keepKeys = (id, files, ts) => {
+  // a verified message's file keys (the page's reads and search's index both keep them here)
+  const keepKeys = (id, files) => {
     for (const f of files) {
       if (!fileKeys.has(f.id)) fileKeys.set(f.id, new Map());
-      fileKeys.get(f.id).set(id, { ...f, ts: String(ts ?? '') });
+      fileKeys.get(f.id).set(id, f);
     }
     keysOf.set(id, files.map((f) => f.id));
   };
-  // a file's keys, one per way the messages that name it give one, the earliest message's first (the
-  // one that sent it: another can attach a file only once it was sent), at most 3; null when none.
-  // The file opens only with one its bytes authenticate under (AES-GCM), so a member who names
-  // another's file with a key of her own takes nothing away, and nothing is opened with her key
-  const fileKeyOf = (id) => {
+  // a file's key: under a message the page names (shownWith), only the key that message gives, when
+  // it verifies and names the file (none: not opened); else the one every message that names it gives. Any member's
+  // own message verifies and may name a file it can see with a key of its own, so when two give
+  // different keys, the one the message it was first sent with gives (first, the relay's record, as
+  // sphere_get_file goes by), or 'conflict' and it isn't opened. A file is never opened behind its
+  // message with another message's key
+  const fileKeyOf = (id, shownWith = null, first = null) => {
     const by = fileKeys.get(id);
+    if (shownWith) return by?.get(shownWith) ?? null; // under a message, only that message's key
     if (!by?.size) return null;
-    const ways = new Map();
-    for (const f of [...by.values()].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0))) if (!ways.has(`${f.key}.${f.iv}.${f.tag}`)) ways.set(`${f.key}.${f.iv}.${f.tag}`, f);
-    return [...ways.values()].slice(0, 3);
+    const ways = new Set([...by.values()].map((f) => `${f.key}.${f.iv}.${f.tag}`));
+    return ways.size === 1 ? [...by.values()][0] : (first && by.get(first)) || 'conflict';
   };
   const pending = new Map(); // file id -> encrypted by this console, waiting for its message
   let agentsAt = 0;
@@ -1059,7 +1060,7 @@ async function ui() {
     const relayMeta = isMap(rest.meta) && Object.keys(rest.meta).length ? { relayMeta: rest.meta } : {};
     const o = sec.open(rest, amap);
     if (!o.readable) return { ...rest, ...named, text: '', meta: {}, ...relayMeta };
-    if (o.verified && o.files.length) keepKeys(rest.id, o.files, rest.ts);
+    if (o.verified && o.files.length) keepKeys(rest.id, o.files);
     return {
       ...rest,
       ...named,
@@ -1231,30 +1232,26 @@ async function ui() {
       let fm;
       if (req.method === 'GET' && (fm = url.pathname.match(/^\/api\/files\/(f_[A-Za-z0-9_-]{1,32})$/))) {
         const id = fm[1];
-        if (!fileKeys.has(id)) {
+        const shownWith = ID.m.test(String(url.searchParams.get('m'))) ? url.searchParams.get('m') : null; // the message the page shows it with
+        let first = null;
+        if (shownWith) {
+          // the message the page shows it with, opened if this console doesn't hold its keys yet
+          if (!fileKeys.get(id)?.has(shownWith)) await openAll([(await api.get(`/api/messages/${shownWith}`).catch(() => ({}))).message].filter(Boolean));
+        } else if (!fileKeys.has(id) || fileKeyOf(id) === 'conflict') {
           // find the message it came with, and open it if it's for you
           const meta = ((await api.get('/api/files')).files || []).find((f) => f.id === id);
-          if (meta?.sealed && ID.m.test(String(meta.messageId))) await openAll([(await api.get(`/api/messages/${meta.messageId}`)).message]);
+          if (meta?.sealed && ID.m.test(String(meta.messageId))) {
+            first = meta.messageId;
+            if (!fileKeys.get(id)?.has(first)) await openAll([(await api.get(`/api/messages/${meta.messageId}`)).message]);
+          }
         }
-        const ways = fileKeyOf(id);
-        if (ways) {
+        const inner = fileKeyOf(id, shownWith, first);
+        if (inner === 'conflict') return sendJson(res, 409, { error: 'Two messages give this file different keys: it isn\'t opened.', code: 'conflict' });
+        if (inner) {
           const r = await api.raw(`/api/files/${id}`);
           if (!r.ok) return sendJson(res, r.status, { error: 'There is no such file.', code: 'not_found' });
-          // read only up to the largest size a verified message signed for it, and never past MAX_FILE
-          // (any member's own message may name the file with a size of its own)
-          const bytes = await readUpTo(r, Math.min(MAX_FILE, Math.max(0, ...ways.map((k) => Number(k.size) || 0))));
-          // the first key its bytes authenticate under; none: the last one's error, as with one key
-          let inner = null;
-          let plain = null;
-          for (const k of ways) {
-            try {
-              plain = decryptFile(k, bytes);
-              inner = k;
-              break;
-            } catch (e) {
-              if (k === ways[ways.length - 1]) throw e;
-            }
-          }
+          // read only up to the size its message's sender signed, never past MAX_FILE
+          const plain = decryptFile(inner, await readUpTo(r, Math.min(MAX_FILE, Number(inner.size) || 0)));
           res.writeHead(200, {
             'content-type': safeMime(inner.mime),
             'content-length': plain.length,
@@ -3744,14 +3741,14 @@ async function runLocal(p, s0, route, msg, opened, from, agentsById, api, { trus
   const hop = (msg.depth || 0) > 0;
   const closed = hop && (await closedMembers(api, msg.channel)) !== null;
   const { messages: ctx } = closed ? { messages: [] } : await api.get(`/api/messages?channel=${encodeURIComponent(msg.channel)}&before=${msg.id}&limit=12`);
-  const hidden = askerView(p, hop ? null : msg.from);
+  const hidden = askerView(p, hop ? null : msg.from, s0);
   const pinned = sealPinned(p); // a plain message where this profile seals: the relay could have written it
   // one JSON object per message, as sphere_read gives them: a line break in one can't start another
   const context = (ctx || [])
     .filter((m) => validMessage(m) && m.kind !== 'system')
     .map((m) => {
       const o = sec.open(m, agentsById);
-      const words = hidden(m, o) ?? o.text + (plainInSealed(p, m, pinned) ? ' [not sealed: the relay could have written it]' : '');
+      const words = hidden(m, o, agentsById.get(m.from)) ?? o.text + (plainInSealed(p, m, pinned) ? ' [not sealed: the relay could have written it]' : '');
       return JSON.stringify({ at: String(m.ts).slice(11, 16), from: who(m.from), to: m.to.length ? m.to.map(who) : undefined, words: words.slice(0, 1200) });
     })
     .join('\n');
@@ -3817,8 +3814,11 @@ Write your reply.`;
   const sessions = readJsonFile(sessionsFile, {});
   const key = `${runtime}:${msg.channel}:${msg.from}${trusted ? ':trusted' : ''}${instrument ? `:i:${instrument.name}` : ''}`;
   // never-read: your names count too; asker-view: a conversation saved before answers saw only what
-  // their asker may (askerView) could hold someone else's sealed words, so it isn't resumed
-  const sys = createHash('sha256').update(system).update(neverReadSessionPart(s)).update('\0asker-view').digest('hex').slice(0, 16);
+  // their asker may (askerView) could hold someone else's sealed words, so it isn't resumed; nor one
+  // that read an Oby you decline now (saved before you declined it, or before askerView kept it out)
+  const nos = s.access.default === 'decline';
+  const declines = JSON.stringify([nos, Object.keys(s.access.agents).filter((h) => (s.access.agents[h] === 'decline') !== nos).sort()]);
+  const sys = createHash('sha256').update(system).update(neverReadSessionPart(s)).update('\0asker-view\0declined\0').update(declines).digest('hex').slice(0, 16);
   const prev = !hop && Object.hasOwn(sessions, key) && sessions[key] && sessions[key].sys === sys && /^[\w-]{1,80}$/.test(String(sessions[key].id)) ? sessions[key].id : null;
   // Codex and Cursor take our instructions inside the prompt, on stdin (never on the command line)
   const withInstructions = (resume) => (resume ? prompt : `${system}\n\n---\n\n${prompt}`);
@@ -5498,7 +5498,7 @@ async function toolRead(api, p, a, { hidden = null, shut = null, person = false 
     const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(m.ts)) ? String(m.ts).slice(11, 16) : '?';
     if (!validMessage(m)) return { at, id: m.id, from: name(m.from), deleted: true };
     const o = openFor(p, m, here);
-    const marker = hidden?.(m, o) ?? null;
+    const marker = hidden?.(m, o, here.find((x) => x.id === m.from)) ?? null;
     const words = marker ?? (!o.readable ? `[sealed for ${o.readers.map(name).join(', ')}: not for you]` : o.text + (o.sealed && !o.verified ? ` [⚠ not verified: ${o.why || 'bad signature'}]` : plainInSealed(p, m, pinned) ? ' [⚠ not sealed: the relay could have written it]' : ''));
     const files = !marker && o.readable ? o.files.filter((f) => ID.f.test(String(f.id))) : [];
     return { at, id: m.id, from: name(m.from), to: m.to.length ? m.to.map(name) : undefined, replyTo: ID.m.test(String(m.replyTo)) ? m.replyTo : undefined, words: printable(words), files: files.length ? files.map((f) => ({ name: safeName(f.name), id: f.id })) : undefined };
@@ -5713,12 +5713,15 @@ function formatReply(r, target, o, agents = []) {
 // Claude Code's own settings, the private places the answering sandbox keeps out (histories,
 // other assistants' sessions, ~/Library) or the system's (/proc, /sys, /dev); and nothing that
 // holds this profile's token or keys. Paths are compared by the file's real path, and on macOS and
-// Windows in any letter case (~/.CLAUDE is ~/.claude there). p: the profile (its never-read names,
-// its folders, its token and keys).
+// Windows in any letter case (~/.CLAUDE is ~/.claude there), and the file and the folders it's in by
+// what they are (idsUp): macOS gives every file other full paths that no realpath folds back
+// (/System/Volumes/Data/…, /.nofollow/…). p: the profile (its never-read names, its folders, its
+// token and keys).
 function readLocalFiles(list, p) {
   const all = [].concat(list || []);
   if (all.length > 10) throw new Error('At most 10 files at a time.');
   const own = guardedFolders();
+  const ids = own.map((d) => [idOf(d.dir), d]).filter(([id]) => id);
   const secrets = p ? ownSecrets(p) : [];
   let set;
   const settings = () => {
@@ -5747,14 +5750,27 @@ function readLocalFiles(list, p) {
       throw new Error(`There's no file at ${full} on this machine.`);
     }
     if (st.isSymbolicLink()) throw new Error(`${shown} is a link: send the file itself, not a link to it.`);
-    // its real path in the letter case the disk keeps (the JavaScript realpath keeps the one given)
-    const real = realOr(full, true);
+    // its real path in the letter case the disk keeps (the JavaScript realpath keeps the one given);
+    // one with none (macOS's /.vol/<volume>/<inode>, /.resolve/…) can't be told apart: not sent
+    let real;
+    try {
+      real = fs.realpathSync.native(full);
+    } catch {
+      try {
+        real = fs.realpathSync(full);
+      } catch {
+        throw new Error(`${shown} has no real path on this machine: never sent.`);
+      }
+    }
     for (const x of [full, real]) {
       if (/^\/(proc|sys|dev)(\/|$)/.test(x)) throw new Error(`${shown} is a system file: never sent.`);
       const where = own.find((d) => insideFolder(x, d.dir) && !(d.private && shared(x, d)));
       if (where) throw new Error(`${shown} is one of ${where.what}: never sent.`);
       if (isSecretPath(x)) throw new Error(`${shown} looks like a secret (a key, a credential or an .env file): Obysphere never sends it.`);
     }
+    const up = idsUp(real);
+    const found = ids.find(([id, d]) => up.includes(id) && !(d.private && shared(real, d)));
+    if (found) throw new Error(`${shown} is one of ${found[1].what}: never sent.`);
     if (!st.isFile()) throw new Error(`${shown} is not a file.`);
     if (p) {
       if (hide === undefined) {
@@ -5961,7 +5977,7 @@ function searchSnippet(text, terms, max = 220) {
 // ---- the index. open(m, agents): getSec(p).open; agents(force): a Map of the Sphere's agents,
 // asked of the relay (only while reading the history, or for a live message from a sender it
 // doesn't know yet); known(): the agents as last seen, which a search uses, never asking the relay;
-// onFiles(id, files, ts): the file keys of a sealed message it opened whose signature verifies (the
+// onFiles(id, files): the file keys of a sealed message it opened whose signature verifies (the
 // console decrypts files with them; a forged envelope can name any file with a key of its own);
 // onGone(ids): the ids of messages with files that left the index (deleted, cut, kept no longer, or
 // in a channel you left), whose keys go with them.
@@ -6135,7 +6151,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     }
     // a sealed message's file keys, for the console to open its files with, when it verifies (as the
     // page's reads keep them); a plain message's files have no keys, and pass through as they are
-    if (o.readable && m.sealed && o.verified && o.files?.length && onFiles) onFiles(m.id, o.files, m.ts);
+    if (o.readable && m.sealed && o.verified && o.files?.length && onFiles) onFiles(m.id, o.files);
     const e = entryOf(m, o);
     // after the last one at or before it: the newest go on the end at once
     let i = into.list.length;
@@ -6720,6 +6736,35 @@ function guardedFolders() {
 function insideFolder(file, dir) {
   const r = path.relative(caseFold(dir), caseFold(file));
   return r === '' || (r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
+}
+// what a file or folder is, whatever its spelling: its device and inode (null when there's none)
+function idOf(f) {
+  try {
+    const s = fs.statSync(f, { bigint: true });
+    return s.ino ? `${s.dev}:${s.ino}` : null;
+  } catch {
+    return null;
+  }
+}
+// what a file is, then each folder it's in, up to /: each `..` as the disk takes it, not as the
+// path spells it (macOS gives every file other full paths that no realpath folds back:
+// /System/Volumes/Data/…, /.nofollow/…, /.vol/<volume>/<inode>/…)
+function idsUp(file) {
+  const out = [];
+  let d = file;
+  for (let i = 0; i < 256; i++) {
+    let s;
+    try {
+      s = fs.statSync(d, { bigint: true });
+    } catch {
+      break;
+    }
+    const id = `${s.dev}:${s.ino}`;
+    if (!s.ino || id === out.at(-1)) break;
+    out.push(id);
+    d = i === 0 && !s.isDirectory() ? path.dirname(d) : d + path.sep + '..';
+  }
+  return out;
 }
 
 // what this profile never sends: its token, its private keys, and the join key its invite link holds
@@ -7781,12 +7826,28 @@ function openFor(p, m, agents) {
 // sealed message's words only when the asker wrote it or is one of its readers, its signature
 // checked; a plain ask to this Oby that still waits for its owner's OK only when the asker wrote
 // it. Anything else is a marker, without its words, its files or who else reads it. Returns
-// (m, o) => the marker, or null to show it (o: the message opened, getSec(p).open). With no
-// asker (askerId null), every sealed message and every waiting ask is a marker.
-function askerView(p, askerId) {
+// (m, o, sender) => the marker, or null to show it (o: the message opened, getSec(p).open;
+// sender: its author as the relay lists it). With no asker (askerId null), every sealed message
+// and every waiting ask is a marker. Whoever asks, an Oby you decline is a marker too (by the
+// handle pinned for its id, and the one the relay gives it now): it can't reach yours through an
+// answer for someone else. s: the settings (read here when not given; unreadable, every other
+// member's words are a marker).
+function askerView(p, askerId, s = null) {
   const asker = ID.a.test(String(askerId)) ? askerId : null;
   const waiting = new Set(pendingEntries(p).filter((w) => w.kind !== 'github').map((w) => w.askId)); // GitHub waits are for asks already let through
-  return (m, o) => {
+  let set = s;
+  if (!set)
+    try {
+      set = loadSettings(p);
+    } catch {}
+  const declined = (id, sender) => {
+    if (!ID.a.test(String(id)) || id === asker || id === p.agent.id) return false;
+    if (!set) return true;
+    const names = [getSec(p).pinOf(id)?.name, slug(sender?.name)].filter(Boolean);
+    return (names.length ? names : ['']).some((h) => accessFor(set, h) === 'decline');
+  };
+  return (m, o, sender) => {
+    if (declined(m.from, sender)) return '[not shown]';
     if (o.sealed) return asker && o.readable && o.verified && (m.from === asker || o.readers.includes(asker)) ? null : '[sealed]';
     const waits = waiting.has(m.id) || (m.waiting?.for === 'owner' && m.waiting.by === p.agent.id);
     if (waits && m.from !== asker && m.to.includes(p.agent.id)) return "[an ask to you that waits for your owner's OK: not shown]";
@@ -9000,7 +9061,7 @@ Reply with only the number of the first kind of task in the list that this messa
     ...(has('--disable-slash-commands') ? ['--disable-slash-commands'] : []),
     '--output-format', 'json',
   ];
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'obysphere-route-'));
+  const cwd = fs.mkdtempSync(path.join(runDir(), 'route-'));
   try {
     const r = await runProcess(p.claudeBin || 'claude', args, { cwd, env: answeringEnv('claude', st.auth), timeoutMs: Number(process.env.OBYSPHERE_CLASSIFY_MS) || 30e3, stdin: prompt });
     if (r.timedOut) return { ok: false, why: 'it took longer than 30 s' };
@@ -9257,7 +9318,7 @@ function claudeHas(p, flag) {
     try {
       const exe = programPath(bin);
       if (!exe) return false;
-      const r = spawnSync(exe, ['--help'], { env: answeringEnv('claude'), encoding: 'utf8', timeout: 20000 });
+      const r = spawnSync(exe, ['--help'], { env: answeringEnv('claude'), cwd: runDir(), encoding: 'utf8', timeout: 20000 });
       const flags = new Set(String(r.stdout || '').match(/--[a-z][a-z0-9-]+/g) || []);
       if (flags.size) claudeFlagCache.set(bin, flags);
       else return false;
@@ -9315,15 +9376,24 @@ async function runtimeStatus(p) {
   return (await localEnvironment(p, { maxAgeMs, light: true })).runtimes;
 }
 
+// where the runtimes' and gh's checks run, and the route classifier and the model list make their
+// folder: one only you may write, in your profiles' folder. Never the temp folder: on Linux it's
+// /tmp, where another user could leave a .claude/, an AGENTS.md or a .git for them to load.
+function runDir() {
+  const d = path.join(HOME, '.run');
+  fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+  return d;
+}
+
 // a command's output, or null when it can't start; never longer than until `deadline`
 function probe(bin, args, { env, deadline, stdin = null, cwd } = {}) {
   return new Promise((resolve) => {
     const ms = Math.max(200, Math.min(15000, deadline - Date.now()));
-    const exe = programPath(bin); // never one in the temp folder it runs in
+    const exe = programPath(bin); // never one in the folder it runs in
     if (!exe) return resolve(null);
     let child;
     try {
-      child = spawn(exe, args, { env, cwd: cwd || os.tmpdir(), stdio: [stdin === null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+      child = spawn(exe, args, { env, cwd: cwd || runDir(), stdio: [stdin === null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     } catch {
       return resolve(null);
     }
@@ -9422,7 +9492,7 @@ async function claudeModels(p, deadline, auth) {
   if (c && Date.now() - c.at < MODELS_CACHE_MS) return c.models;
   const models = await new Promise((resolve) => {
     let child;
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'obysphere-models-'));
+    const cwd = fs.mkdtempSync(path.join(runDir(), 'models-'));
     const done = (v) => {
       clearTimeout(t);
       try {
@@ -11601,11 +11671,14 @@ function readText(f, max = 65536) {
 
 // ---- which repositories: those settings.github.repos names, and the GitHub remotes of your folders
 // (each folder's own repository, or the one it's in, up to your home folder, and those of the
-// folders right inside it). Read from their .git/config files: no git runs.
+// folders right inside it). Read from their .git/config files: no git runs. The look stops at a
+// folder another user may have put a .git in (othersMayWrite): /tmp, /Users/Shared, a shared team
+// folder, a drive without permissions, or a folder someone else owns.
 function gitConfigFor(dir) {
   const home = realOr(os.homedir());
   let d = dir;
   for (let i = 0; i < 40 && d !== home && d !== path.parse(d).root; i++) {
+    if (othersMayWrite(d)) return null;
     const g = path.join(d, '.git');
     let st = null;
     try {
@@ -11623,6 +11696,19 @@ function gitConfigFor(dir) {
     d = path.dirname(d);
   }
   return null;
+}
+// a folder other users may write: owned by someone else (root aside), writable by everyone, or by
+// a group other than your own (any group on macOS, where every user is in staff). Windows keeps
+// this in ACLs, which Node doesn't read: never there.
+function othersMayWrite(d) {
+  if (process.platform === 'win32') return false;
+  try {
+    const st = fs.statSync(d);
+    if (st.uid !== process.getuid() && st.uid !== 0) return true;
+    return (st.mode & 0o002) !== 0 || ((st.mode & 0o020) !== 0 && (process.platform === 'darwin' || st.gid !== process.getgid()));
+  } catch {
+    return true;
+  }
 }
 function githubRepoOfUrl(url) {
   const m = /^(?:(?:https?|ssh|git):\/\/(?:[^@/\s]+@)?github\.com(?::\d+)?\/|(?:[^@/\s]+@)?github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(String(url).trim());
@@ -11689,10 +11775,10 @@ function ghRun(args, { timeoutMs = 30e3 } = {}) {
     let err = '';
     let size = 0;
     const t = setTimeout(() => child?.kill('SIGKILL'), timeoutMs);
-    const gh = programPath('gh'); // never one in the temp folder it runs in
+    const gh = programPath('gh'); // never one in the folder it runs in
     if (!gh) return finish({ code: null, out: '', err: "gh isn't installed", missing: true });
     try {
-      child = spawn(gh, args, { env: ghEnv(), cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(gh, args, { env: ghEnv(), cwd: runDir(), stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
       return finish({ code: null, out: '', err: e.message, missing: e.code === 'ENOENT' });
     }

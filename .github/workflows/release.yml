@@ -1,6 +1,7 @@
 # A release, when someone pushes a v* tag (git tag v0.3.0 && git push origin v0.3.0):
-# the tests, then obysphere-<version>.tar.gz (the tracked files, from git archive) and
-# its SHA256SUMS, attached to a GitHub release. install.sh and `obysphere update` take
+# the tests, in a job that can only read the repository, then obysphere-<version>.tar.gz
+# (the tracked files, from git archive) and its SHA256SUMS, attached to a GitHub release
+# by a job that runs none of the repository's code. install.sh and `obysphere update` take
 # the latest release and check it against SHA256SUMS. Then the Docker image,
 # ghcr.io/obi-ai-bot/oby-sphere:<version> (and :latest, unless it's a pre-release like
 # v0.4.0-rc.1), for linux/amd64 and linux/arm64. Nothing runs on other pushes or on
@@ -16,11 +17,12 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    name: Release ${{ github.ref_name }}
+  # the repository's own code (its checks and tests) runs here, with a token that can only read
+  test:
+    name: Tests ${{ github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -40,6 +42,20 @@ jobs:
           fi
       - run: npm run check
       - run: npm test
+
+  # the only job that writes to the repository: it runs git, sha256sum and gh, nothing of the
+  # repository's own, so a test can never reach its token
+  release:
+    name: Release ${{ github.ref_name }}
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Build the tarball and SHA256SUMS
         run: |
           version="${GITHUB_REF_NAME#v}"

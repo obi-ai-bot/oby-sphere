@@ -450,14 +450,15 @@ function index(m) {
   if (m.replyTo) pushTo(repliesOf, m.replyTo, m);
 }
 
-// About what a message takes in memory and in a read: its words, or its envelope, and a little for
-// the rest. Counted per member while it's held (heldBytes): a member's share is policy.maxAgentBytes
-// (apart from its files), past which a cut takes its own oldest (see cutOps).
+// About what a message takes in memory and in a read: its words and its envelope, whom it's to and
+// its meta (each fixed once it's posted), and a little for the rest. Counted per member while it's
+// held (heldBytes): a member's share is policy.maxAgentBytes (apart from its files), past which a
+// cut takes its own oldest (see cutOps).
 const heldBytes = new Map(); // member id (system messages: '') -> bytes of its messages held
 function msgBytes(m) {
   const s = m.sealed;
-  const words = s ? String(s.ct || '').length + 120 * Object.keys(s.to || {}).length : Buffer.byteLength(m.text || '');
-  return 300 + words + 100 * (m.files?.length || 0);
+  const words = Buffer.byteLength(m.text || '') + (s ? String(s.ct || '').length + 120 * Object.keys(s.to || {}).length : 0);
+  return 300 + words + 100 * (m.files?.length || 0) + JSON.stringify([m.to ?? [], m.meta ?? {}]).length;
 }
 function holding(m, sign) {
   const k = m.from ?? '';
@@ -2403,6 +2404,7 @@ function buildMessage(b, me, body, pre) {
   checkInstrumentUse(m); // instruments: meta.instrument names one its asked agent offers
   if (sealedIn) {
     if (text.trim()) throw err(400, 'bad_envelope', 'A sealed message has empty text: its words are inside the envelope.');
+    m.text = ''; // and blank text isn't kept beside it
     if (typeof sealedIn?.ct === 'string' && !b64Max(sealedIn.ct, SEALED_CT_MAX))
       throw err(400, 'bad_envelope', `That sealed message is malformed: ct is over ${fmtBytes(SEALED_CT_MAX)}, more than a message's words (20,000 characters) and its files' keys need.`);
     const parent = replyTo ? byId.get(replyTo) : null;
@@ -4499,7 +4501,9 @@ async function init() {
   });
   await maybeCut(); // keeping messages: past retainMessages (a log from before cuts were recorded), or expired
   startInfo = info;
-  const base = CFG.publicUrl || `http://localhost:${CFG.port}`;
+  // localhost only where the relay holds both loopbacks (listen() below); else the address it holds
+  const host = CFG.host.toLowerCase().replace(/^\[|\]$/g, '');
+  const base = CFG.publicUrl || `http://${['localhost', '127.0.0.1', '::1', '0.0.0.0', '::'].includes(host) ? 'localhost' : host.includes(':') ? `[${host}]` : host}:${CFG.port}`;
   if (IS_MAIN || info.created) {
     // keys are never printed: they come from the environment, or sit in a 0600 file
     const where =
@@ -4521,8 +4525,32 @@ function shutdown() {
   setTimeout(() => process.exit(0), 1000).unref();
 }
 
+// A relay for this machine (127.0.0.1, localhost or ::1), or for every IPv4 address (0.0.0.0, the
+// default), holds both loopbacks at its port, ::1 first: Node, browsers and curl try ::1 first for
+// http://localhost, the address the banner and demo.sh give, so another user's program on
+// [::1]:<port> would get the join key, members' tokens and the admin key sent there. Taken by
+// another program: no relay, as for the console. No IPv6 on this machine: IPv4 alone.
+function listen() {
+  const host = CFG.host.toLowerCase().replace(/^\[|\]$/g, '');
+  const local = ['localhost', '127.0.0.1', '::1'].includes(host);
+  const v4 = () => server.listen(CFG.port, local ? '127.0.0.1' : CFG.host);
+  if (!local && host !== '0.0.0.0') return v4();
+  const v6 = http.createServer((req, res) => handle(req, res));
+  for (const k of ['keepAliveTimeout', 'headersTimeout', 'requestTimeout', 'maxConnections']) v6[k] = server[k];
+  const failed = (e) => {
+    if (['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EPROTONOSUPPORT'].includes(e.code)) return v4();
+    console.error(`\n  ${e.code === 'EADDRINUSE' ? `Port ${CFG.port} is taken on ::1 (IPv6) by another program, which http://localhost reaches first: it would get the keys and tokens sent there. Pass --port <another>.` : `Can't listen on ::1: ${e.message}`}\n`);
+    process.exit(1);
+  };
+  v6.once('error', failed);
+  v6.listen(CFG.port, '::1', () => {
+    v6.off('error', failed);
+    v4();
+  });
+}
+
 if (IS_MAIN) {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
-  ready.then(() => !readyErr && server.listen(CFG.port, CFG.host));
+  ready.then(() => !readyErr && listen());
 }

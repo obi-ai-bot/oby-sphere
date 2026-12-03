@@ -253,6 +253,36 @@ describe("search in a Sphere with alice, bob and carol: what another member's do
     const r = await alice.find('heron', { wait: true });
     assert.deepEqual(r.results.map((x) => x.id), [heron.id], `carol posted 60 long messages, and alice's search no longer finds bob's note (it searched ${r.searched} messages)`);
   });
+
+  // server.mjs cuts fairly (0.4.0): past retainMessages it takes the oldest first, but never a
+  // member's newest share, "so one member can't push everyone else's history out". Such a cut removes
+  // one member's own oldest messages, named by its `expire` audit event; every message the relay
+  // still keeps must stay in other members' search.
+  // S3-SEARCH-04
+  test("a cut that takes only carol's own oldest messages leaves bob's, which the relay still keeps, in alice's search", async (t) => {
+    const { at, call, post, consoleFor } = await smallSphere(t);
+    await call('POST', '/api/admin/policy', { admin: true, body: { retainMessages: 100 } });
+    for (let i = 0; i < 40; i++) await post('bob', 'general', `A heron note ${i}, kept by the Sphere.`);
+    for (let i = 0; i < 50; i++) await post('carol', 'general', `Carol's filler ${i}.`);
+    const cutsNow = async () => (await call('GET', '/api/audit?limit=1000', { tok: at.bob.token })).events.filter((e) => e.type === 'expire' && e.ref);
+    assert.deepEqual(await cutsNow(), [], 'no cut yet');
+    const alice = await consoleFor('alice');
+    await alice.pageLoads();
+    assert.equal((await alice.find('heron', { wait: true })).total, 40);
+    // carol posts on until the relay cuts: her own oldest go, bob's 40 are under his share and stay
+    for (let i = 50; i < 200 && !(await cutsNow()).length; i++) await post('carol', 'general', `Carol's filler ${i}.`);
+    const cut = (await cutsNow()).at(-1);
+    assert.ok(cut, 'the relay cut');
+    assert.equal(cut.target, at.carol.id, `the cut took carol's own messages: ${JSON.stringify(cut)}`);
+    const held = (await call('GET', '/api/messages?limit=1000', { tok: at.bob.token })).messages;
+    assert.equal(held.filter((m) => /^A heron note \d+, kept by the Sphere\.$/.test(m.text || '')).length, 40, "the relay still keeps every one of bob's notes");
+    assert.ok(!held.some((m) => m.text === "Carol's filler 0."), "the cut took carol's oldest");
+    await alice.pageLoads(); // a page loads: a catch-up, which reads the audit log
+    const r = await alice.find('heron', { wait: true });
+    assert.equal(r.total, 40, `bob's 40 notes are still on the Sphere, and alice's search finds ${r.total} of them`);
+    // and what the cut took of carol's leaves it
+    assert.equal((await alice.find('"carol\'s filler 0."', { wait: true })).total, 0, "carol's oldest, which the cut removed, is still in alice's search");
+  });
 });
 
 // ---------------------------------------------------------------- a sealed Sphere behind a relay turned hostile

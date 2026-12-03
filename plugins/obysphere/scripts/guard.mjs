@@ -19,9 +19,10 @@
 //     and a sign-in link to your console is yours alone.
 // What it matches is what the call would reach, not how it's spelled: an address as the web reads
 // it (dot segments, %-escapes, 127.1 and the other forms of this machine), a path with its `..`
-// resolved, its links followed and, on macOS and Windows, in any letter case, and a command with
-// its quotes, escapes and the variables it sets taken out, globs and braces that could name a
-// profiles folder included.
+// resolved, its links followed and, on macOS and Windows, in any letter case, a profiles folder by
+// what it is as well (its device and inode), so any other path to it names it (macOS's
+// /System/Volumes/Data/…, /.vol/…), in a command too, and a command with its quotes, escapes and
+// the variables it sets taken out, globs and braces that could name a profiles folder included.
 //
 // The reason it gives tells Claude to ask you. It's a guard, not the lock: your console asks for
 // you as well. It can't follow what's assembled while a command runs (a name built by a program or
@@ -110,15 +111,68 @@ function inProfiles(p) {
   const m = /(?:^|\/)\.obysphere[^/]*(?:\/(.*))?$/i.exec(s);
   return m ? m[1] || '' : null;
 }
-// a path's part inside a profiles folder, as written and as the disk has it: refused unless it's an instrument's
-const closed = (abs) => [abs, canon(abs)].some((x) => {
-  const inside = inProfiles(x);
-  return inside !== null && !OPEN.test(path.posix.normalize(inside || '.'));
-});
-// a folder that holds a profiles folder (home, or one above it)
+// macOS gives every file other full paths that no realpath folds back (/System/Volumes/Data/…,
+// /.nofollow/…, /.vol/<volume>/<inode>/…): the profiles folders are also known by what they are,
+// their device and inode, and a path by the folders it's in as the disk has them, each `..` taken
+// by the system, not by the spelling
+const statOf = (p) => {
+  try {
+    const s = fs.statSync(p, { bigint: true });
+    return s.ino ? s : null;
+  } catch {
+    return null;
+  }
+};
+const idOf = (s) => (s ? `${s.dev}:${s.ino}` : null);
+let rootIds;
+const roots = () => (rootIds ??= new Set([PROFILES && path.resolve(PROFILES), path.join(HOME, '.obysphere'), path.join(HOME, '.obysphere-mvp')].filter(Boolean).map((r) => idOf(statOf(r))).filter(Boolean)));
+// [path, id] of a path's folder (or the path itself, a folder) and each one up to /
+function foldersUp(p) {
+  const out = [];
+  let d = p;
+  let s = statOf(d);
+  if (!s?.isDirectory()) s = statOf((d = path.dirname(p)));
+  for (; s && out.length < 256; s = statOf((d += path.sep + '..'))) {
+    if (idOf(s) === out.at(-1)?.[1]) break;
+    out.push([d, idOf(s)]);
+  }
+  return out;
+}
+// in a profiles folder as the disk has it, and not in a profile's instruments/
+function physicallyClosed(p) {
+  if (!roots().size) return false;
+  const up = foldersUp(p);
+  const k = up.findIndex(([, id]) => roots().has(id));
+  if (k < 0) return false;
+  if (k < 2) return true; // the folder itself, a profile, or a file in either
+  return idOf(statOf(up[k - 1][0] + path.sep + 'instruments')) !== up[k - 2][1];
+}
+// on macOS, a path that's there with no real path (/.vol/<volume>/<inode>, /.resolve/…): it could be anything
+function unknowable(p) {
+  if (process.platform !== 'darwin') return false;
+  try {
+    fs.realpathSync.native(p);
+    return false;
+  } catch {
+    return fs.existsSync(p);
+  }
+}
+// a path's part inside a profiles folder, as written, as the disk has it and by what its folders
+// are: refused unless it's an instrument's
+const closed = (abs) =>
+  [abs, canon(abs)].some((x) => {
+    const inside = inProfiles(x);
+    return inside !== null && !OPEN.test(path.posix.normalize(inside || '.'));
+  }) ||
+  physicallyClosed(abs) ||
+  unknowable(abs);
+// a folder that holds a profiles folder (home, or one above it), as written or as the disk has it
+let aboveIds;
 function above(abs) {
   const d = fold(slash(abs)).replace(/\/+$/, '') + '/';
-  return [path.join(HOME, '.obysphere'), PROFILES && path.resolve(PROFILES)].filter(Boolean).some((r) => fold(slash(r)).startsWith(d));
+  if ([path.join(HOME, '.obysphere'), PROFILES && path.resolve(PROFILES)].filter(Boolean).some((r) => fold(slash(r)).startsWith(d))) return true;
+  aboveIds ??= new Set([PROFILES && path.resolve(PROFILES), path.join(HOME, '.obysphere')].filter(Boolean).flatMap((r) => (roots().has(idOf(statOf(r))) ? foldersUp(r + path.sep + '..').map(([, id]) => id) : [])));
+  return aboveIds.has(idOf(statOf(abs)));
 }
 
 // a glob, brace or variable form of one path segment as a regex; null for a plain name
@@ -293,6 +347,7 @@ function touchesProfiles(text, cwd) {
   const runs = text.split(/[\s;&|()<>`=]+/).filter(Boolean);
   const inside = closed(cwd);
   const links = new Map(); // what's looked at on the disk, after the rest: an instrument (or, from inside a profile, any name)
+  const paths = new Set(); // and any other path it names, as the disk has it (another spelling of a profile's file)
   let fromAbove = false;
   let named = false;
   for (const word of runs) {
@@ -307,6 +362,7 @@ function touchesProfiles(text, cwd) {
         const rest = writtenInProfiles(s, abs);
         if (rest !== null && !OPEN.test(rest)) return true;
         if (abs && (rest !== null || inside)) links.set(abs, rest !== null);
+        else if (abs && s.includes('/')) paths.add(abs);
         if (inside && glob && !r.startsWith('-')) return true;
       }
       const base = slash(run).split('/').pop();
@@ -317,8 +373,8 @@ function touchesProfiles(text, cwd) {
   }
   if (named && fromAbove) return true;
   // read where a link leads: a few at most, so a command can't be made too long to judge in time
-  if (links.size > 64) return true;
-  return [...links].some(([abs, named]) => (named || fs.existsSync(abs)) && closed(abs));
+  if (links.size > 64 || paths.size > 256) return true;
+  return [...links].some(([abs, named]) => (named || fs.existsSync(abs)) && closed(abs)) || [...paths].some((abs) => closed(abs));
 }
 
 function denied(why) {

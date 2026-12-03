@@ -2044,9 +2044,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   const apiPost = (path, body) => call('POST', path, body);
   // no key ever goes in a URL: the console's proxy adds the owner's token, and a viewer's key
   // travels in a header, so downloads go through fetch rather than a plain link
-  const fileUrl = (f, inline) => `/api/files/${encodeURIComponent(f.id)}${inline ? '?inline=1' : ''}`;
-  async function download(id, name) {
-    const r = await fetch(fileUrl({ id }), { headers: headers() });
+  // m: the message it's shown with, whose key your console opens it with
+  const fileUrl = (f, inline, m) => `/api/files/${encodeURIComponent(f.id)}${m ? `?m=${encodeURIComponent(m)}${inline ? '&inline=1' : ''}` : inline ? '?inline=1' : ''}`;
+  async function download(id, name, m) {
+    const r = await fetch(fileUrl({ id }, false, m), { headers: headers() });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(await r.blob());
@@ -6841,7 +6842,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       state = `<p class="room-state">${laptop()}${bits.join(' · ')}</p>`;
     }
     const closed = isSealed(m);
-    const files = m.files?.length && !closed ? `<div class="msg-attached">${m.files.map(fileHtml).join('')}</div>` : '';
+    const files = m.files?.length && !closed ? `<div class="msg-attached">${m.files.map((f) => fileHtml(f, m.id)).join('')}</div>` : '';
     // in a sealed Sphere every message is sealed (the side panel and the hint say so): a message
     // says it only when that's news, or when its signature failed
     if (m.sealed && m.open) state += m.verified === false
@@ -6939,9 +6940,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (mm && [...S.agents.values()].some((x) => x.name === mm[1])) return `${named(mm[1], 0)} joined`;
     return m.text.replace(/\*\*([a-z0-9-]+)\*\*/g, (w, n, at) => named(n, at)).replace(/\*\*/g, '');
   }
-  function fileHtml(f) {
+  function fileHtml(f, mid) {
     const texty = /^(text\/|application\/json)/.test(f.mime) && f.size < 200000;
-    return `<a class="msg-file" href="${esc(fileUrl(f))}" download="${esc(f.name)}" data-dl="${esc(f.id)}" ${texty ? `data-peek="${esc(f.id)}"` : ''} title="${texty ? 'Click to read it here; ⌥-click to download' : 'Download'}">${fileIcon()}<span>${esc(f.name)}</span><span class="size">${esc(size(f.size))}</span></a>`;
+    const m = mid ? String(mid) : '';
+    return `<a class="msg-file" href="${esc(fileUrl(f, false, m))}" download="${esc(f.name)}" data-dl="${esc(f.id)}" ${m ? `data-m="${esc(m)}" ` : ''}${texty ? `data-peek="${esc(f.id)}"` : ''} title="${texty ? 'Click to read it here; ⌥-click to download' : 'Download'}">${fileIcon()}<span>${esc(f.name)}</span><span class="size">${esc(size(f.size))}</span></a>`;
   }
 
   document.addEventListener('click', async (e) => {
@@ -6967,7 +6969,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       const box = pk.closest('.msg-end');
       const open = [...box.querySelectorAll('.file-peek')].find((x) => x.dataset.of === id);
       if (open) { open.remove(); return; }
-      const r = await fetch(fileUrl({ id }, true), { headers: headers() });
+      const r = await fetch(fileUrl({ id }, true, pk.dataset.m), { headers: headers() });
       const text = cleanText(await r.text());
       pk.closest('.msg-attached').insertAdjacentHTML('afterend', `<pre class="ss-code file-peek" data-of="${esc(id)}">${esc(text.slice(0, 100000))}</pre>`);
       return;
@@ -6975,7 +6977,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const dl = e.target.closest('a[data-dl]');
     if (dl) {
       e.preventDefault();
-      download(dl.dataset.dl, dl.getAttribute('download')).catch((err) => alert(`Couldn't download it: ${err.message}`));
+      download(dl.dataset.dl, dl.getAttribute('download'), dl.dataset.m).catch((err) => alert(`Couldn't download it: ${err.message}`));
       return;
     }
     if (!e.target.closest('#add-panel') && !e.target.closest('#plus')) closeAdd();
