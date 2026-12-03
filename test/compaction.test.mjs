@@ -117,6 +117,18 @@ async function state(base) {
   return { agents, channels: ch.channels, paused: info.sphere.paused, policy: info.sphere.policy, members: info.sphere.agents };
 }
 
+// until every instance shows the same audit head, twice in a row. A compaction an instance starts at
+// the end of a sync commits its cut later, in the background; the next read there waits behind it
+async function settled(...bases) {
+  let last = null;
+  return until(async () => {
+    const heads = await Promise.all(bases.map(async (b) => JSON.stringify((await call(b, 'GET', '/api/audit?limit=1', { admin: ADMIN })).head)));
+    const was = last;
+    last = heads.every((h) => h === heads[0]) ? heads[0] : null;
+    return last !== null && last === was;
+  });
+}
+
 async function chainOk(base) {
   const au = await call(base, 'GET', '/api/audit?limit=1000', { admin: ADMIN });
   assert.equal(au.verified, true, 'the audit chain verifies');
@@ -243,6 +255,7 @@ test("0.3's state, then compaction while two relays write to one Redis", async (
   assert.equal(ops.filter((o) => o.t === 'compaction').length, 1);
   assert.equal(tailOf(C).map((s) => JSON.parse(s)).filter((o) => o.t === 'compaction').length, 0);
 
+  assert.ok(await settled(A.base, B.base), 'both writers hold the same log');
   const [ca, cb] = await Promise.all([chainOk(A.base), chainOk(B.base)]);
   assert.deepEqual(ca.head, cb.head);
   assert.deepEqual(await numbers(A.base), await numbers(B.base), 'both writers show the same numbers');
@@ -340,6 +353,7 @@ test('two instances compacting at once: one wins, nothing is lost or doubled', a
   const { ptr } = snapshotOf(C);
   for (const k of lists) if (k !== C + 'snap:' + ptr.id) assert.ok(fake.kv.get(k).exp > 0, 'an old or losing snapshot list expires');
   assert.equal(fake.kv.get(C + 'snap:' + ptr.id).exp, 0, 'the current one stays');
+  assert.ok(await settled(A.base, B.base, behind.base), 'all three hold the same log');
   const [ca, cb, cc] = await Promise.all([chainOk(A.base), chainOk(B.base), chainOk(behind.base)]);
   assert.deepEqual(ca.head, cb.head);
   assert.deepEqual(ca.head, cc.head);

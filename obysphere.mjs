@@ -1903,6 +1903,12 @@ async function deployVercel({ project = opt.project, scope = opt.scope, sphereNa
     }
     say(`\n${green('✓')} ${bold(project)} is deployed: ${cyan(url)} ${dim(`(${version})`)}`);
     say(h.ok ? `  It answers${h.version ? `: relay ${h.version}${h.store ? `, ${h.store} store` : ''}${h.sealed ? ', sealed' : ''}` : ''}.` : `  It doesn't answer at ${url}/healthz yet: give it a minute, then obysphere server status ${project}.`);
+    // the deployments from before keep their own addresses and run on the same store, and relays of
+    // 0.6.1 and before don't read its version floor (#204): name the one this replaced (an address
+    // as Vercel writes them, nothing to paste into a shell otherwise)
+    const prev = before?.deployment;
+    if (prev && prev !== deployment && /^https:\/\/[A-Za-z0-9.-]{1,253}$/.test(prev))
+      say(`  ${yellow('!')} The deployment from before, ${prev}, still answers at its own address and runs on the same store, as do any older ones.\n    Delete them (vercel remove ${prev}${scope ? ` --scope ${scope}` : ''}) or protect them: see "Older relays on the same store" in docs/DEPLOY.md.`);
     // which key is where: the file has the ones this command set; the others were set on Vercel by hand
     const known = readJson(keysFile, {});
     if (goodKey(known, 'SPHERE_KEY') || goodKey(known, 'SPHERE_ADMIN_KEY')) say(`  Keys:    ${keysFile} ${dim('(only you can read it; never printed)')}`);

@@ -722,10 +722,49 @@ function useAdminKey(k) {
   chainKey = createHmac('sha256', adminKeyPlain).update('obysphere/audit/v1').digest();
 }
 
+// ================================================================ the store's version floor (#204)
+//
+// A store keeps the lowest relay version it takes. A relay older than that would misread what a
+// newer one wrote, so it refuses to start on it, before it reads or writes anything else, and says
+// why. STORE_FLOOR is the lowest relay version that reads what this one writes: raise it, with
+// VERSION, when a change makes an older relay misread the store. A relay raises the store's floor
+// to its STORE_FLOOR at its first start, before it writes anything else; nothing lowers a floor.
+// Relays of 0.6.1 and before don't read it: nothing in the store stops them, so an older deployment
+// on the same store is removed or kept from running (docs/DEPLOY.md, "Older relays on the same store").
+//   fs     <data>/floor.json, {"floor": "0.6"}: a file no older relay reads, rewrites or removes
+//   redis  <prefix>floor, a list of the floors relays raised it to: the floor is the highest, so a
+//          raise is one RPUSH that can't lower it
+const RELAY_VERSION = VERSION.slice(VERSION.indexOf('/') + 1);
+const STORE_FLOOR = '0.6';
+const VERSION_RE = /^\d{1,3}(?:\.\d{1,3}){0,3}$/;
+function versionCmp(a, b) {
+  const x = a.split('.').map(Number);
+  const y = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1;
+  return 0;
+}
+// the store's floor, from what it holds there (`floors`: the versions it was raised to), and whether
+// this relay may start on it. A floor that isn't a version stops the start: whether this relay may
+// run on the store can't be told. Either refusal is `final`: starting again won't change it
+const finalErr = (message) => Object.assign(new Error(message), { final: true });
+function checkFloor(floors, where) {
+  let floor = null;
+  for (const v of floors) {
+    if (typeof v !== 'string' || !VERSION_RE.test(v)) throw finalErr(`The store's version floor (${where}) isn't a version, so this relay can't tell whether it may run on the store. Restore it from a backup.`);
+    if (floor === null || versionCmp(v, floor) > 0) floor = v;
+  }
+  if (floor !== null && versionCmp(RELAY_VERSION, floor) < 0)
+    throw finalErr(`This store takes relays of ${floor} or later, and this one is ${RELAY_VERSION}: a newer relay changed what the store holds, and this one would misread it. Run the current release here, or remove this deployment (docs/DEPLOY.md, "Older relays on the same store").`);
+  return floor;
+}
+// whether a store whose floor is `floor` is raised by this relay's first start
+const floorBelow = (floor) => floor === null || versionCmp(floor, STORE_FLOOR) < 0;
+
 // ================================================================ store: fs (one process, a data folder)
 
 function fsStore() {
   const SNAP = path.join(CFG.data, 'sphere.json');
+  const FLOOR = path.join(CFG.data, 'floor.json'); // the store's version floor (see above)
   const MSGS = path.join(CFG.data, 'messages.jsonl');
   const AUDIT = path.join(CFG.data, 'audit.jsonl');
   const KEYS = path.join(CFG.data, 'keys.txt');
@@ -921,7 +960,14 @@ function fsStore() {
   return {
     kind: 'fs',
     async init() {
+      // the version floor first: a relay older than it changes nothing here
+      const held = readFileJson(FLOOR);
+      const floor = checkFloor(held === null ? [] : [held?.floor], 'floor.json');
       fs.mkdirSync(FILES, { recursive: true, mode: 0o700 });
+      if (floorBelow(floor)) {
+        fs.writeFileSync(FLOOR + '.tmp', JSON.stringify({ floor: STORE_FLOOR }) + '\n', { mode: 0o600 });
+        fs.renameSync(FLOOR + '.tmp', FLOOR);
+      }
       // an upload a crash cut short left its temp file: nothing will finish it
       for (const f of fs.readdirSync(FILES)) if (f.startsWith('.up-')) fs.rmSync(path.join(FILES, f), { force: true });
       let snap = readFileJson(SNAP);
@@ -1275,6 +1321,7 @@ function redisStore() {
     rl: CFG.prefix + 'rl:',
     file: CFG.prefix + 'file:',
     rsv: CFG.prefix + 'rsv:', // uploads under way, per member (see reserve)
+    floor: CFG.prefix + 'floor', // the store's version floor (see checkFloor)
   };
   const LOG_KEYS = ['3', K.log, K.base, K.tail]; // what every log script starts with
   const SEQ_KEYS = ['4', K.log, K.base, K.tail, K.seq]; // and the change counter, for reads and writes
@@ -1356,6 +1403,7 @@ function redisStore() {
   let knownPres = null;
   let presStale = false;
   let lastFull = 0;
+  let syncedAt = 0;
   let quietSince = Date.now();
   const FULL_READ_MS = 5 * 60000;
   const BUSY_FOR_MS = 30 * CFG.pollMs; // half a minute, at the usual pollMs
@@ -1401,8 +1449,10 @@ function redisStore() {
 
   // Brings this instance up to the log; true when it read anything new (refusals aside). cheap: first
   // only the two counters (one command), and the log only when its counter moved, or when the last
-  // full read is FULL_READ_MS old
+  // full read is FULL_READ_MS old. syncedAt: when the last one that ended began (this instance held
+  // the log as it was then), for reads of the front door (see sync)
   async function syncLocked({ cheap = false } = {}) {
+    const began = Date.now();
     if (cheap && knownSeq !== null && Date.now() - lastFull < FULL_READ_MS) {
       const [seq, ps] = await call(['MGET', K.seq, K.presSeq], true);
       if (ps !== knownPres) {
@@ -1410,6 +1460,7 @@ function redisStore() {
         presStale = true;
       }
       if (seq === knownSeq) {
+        syncedAt = began;
         maybeCompact();
         return false;
       }
@@ -1444,6 +1495,7 @@ function redisStore() {
       }
     }
     lastFull = Date.now();
+    syncedAt = began;
     maybeCompact(); // compaction: now and then, in the background
     return applied - was > refused;
   }
@@ -1760,6 +1812,9 @@ function redisStore() {
       if (!CFG.redisUrl || !CFG.redisToken) throw new Error('SPHERE_STORE=redis needs UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (or KV_REST_API_URL and KV_REST_API_TOKEN).');
       if (!CFG.key || !CFG.adminKey)
         throw new Error(`On the Redis store (Vercel), set SPHERE_KEY and SPHERE_ADMIN_KEY: each at least ${KEY_MIN} random characters (openssl rand -hex 24). The relay keeps only their hashes, and needs the admin key at every start.`);
+      // the version floor first: a relay older than it reads and writes nothing else here
+      const floor = checkFloor((await call(['LRANGE', K.floor, '0', '-1'])) || [], K.floor);
+      if (floorBelow(floor)) await call(['RPUSH', K.floor, STORE_FLOOR]);
       await lock(syncLocked);
       let created = false;
       if (!S.sphere) {
@@ -1779,7 +1834,13 @@ function redisStore() {
       useAdminKey(CFG.adminKey);
       return { created, generated: false, keysFile: null };
     },
-    sync: () => lock(() => syncLocked({ cheap: true })),
+    // within: a read that may answer from what this instance holds, when it looked at the log that
+    // recently (the front door's, with the join key alone or an invite: see route): no command then.
+    // Asked again when its turn comes: reads that came at once wait behind one look, not one each
+    sync: ({ within = 0 } = {}) => {
+      const fresh = () => within && Date.now() - syncedAt < within;
+      return fresh() ? Promise.resolve() : lock(() => (fresh() ? false : syncLocked({ cheap: true })));
+    },
     commit: (build) => lock(() => commitLocked(build)),
     freshPresence: () => refreshPresence(),
     // a sliding minute: this minute's count plus the last minute's, weighted by how much of it is still in the window
@@ -3341,7 +3402,9 @@ export async function handle(req, res) {
     // A start that failed (a network blip to Redis on a cold start) is tried again, at most every
     // RESTART_MS, instead of failing every request until the platform recycles this instance.
     // init() can run again: the store resumes from what it has applied, and the writes compare first.
-    if (readyErr && !IS_MAIN) {
+    // One that can't succeed (a store whose version floor is above this relay's) isn't: it would
+    // read the store again at every try
+    if (readyErr && !IS_MAIN && !readyErr.final) {
       if (!restarting && Date.now() - startedAt >= RESTART_MS) restarting = ready = start();
       if (restarting) await restarting.finally(() => { restarting = null; });
     }
@@ -3516,7 +3579,10 @@ async function route(req, res, url) {
     req.reader = 'ip ' + clientIp(req);
     if (!inviteFor(code) && !peek(localFails, clientIp(req), LIMITS.authFailsPerMin)) throw err(429, 'rate_limited', 'Too many failed attempts from this address. Try again in a minute.');
     if (!readOk(null, req)) throw err(429, 'rate_limited', 'Too many reads: try again in a moment.');
-    await store.sync(); // redis: an invite made, used or revoked on another instance
+    // redis: an invite made, used or revoked on another instance. Not for one this instance knows
+    // when it looked within pollMs (#203): as with the join key, the front door is all it shows, and
+    // a join with it looks at the store first
+    await store.sync(inviteFor(code) ? { within: CFG.pollMs } : undefined);
     const inv = inviteFor(code);
     if (!inv) await authFailed(req, 'a wrong invite');
     if (inviteState(inv) !== 'open') throw inviteSpent(inv);
@@ -3536,7 +3602,13 @@ async function route(req, res, url) {
   const knownAdmin = !!adminHdr && secretOk(adminHdr, S.sphere.adminKeyHash);
   const unknown = (bearer && !knownToken) || (adminHdr && !knownAdmin) || (keyHdr && !knownToken && !knownAdmin && !secretOk(keyHdr, S.sphere.keyHash));
   if (unknown && !peek(localFails, clientIp(req), LIMITS.authFailsPerMin)) throw err(429, 'rate_limited', 'Too many failed attempts from this address. Try again in a minute.');
-  await store.sync(); // redis: apply what other instances wrote first (a token or a key made there too)
+  // redis: apply what other instances wrote first (a token or a key made there too). Not for a
+  // request with the join key alone (#203), one this instance takes, when it looked within pollMs:
+  // that key shows only the front door, and on Redis each look is a command, which a join-key holder
+  // at its 3,000 reads a minute would make 4 million times a day. A member's or an admin's request
+  // looks every time: a token replaced, a member removed or suspended, a role taken away counts at once
+  const keyOnly = !bearer && !adminHdr && !unknown;
+  await store.sync(keyOnly ? { within: CFG.pollMs } : undefined);
   await maybeCut(); // keeping messages: a cut, when one is due
   const me = bearer ? tokenIndex.get(sha(bearer)) || null : null;
   if (bearer && !me) await authFailed(req, 'an unknown agent token');
