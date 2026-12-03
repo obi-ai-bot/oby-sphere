@@ -115,7 +115,7 @@ test('two instances start on one empty store as one Sphere', async () => {
   // the join key, on either instance: the Sphere's name and whether it's sealed, and nothing else
   for (const at of [A, B]) {
     const front = await call(at, 'GET', '/api/info', { key: KEY });
-    assert.deepEqual([front.status, front.sphere, front.me, front.admin], [200, { name: ia.sphere.name, policy: { sealed: false } }, null, false]);
+    assert.deepEqual([front.status, front.sphere, front.me, front.admin], [200, { name: ia.sphere.name, policy: { sealed: false }, firstIn: true }, null, false]);
     assert.equal((await call(at, 'GET', '/api/agents', { key: KEY })).code, 'join_key_only');
   }
   alice = await call(A, 'POST', '/api/join', { body: { key: KEY, name: 'alice', owner: 'Alice' } });

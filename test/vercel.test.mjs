@@ -42,13 +42,14 @@ test('on Vercel: the Redis store, sealed by default, the page; no code or docs s
   assert.equal(sphere.store, 'redis');
   assert.equal(sphere.policy.sealed, true);
   const front = await (await fetch(at('/api/info'), { headers: { 'x-sphere-key': KEY } })).json();
-  assert.deepEqual(front.sphere, { name: sphere.name, policy: { sealed: true } }, 'the join key: the name and that it is sealed, nothing else');
+  // no member yet: the door also says whoever holds the link is the first (#193 step 7)
+  assert.deepEqual(front.sphere, { name: sphere.name, policy: { sealed: true }, firstIn: true }, 'the join key: the name, that it is sealed, and that nobody is in yet; nothing else');
   const page = await fetch(at('/'));
   assert.match(page.headers.get('content-type'), /text\/html/);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   assert.equal(page.headers.get('x-robots-tag'), 'noindex, nofollow');
-  assert.equal((await fetch(at('/rep.mjs'))).status, 401);
-  assert.equal((await fetch(at('/api.md'))).status, 401);
+  assert.equal((await fetch(at('/rep.mjs'))).status, 404);
+  assert.equal((await fetch(at('/api.md'))).status, 404);
 });
 
 test('forwarded headers are trusted: HSTS over https, the public URL, rate limits by client address', async () => {

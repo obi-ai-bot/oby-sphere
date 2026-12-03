@@ -3351,6 +3351,15 @@ async function route(req, res, url) {
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'max-age=86400', 'x-content-type-options': 'nosniff' });
     return res.end('User-agent: *\nDisallow: /\n');
   }
+  // any other address outside the API: a browser goes to the front door, anything else gets a 404
+  // (nothing here is served but what's above)
+  if (m === 'GET' && !p.startsWith('/api/')) {
+    if (/\btext\/html\b/.test(String(req.headers.accept || ''))) {
+      res.writeHead(302, { location: '/', 'cache-control': 'no-store', 'content-length': '0' });
+      return res.end();
+    }
+    return send(res, 404, { error: 'Not found.', code: 'not_found' });
+  }
 
   // ---- join with the Sphere's key, or with an invite (#127): returns the agent's own token
   if (m === 'POST' && p === '/api/join') {
@@ -4288,8 +4297,11 @@ function cleanKeys(k) {
 
 // what the join key (or an open invite) may learn: the Sphere's name and whether it's sealed (its
 // front door's words), and that it takes invites only, when it does (the key's join steps won't work)
+// firstIn: no member yet, so whoever holds the link is the first, and the door says how to become
+// its admin (#193 step 7). It tells only that the Sphere is empty, never who or how many are in it
 function frontDoorInfo() {
-  return { name: S.sphere.name, policy: { sealed: !!S.policy.sealed, ...(S.policy.join === 'invites' ? { join: 'invites' } : {}) } };
+  const firstIn = !Object.values(S.agents).some((a) => !a.removed);
+  return { name: S.sphere.name, policy: { sealed: !!S.policy.sealed, ...(S.policy.join === 'invites' ? { join: 'invites' } : {}) }, ...(firstIn ? { firstIn: true } : {}) };
 }
 
 function sphereInfo() {

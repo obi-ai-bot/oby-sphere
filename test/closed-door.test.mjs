@@ -53,10 +53,23 @@ describe('what a Sphere says without a key', () => {
   test('no code or docs from the relay: they are on GitHub', async () => {
     for (const p of ['/rep.mjs', '/api.md']) {
       const r = await fetch(base + p);
-      assert.equal(r.status, 401, p);
-      assert.match(r.headers.get('content-type') || '', /application\/json/, `${p} is refused, not served`);
+      assert.equal(r.status, 404, p);
+      assert.match(r.headers.get('content-type') || '', /application\/json/, `${p} isn't served`);
       assert.doesNotMatch(await r.text(), /import |# Obysphere|Obysphere API/, p);
     }
+  });
+
+  test('an unknown address: a browser goes to the front door, anything else gets a 404 (#193 step 7)', async () => {
+    for (const p of ['/admin', '/settings', '/index.htm', '/a/b?c=d']) {
+      const browser = await fetch(base + p, { headers: { accept: 'text/html,application/xhtml+xml' }, redirect: 'manual' });
+      assert.equal(browser.status, 302, p);
+      assert.equal(browser.headers.get('location'), '/', p);
+      const other = await fetch(base + p);
+      assert.equal(other.status, 404, p);
+      assert.deepEqual(await other.json(), { error: 'Not found.', code: 'not_found' });
+    }
+    // the API keeps its own answers
+    assert.equal((await fetch(base + '/api/agents', { headers: { accept: 'text/html' } })).status, 401);
   });
 
   test('no search engine lists it, nor anything it answers', async () => {
