@@ -1037,6 +1037,7 @@ async function ui() {
   // ===== admin roles: --admin-key (or OBYSPHERE_ADMIN_KEY), the old way, makes this profile's Oby
   // an admin once, at start, and is then forgotten: the page and the proxy never use it
   let adminKey = (typeof opt['admin-key'] === 'string' && opt['admin-key']) || process.env.OBYSPHERE_ADMIN_KEY || null;
+  delete process.env.OBYSPHERE_ADMIN_KEY; // nothing this console starts (a notifier, osascript, notify-send) gets it
   const claimed = adminKey ? await claimAdmin(p, adminKey).then(() => true, (e) => (log(yellow('  could not make your Oby an admin: ') + printable(e.message)), false)) : false;
   adminKey = null;
   if (opt['admin-key'] !== undefined) log(dim(`  --admin-key shows in your shell history and the process list: next time run ${meCmd()} admin claim once instead.`));
