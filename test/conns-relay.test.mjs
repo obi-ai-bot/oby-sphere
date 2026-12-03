@@ -4,7 +4,8 @@
 // all. With no proxy trusted, one address holds at most 64 of them; behind a trusted proxy every
 // connection comes from the proxy, and nothing is counted. This machine's own loopback isn't
 // counted either (the operator's programs, or a proxy here, on loopback, the relay isn't told to
-// trust); this machine's other addresses are.
+// trust); this machine's other addresses are. Past half of the 4,096, with no proxy trusted, a
+// request's headers have 5 seconds instead of 66, on every connection.
 //
 // A client at another address: a socket bound to one of this machine's own IPv4 addresses that
 // isn't loopback, connecting to the relay on 127.0.0.1, so nothing leaves the machine. A machine
@@ -233,6 +234,104 @@ describe('behind a trusted proxy, nothing is counted by address', { skip: noAddr
       assert.equal(f.failed, 0);
     } finally {
       f.end();
+    }
+  });
+});
+
+// one raw connection on loopback sending `text`: what it got, and whether the relay closed it
+function conn(port, text) {
+  const c = { got: '', closed: false };
+  c.sock = net.connect({ port, host: '127.0.0.1' });
+  c.up = new Promise((r) => c.sock.once('connect', r));
+  c.sock.once('connect', () => c.sock.write(text));
+  c.sock.on('data', (d) => (c.got += d));
+  c.sock.on('error', () => {});
+  c.sock.on('close', () => (c.closed = true));
+  return c;
+}
+
+// #209 step 2. Many addresses together, 64 connections each, could still take a relay's 4,096
+// connections with requests whose headers never finish, for 66 s. Past half of them, a request's
+// headers get 5 seconds instead, on every connection, loopback's too (so these tests flood from
+// it); below half, and behind a trusted proxy, they keep 66 s. Only headers: an answered
+// connection kept alive, a live stream and a body on its way keep theirs. Proving that a deadline
+// didn't pass means waiting past it: `quiet` is 12 s, the 5 s deadline and Node's 1 s check twice
+const quiet = (f) => until(() => f.closed > 0, 12000);
+
+describe("past half of a relay's connections, with no proxy trusted, a request's headers have 5 seconds", () => {
+  const procs = new Set();
+  let R;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'hurried'), SPHERE_TRUST_PROXY: '' }, { tmp: T.dir, procs });
+  });
+  after(() => R?.stop()); // gone before the folder is removed
+
+  // #209
+  test('unfinished requests keep 66 s below half; past half they are closed within seconds, and whole requests, streams and bodies on their way are still answered', { timeout: 150000 }, async () => {
+    const { token } = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test' } });
+    assert.ok(token, 'alice joined');
+    const early = flood(R.port, 200, UNFINISHED);
+    const stream = conn(R.port, `GET /api/stream HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${token}\r\n\r\n`);
+    let kept;
+    try {
+      assert.ok(await until(() => early.settled === 200 && /^HTTP\/1\.1 200/.test(stream.got), 20000), `${early.connected} of 200 connected, stream: ${stream.got.slice(0, 40)}`);
+      assert.equal(early.failed, 0);
+      // below half: unfinished requests aren't hurried
+      assert.equal(await quiet(early), false, `below half, the relay closed ${early.closed} of 200 unfinished requests within 12 s`);
+
+      // past half, with connections answered and kept alive: past it on their own, so it stays so
+      // once the unfinished ones are closed
+      kept = flood(R.port, 2100, KEPT_ALIVE);
+      assert.ok(await until(() => kept.settled === 2100 && kept.answered + kept.closed >= kept.connected, 30000), `${kept.answered} of ${kept.connected} kept-alive answered`);
+      assert.ok(kept.open() > 2048, `the relay holds only ${kept.open()} kept-alive connections`);
+      // a body on its way, its headers whole: a join whose body comes after the deadline
+      const body = JSON.stringify({ name: 'bob', owner: 'Bob Test' });
+      const slow = conn(R.port, `POST /api/join HTTP/1.1\r\nHost: x\r\nX-Sphere-Key: ${KEY}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body.slice(0, 5)}`);
+      await slow.up;
+      // the unfinished requests from before are closed, and those that come now too
+      const late = flood(R.port, 100, UNFINISHED);
+      assert.ok(await until(() => early.open() === 0 && late.settled === 100 && late.open() === 0, 30000), `past half, ${early.open()} of the 200 earlier unfinished requests and ${late.open()} of ${late.connected} later ones are still held`);
+      // while what finished its headers keeps its connection: kept alive, a stream, a body on its way
+      assert.equal(kept.open(), kept.connected, `${kept.connected - kept.open()} kept-alive connections closed`);
+      assert.equal(stream.closed, false, 'the live stream');
+      assert.equal(slow.closed, false, 'the join whose body is on its way');
+      slow.sock.write(body.slice(5));
+      assert.ok(await until(() => /^HTTP\/1\.1 /.test(slow.got), 10000), `the slow join: ${slow.got.slice(0, 40)}`);
+      assert.match(slow.got, /^HTTP\/1\.1 200/);
+      // and a new client sending a whole request is answered, the relay still past half
+      assert.equal(await probe(R.port), 'HTTP/1.1 200 OK');
+      assert.ok(kept.open() > 2048);
+      late.end();
+    } finally {
+      early.end();
+      kept?.end();
+      stream.sock.destroy();
+    }
+  });
+});
+
+describe('behind a trusted proxy, unfinished requests keep 66 s past half of the connections', () => {
+  const procs = new Set();
+  let R;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'hurried-proxied'), SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
+  });
+  after(() => R?.stop()); // gone before the folder is removed
+
+  // #209: a proxy sends whole headers, and holds the connections its clients leave unfinished
+  test('past half, unfinished requests from the proxy are not closed within seconds', { timeout: 120000 }, async () => {
+    const kept = flood(R.port, 2100, KEPT_ALIVE);
+    let f;
+    try {
+      assert.ok(await until(() => kept.settled === 2100 && kept.answered + kept.closed >= kept.connected, 30000), `${kept.answered} of ${kept.connected} kept-alive answered`);
+      assert.ok(kept.open() > 2048, `the relay holds only ${kept.open()} kept-alive connections`);
+      f = flood(R.port, 100, UNFINISHED);
+      assert.ok(await until(() => f.settled === 100, 20000));
+      assert.equal(f.failed, 0);
+      assert.equal(await quiet(f), false, `behind a trusted proxy, the relay closed ${f.closed} of 100 unfinished requests within 12 s`);
+    } finally {
+      kept.end();
+      f?.end();
     }
   });
 });
