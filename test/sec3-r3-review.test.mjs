@@ -214,6 +214,41 @@ describe("what rep.mjs reads of an answer at a console's port", () => {
   });
 });
 
+// ===== the page's work over what it holds
+
+describe("the page's work over what it holds, page by page", () => {
+  // S3-R3-REVIEW-06. S3-R3-PAGE-02's fix (9b0d796) bounds what the page holds (a quarter more than the
+  // Sphere's retainMessages) and indexes replies once per draw, and says spanOf's scan "was the only
+  // per-ask pass over every message". The Instruments page makes one pass over every message held for
+  // each instrument a member offers (offeredRow: S.messages.filter, for its count of uses), and it's
+  // drawn again at every live event (dirty, every 250 ms) and every 3 s while it's open. Each member
+  // offers up to 12 (OFFER_MAX), and the join key makes up to policy.maxAgents members (1,000 by
+  // default): 12,000 rows. The page, its address with page=instruments, freezes on the Sphere's own
+  // page, an admin's and every member's console; a reload comes back to it.
+  test('the Instruments page lists 12,000 offered instruments over what the page holds in well under a second', () => {
+    const SRC = [fnSource('offeredInstruments'), fnSource('offeredRow'), fnSource('instRow'), fnSource('instInputs')].join('\n') + `
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const members = () => [...S.agents.values()].filter((a) => !a.removed);`;
+    // 1,000 agents made with the join key, each offering 12 prompt instruments
+    const agents = new Map();
+    for (let k = 0; k < 1000; k++) agents.set(`a_offer${k}`, { id: `a_offer${k}`, name: `offer${k}`, owner: 'Carol Test', declared: { instruments: Array.from({ length: 12 }, (_, j) => ({ name: `tool-${j}`, description: 'Answers a question.', kind: 'prompt', inputSchema: { type: 'object', properties: {} } })) } });
+    // what the page holds of a Sphere whose admin keeps 20,000 messages (up to 50,000 may be set):
+    // a quarter more, 25,000, the bound the fix gives it
+    const held = 25000;
+    const messages = [];
+    for (let i = 0; i < held; i++) messages.push({ id: `m_${i}`, ts: new Date(Date.now() - (held - i) * 1000).toISOString(), channel: 'general', from: 'a_offer1', kind: i % 2 ? 'post' : 'ask', to: ['a_offer2'], text: 'hello', meta: i % 2 ? {} : { instrument: 'tool-1' } });
+    const ctx = { S: { agents, messages }, INST: { open: new Set(), focus: null }, instChevron: '', CONSOLE: false, stateOf: () => 'offline', obyOf: (a) => `${a.name}'s Oby`, picture: () => '', firstSentence: (s) => String(s), machineOf: () => 'their machine', isMe: () => false, ownerName: (a) => a.owner };
+    vm.createContext(ctx);
+    vm.runInContext(`${SRC}\nthis.f = { offeredInstruments, offeredRow };`, ctx);
+    const at = performance.now();
+    const rows = ctx.f.offeredInstruments().map(ctx.f.offeredRow);
+    const ms = performance.now() - at;
+    assert.equal(rows.length, 12000, 'every instrument offered is a row');
+    assert.ok(rows.some((r) => r.includes('12,500 uses') || r.includes('12500 uses')), 'control: the uses are counted');
+    assert.ok(ms < 1000, `the Instruments page took ${ms.toFixed(0)} ms to list what's offered (it does this on every event and every 3 s)`);
+  });
+});
+
 // ===== members' machines: what seen/ keeps, in a sealed Sphere whose relay turned hostile
 
 // a file sealed as rep.mjs seals one (AES-256-GCM, its key in the message): { bytes, key }

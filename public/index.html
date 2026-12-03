@@ -3186,13 +3186,17 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   // ---------------------------------------------------------------- instruments members offer (INSTRUMENTS.md)
   // Each member's representative declares the ones its owner made; their words are shown as text only.
+  // Each comes with the asks that used it (n), counted in one pass over what the page holds: a pass
+  // for each one (12 a member, a thousand members) froze the page at every draw
   function offeredInstruments() {
+    const uses = new Map(); // `${whom it was asked of}\0${instrument}` -> asks
+    for (const m of S.messages) if (m.kind === 'ask' && typeof m.meta?.instrument === 'string' && typeof m.to?.[0] === 'string') uses.set(`${m.to[0]}\0${m.meta.instrument}`, (uses.get(`${m.to[0]}\0${m.meta.instrument}`) || 0) + 1);
     const out = [];
-    for (const a of members()) for (const i of a.declared?.instruments || []) if (i && typeof i.name === 'string') out.push({ a, i });
+    for (const a of members()) for (const i of a.declared?.instruments || []) if (i && typeof i.name === 'string') out.push({ a, i, n: uses.get(`${a.id}\0${i.name}`) || 0 });
     return out.sort((x, y) => x.a.name.localeCompare(y.a.name) || x.i.name.localeCompare(y.i.name));
   }
-  function offeredRow({ a, i }) {
-    const n = S.messages.filter((m) => m.kind === 'ask' && m.meta?.instrument === i.name && m.to?.[0] === a.id).length;
+  // n: its uses, as offeredInstruments counts them (or, for one row alone, counted here)
+  function offeredRow({ a, i, n = S.messages.filter((m) => m.kind === 'ask' && m.meta?.instrument === i.name && m.to?.[0] === a.id).length }) {
     const st = a.suspended ? 'suspended' : stateOf(a);
     const who = `${obyOf(a)}, ${st === 'working' ? 'online' : st}`;
     const desc = String(i.description || '');
