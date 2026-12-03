@@ -1879,8 +1879,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       const halo = dark ? `<path d="${G.d}" fill="#fff" opacity="${full ? 0.09 : 0.14}" filter="url(#${id}s)"/>` : '';
       const body = `${halo}<g filter="url(#${id}g)"><path d="${G.d}" fill="${tone.c}"/><g clip-path="url(#${id}c)">${plain ? '' : marks(G, st, tone, spec.seed, full, id)}</g></g>`;
       // two layers: the stone, lit and still, and its eyes over it, which move on their own (rockEyes):
-      // a glance or a blink moves that layer alone, so the stone and its filter are never drawn again
-      return `<span class="rock" style="width:${size}px;height:${size}px;--ey:${n(((G.eyes.y - by) / side) * 100)}%;--beat:${beat}ms;--at:-${at}ms" aria-hidden="true"><svg class="rock-body" viewBox="${box}" overflow="visible" aria-hidden="true"><defs>${defs}</defs>${body}${over(G, spec.stone, tone, spec.seed, full, id, dark)}${cover(G, spec, full, id)}${topper(G, spec, tone, id)}</svg><svg class="rock-eyes" viewBox="${box}" overflow="visible" aria-hidden="true">${eyes(G, kind, !full, dark, dot, big)}</svg></span>`;
+      // a glance or a blink moves that layer alone, so the stone and its filter are never drawn again.
+      // data-rock says which rock it is, so a page drawn again keeps a rock that is still the same one
+      return `<span class="rock" style="width:${size}px;height:${size}px;--ey:${n(((G.eyes.y - by) / side) * 100)}%;--beat:${beat}ms;--at:-${at}ms" aria-hidden="true" data-rock="${[spec.stone, spec.tone, spec.shape, spec.cover, spec.top, spec.seed, size, kind, dot ? 1 : 0, plain ? 1 : 0, big].join('.')}"><svg class="rock-body" viewBox="${box}" overflow="visible" aria-hidden="true"><defs>${defs}</defs>${body}${over(G, spec.stone, tone, spec.seed, full, id, dark)}${cover(G, spec, full, id)}${topper(G, spec, tone, id)}</svg><svg class="rock-eyes" viewBox="${box}" overflow="visible" aria-hidden="true">${eyes(G, kind, !full, dark, dot, big)}</svg></span>`;
     }
     // Oby’s mark: one lopsided white pebble with the two eyes, lit as every Oby is (the favicon, the
     // gate, the README’s logo, the plugin’s icon; only the menu bar’s is flat, as macOS draws it)
@@ -2342,7 +2343,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (S.me && a.id === S.me.id) adminFromMe();
     renderBar();
     if (S.mode === 'conversation') { renderMembers(); renderHead(); renderLive(); renderTo(); }
-    else { updateTopo(); dirty(); }
+    else { topoSoon(); dirty(); } // a burst of presence moves the map once, in the next frame
   }
 
   // a change the relay announces to a message: when an ask was claimed and started, and whether it
@@ -2575,7 +2576,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function renderHealth() {
     const st = S.stats;
     const paused = S.sphere.paused;
-    $('#health-line').innerHTML = `<span class="status"><span class="status-dot is-${paused ? 'paused' : 'healthy'}"></span></span>${paused ? 'Paused by an admin' : 'Healthy'} · ${S.sphere.policy?.sealed ? 'Sealed' : 'Not sealed'}`; // (Overview said it before)
+    a11yDraw($('#health-line'), `<span class="status"><span class="status-dot is-${paused ? 'paused' : 'healthy'}"></span></span>${paused ? 'Paused by an admin' : 'Healthy'} · ${S.sphere.policy?.sealed ? 'Sealed' : 'Not sealed'}`); // (Overview said it before)
     // the Sphere's version and how long it has been up: nothing else
     $('#console-foot').textContent = [versionWords(S.sphere.version), st ? `up ${upFor(st.uptimeMs)}` : ''].filter(Boolean).join(' · ');
   }
@@ -2594,16 +2595,16 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       parts.push(`<button class="trail-part is-link" data-page="traffic">Traffic</button>`);
       parts.push(`<span class="trail-now">${esc(trafficWords(trafficFilter(S.page.slice(8))))}</span>`);
     } else parts.push(`<span class="trail-now">${esc((NAV.find(([k]) => k === S.page) || [, 'Overview'])[1])}</span>`);
-    $('#trail').innerHTML = parts.join(chev);
+    a11yDraw($('#trail'), parts.join(chev));
     $('#trail').querySelectorAll('[data-page]').forEach((b) => (b.onclick = () => setPage(b.dataset.page)));
   }
 
   function renderBar() {
     const online = members().filter((a) => a.online).sort((a, b) => ownerName(a).localeCompare(ownerName(b)));
     const shown = online.slice(0, 5);
-    $('#bar-avatars').innerHTML = online.length
+    a11yDraw($('#bar-avatars'), online.length
       ? `<span class="avatar-stack" role="img" title="Online: ${esc(online.map(obyOf).join(', '))}" aria-label="Online: ${esc(online.map(obyOf).join(', '))}">${shown.map((a, i) => avatar(a, 22, i === shown.length - 1)).join('')}${online.length > 5 ? `<span class="avatar-more">+${online.length - 5}</span>` : ''}</span>`
-      : '';
+      : '');
   }
 
   // ---------------------------------------------------------------- console: pages
@@ -2901,16 +2902,16 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     });
     const edges = $('#edges');
     edges.setAttribute('viewBox', `0 0 ${w} ${h}`);
-    edges.innerHTML = `<defs>${['', 'is-needs', 'is-busy'].map((c) => `<marker id="topo-head${c ? '-' + c : ''}" class="topo-head ${c}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 9 5 1 9z"/></marker>`).join('')}</defs>${arcs
-      .map((a) => `<path class="link ${a.cls}" d="M${a.s.x.toFixed(1)} ${a.s.y.toFixed(1)} Q${a.C.x.toFixed(1)} ${a.C.y.toFixed(1)} ${a.e.x.toFixed(1)} ${a.e.y.toFixed(1)}" stroke-width="${a.width.toFixed(2)}" marker-end="url(#topo-head${a.cls ? '-' + a.cls : ''})"/>`)
-      .join('')}`;
+    a11yDraw(edges, `<defs>${['', 'is-needs', 'is-busy'].map((c) => `<marker id="topo-head${c ? '-' + c : ''}" class="topo-head ${c}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 9 5 1 9z"/></marker>`).join('')}</defs>${arcs
+      .map((a) => `<path class="link ${a.cls}" data-key="${esc(a.l.from)}>${esc(a.l.to)}" d="M${a.s.x.toFixed(1)} ${a.s.y.toFixed(1)} Q${a.C.x.toFixed(1)} ${a.C.y.toFixed(1)} ${a.e.x.toFixed(1)} ${a.e.y.toFixed(1)}" stroke-width="${a.width.toFixed(2)}" marker-end="url(#topo-head${a.cls ? '-' + a.cls : ''})"/>`)
+      .join('')}`);
     // each arrow's number: a button, named in words, that opens those asks
     const box = $('#topo-links');
     box.setAttribute('aria-label', `Who asked whom, ${MAP_WHEN[win]}`);
-    box.innerHTML = arcs
-      .map((a) => { const words = linkWords(a.l, win); return `<span role="listitem" class="topo-count-wrap" style="left:${a.mid.x.toFixed(1)}px;top:${a.mid.y.toFixed(1)}px"><button type="button" class="topo-count ${a.cls}" data-map-page="traffic:${esc(a.l.from)}~${esc(a.l.to)}~${esc(win)}" title="${esc(words)}" aria-label="${esc(words)}. Show them">${a.l.n}</button></span>`; })
-      .join('');
-    $('#nodes').innerHTML = list
+    a11yDraw(box, arcs
+      .map((a) => { const words = linkWords(a.l, win); return `<span role="listitem" class="topo-count-wrap" data-key="${esc(a.l.from)}>${esc(a.l.to)}" style="left:${a.mid.x.toFixed(1)}px;top:${a.mid.y.toFixed(1)}px"><button type="button" class="topo-count ${a.cls}" data-map-page="traffic:${esc(a.l.from)}~${esc(a.l.to)}~${esc(win)}" title="${esc(words)}" aria-label="${esc(words)}. Show them">${a.l.n}</button></span>`; })
+      .join(''));
+    a11yDraw($('#nodes'), list
       .map((a) => {
         const p = topoPos.get(a.id);
         const st = mapState(a, open);
@@ -2920,20 +2921,23 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         const up = n > 2 && p.y < cy - 1;
         const at = up ? `bottom:${(h - p.y - rock / 2).toFixed(1)}px` : `top:${(p.y - rock / 2).toFixed(1)}px`;
         // named by its Oby's name (a button that opens its asks), with what it's about as its description
-        return `<div class="node is-${st.st}${quiet ? ' is-quiet' : ''}${up ? ' is-up' : ''}${isMe(a) ? ' is-me' : ''}" role="listitem" aria-labelledby="node-n-${esc(a.id)}" style="left:${p.x.toFixed(1)}px;${at}">
+        return `<div class="node is-${st.st}${quiet ? ' is-quiet' : ''}${up ? ' is-up' : ''}${isMe(a) ? ' is-me' : ''}" data-key="${esc(a.id)}" role="listitem" aria-labelledby="node-n-${esc(a.id)}" style="left:${p.x.toFixed(1)}px;${at}">
           <span class="pic">${picture(a, rock)}</span>
           <button type="button" class="node-name" id="node-n-${esc(a.id)}" data-map-page="traffic:${esc(a.id)}~~${esc(win)}" title="${esc(a.about || '')}"${crowded && !isMe(a) ? ` aria-label="${esc(obyOf(a))}"` : ''}>${esc(crowded && !isMe(a) ? label(a) : obyOf(a))}</button>
           <span class="node-where${st.st === 'working' ? ' sheen' : ''}">${esc(st.words)}${since}</span>
           ${did ? `<span class="node-did">${esc(did)}</span>` : ''}
         </div>`;
       })
-      .join('');
+      .join(''));
     const empty = $('#topo-empty');
     empty.hidden = n < 2 ? false : !!links.length;
     empty.textContent = n < 2 ? 'When another Oby joins, the map shows who asks whom.' : win === 'live' ? 'No asks open right now.' : `No asks ${MAP_WHEN[win]}.`;
-    $('#topo-key').innerHTML = links.length ? `Arrows: who asked whom · <span class="key-needs">Amber</span>: waiting on someone, late or failed` : '';
+    a11yDraw($('#topo-key'), links.length ? `Arrows: who asked whom · <span class="key-needs">Amber</span>: waiting on someone, late or failed` : '');
   }
-  window.addEventListener('resize', () => { if (S.mode === 'console' && S.page === 'overview') updateTopo(); });
+  // the map drawn again at most once a frame, however many Obys changed or however often the window was resized
+  let topoFrame = 0;
+  function topoSoon() { if (!topoFrame) topoFrame = requestAnimationFrame(() => { topoFrame = 0; updateTopo(); }); }
+  window.addEventListener('resize', () => { if (S.mode === 'console' && S.page === 'overview') topoSoon(); });
 
   // a dot travels along the arrow from the sender to whoever it's for (a reply, back)
   function packet(m) {
@@ -3123,7 +3127,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         const actions = S.admin && !isMe(a) && agentIdOk(a.id)
           ? `<button type="button" class="set-button sm mem-more" data-mem-more="${esc(a.id)}" aria-expanded="${open}" aria-label="Manage ${esc(label(a))}" title="Suspend or remove">${MEM_DOTS}</button>${open ? `<button class="set-button sm" data-suspend="${esc(a.id)}" data-to="${a.suspended ? 0 : 1}" title="${a.suspended ? 'It can talk again' : 'Stops its messages both ways until you resume it'}">${a.suspended ? 'Resume' : 'Suspend'}</button><button class="set-button sm is-danger" data-remove="${esc(a.id)}" title="Ends its sign-in: it would have to join again">Remove</button>` : ''}`
           : '';
-        return `<tr>
+        return `<tr${agentIdOk(a.id) ? ` data-key="${esc(a.id)}"` : ''}>
           <td class="fill"><div class="cell">${picture(a, 36)}<div style="min-width:0">
             <div class="mem-name"><span class="clip ink">${esc(label(a))}${isMe(a) ? ' <span class="muted">(you)</span>' : ''}</span><span class="muted mem-handle">@${esc(a.name)}</span>${a.admin ? '<span class="chip-tag">admin</span>' : ''}${a.bot ? '<span class="chip-tag">bot</span>' : ''}</div>
             <div class="clip mem-sub" title="${esc(a.about || '')}">${esc(a.about || (a.bot ? 'A bot: no person behind it' : obyOf(a)))}</div>
@@ -4495,7 +4499,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (!box) return;
     const typing = box.querySelector('textarea:focus');
     if (typing && typing.value) return;
-    box.innerHTML = pendingHtml();
+    a11yDraw(box, pendingHtml()); // a card that stays isn't drawn again: only one that arrives slides in
     wirePending();
   }
   const REASON_WORDS = { approve: 'you asked to approve asks from this Oby', default: 'you approve asks from Obys you haven’t listed', stuck: 'your Oby couldn’t answer it alone' };
@@ -6978,7 +6982,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // ---------------------------------------------------------------- conversation: the thread
   function renderFeed() {
     const list = S.messages.filter((m) => m.channel === S.current);
-    $('#thread').innerHTML = list.map((m, i) => messageHtml(m, list[i - 1])).join('');
+    a11yDraw($('#thread'), list.map((m, i) => messageHtml(m, list[i - 1])).join('')); // older history arriving: patched in above
     $('#empty').hidden = list.length > 0;
     const c = chOf(S.current);
     const peer = c.kind === 'dm' && inCh(c) ? dmPeer(c) : null;
@@ -7100,7 +7104,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const feed = $('#feed');
     const top = feed.scrollTop;
     const list = S.messages.filter((x) => x.channel === S.current);
-    $('#thread').innerHTML = list.map((x, i) => messageHtml(x, list[i - 1])).join('');
+    a11yDraw($('#thread'), list.map((x, i) => messageHtml(x, list[i - 1])).join('')); // only the deleted one changes
     feed.scrollTop = top;
   }
   async function deleteMessage(id) {
@@ -7530,13 +7534,13 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const here = working.filter((a) => { const m = S.byId.get(a.status.about); return !m || m.channel === S.current; });
     const feed = $('#feed');
     const atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 160;
-    $('#live').innerHTML = here
+    a11yDraw($('#live'), here
       .map((a) => {
         const about = a.status.about && S.byId.get(a.status.about);
         const asker = about ? ` ${obyLower(agent(about.from))}` : '';
         return `<div class="live-line" data-live="${esc(a.id)}">${picture(a, 30)}<span class="status"><span class="status-dot is-working"></span></span><span class="live-step sheen">${esc(obyOf(a))} is answering${esc(asker)}</span><span class="live-secs">${secs(a.status.since)}</span></div>`;
       })
-      .join('');
+      .join(''));
     if (atEnd && here.length) feed.scrollTop = feed.scrollHeight;
   }
 
@@ -7551,7 +7555,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (S.mode === 'console' && S.page.startsWith('exchange:') && document.querySelector('.bar.w.is-running, [data-run-total]:not([data-run-total=""])')) {
       const ex = exchanges().find((e) => e.id === S.page.slice(9));
       const box = document.getElementById('trace-box');
-      if (ex && box) box.innerHTML = traceHtml(ex);
+      if (ex && box) a11yDraw(box, traceHtml(ex)); // the running bars keep their sheen
     }
   }
 
@@ -8812,15 +8816,68 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const n = a11yFind(k) || (k.view !== viewKey() || k.zone === 'page' || scope?.closest?.('#page') ? a11yLanding() : null);
     if (n && reachable(n)) n.focus({ preventScroll: true });
   }
-  // A part drawn again with the same markup is left as it is, so the control with the focus isn't
-  // swapped for a copy, focused again and read out again (Members redraws every 3 seconds, the
-  // side panel and the Overview with every message). Anything else drawing there is noticed.
+  // A part drawn again with the same markup is left as it is (an Oby rock's ids aside: each drawing
+  // numbers them anew), so the control with the focus isn't swapped for a copy, focused again and
+  // read out again (Members redraws every 3 seconds, the side panel and the Overview with every
+  // message). Markup that changed is patched in (patch, below): what is the same element before and
+  // after keeps its focus, hover, scroll and running animations. Anything else drawing there is noticed.
+  const RK_IDS = /(id="|#)rk[0-9a-z]+/g;
   function a11yDraw(el, html) {
     const was = A11Y.drawn.get(el);
-    if (was && was.html === html && was.first === el.firstChild) return false;
-    el.innerHTML = html;
-    A11Y.drawn.set(el, { html, first: el.firstChild });
+    const same = html.replace(RK_IDS, '$1rk');
+    if (was && was.same === same && was.first === el.firstChild) return false;
+    patch(el, html);
+    A11Y.drawn.set(el, { same, first: el.firstChild });
     return true;
+  }
+
+  // Patch an element's contents to new markup, changing only what differs. Its children are matched
+  // to the new ones by a key (an id, data-key, or the page, conversation, member or ask a row is for), else by
+  // their place and kind; a match is kept and updated (its attributes, then its children), the rest
+  // arrive or go. The end state is the markup's, as innerHTML would leave it, except that the
+  // elements stay: the focus stays where it is, a field you're typing in keeps what you typed, an
+  // inner list keeps its scroll, and animations and transitions keep running instead of starting
+  // over. An Oby rock that is the same rock (data-rock) isn't touched at all: its eyes keep looking
+  // where they look, and its lit stone isn't drawn again. Nodes move with moveBefore where the
+  // browser has it (focus and animations survive the move), else insertBefore.
+  const PATCH = document.createElement('template'), PATCH_SVG = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const PATCH_KEYS = ['id', 'data-key', 'data-page', 'data-map-page', 'data-ch', 'data-live', 'data-member', 'data-pending', 'data-held'];
+  function patch(el, html) {
+    if (el?.nodeType !== 1) { el.innerHTML = html; return; } // not an element of this page (a stand-in, in a test)
+    const from = el.namespaceURI === PATCH_SVG.namespaceURI ? PATCH_SVG : PATCH; // an SVG's children are read as SVG
+    from.innerHTML = html;
+    patchKids(el, from.content || from);
+    from.innerHTML = '';
+  }
+  const patchKey = (n) => { if (n.nodeType !== 1) return null; for (const a of PATCH_KEYS) { const v = n.getAttribute(a); if (v) return `${a}=${v}`; } return null; };
+  const otherRock = (a, b) => a.nodeType === 1 && a.classList.contains('rock') && a.getAttribute('data-rock') !== b.getAttribute?.('data-rock');
+  function patchKids(to, from) {
+    const keyed = new Map();
+    for (const c of to.children) { const k = patchKey(c); if (k) keyed.set(k, keyed.has(k) ? null : c); } // a key twice: matched by place instead
+    let at = to.firstChild;
+    for (const n of [...from.childNodes]) {
+      const k = patchKey(n);
+      let m = k ? keyed.get(k) : at && !patchKey(at) && at.nodeName === n.nodeName ? at : null;
+      if (m && (m.nodeName !== n.nodeName || otherRock(m, n))) m = null;
+      if (!m) { to.insertBefore(n, at); continue; }
+      if (k) keyed.delete(k);
+      if (m !== at) { try { to.moveBefore ? to.moveBefore(m, at) : to.insertBefore(m, at); } catch { to.insertBefore(m, at); } }
+      else at = at.nextSibling;
+      patchNode(m, n);
+    }
+    while (at) { const next = at.nextSibling; at.remove(); at = next; }
+  }
+  function patchNode(a, b) {
+    if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
+    if (a.classList.contains('rock') && a.hasAttribute('data-rock')) return; // the same rock (otherRock let it through)
+    for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+    for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+    patchKids(a, b);
+    // a field takes the markup's value, as a new one would, unless you're typing in it
+    if (a.matches('input, textarea, select') && a !== document.activeElement) {
+      if (a.type === 'checkbox' || a.type === 'radio') a.checked = b.checked;
+      else if (a.value !== b.value) a.value = b.value;
+    }
   }
   // a part changed in place (a value shown before it's saved): the next draw draws it whatever its markup
   function a11yForget(el) { if (el) A11Y.drawn.delete(el); }

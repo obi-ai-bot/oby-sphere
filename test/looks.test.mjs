@@ -166,7 +166,7 @@ describe('a look in the console', () => {
   test('its rock with its eyes, never markup of its own; every other picture is an Oby, and people keep their initials', () => {
     const pic = (look, size = 24) => run(PICS, `obyPic({ id: "a_1", look: L }, ${size})`, { L: look }, LOOK);
     const jade = pic(ROCK_LOOK);
-    assert.match(jade, /^<span class="rock" style="width:24px;height:24px;--ey:[\d.]+%;--beat:\d+ms;--at:-\d+ms" aria-hidden="true"><svg class="rock-body" viewBox="[-\d. ]+" overflow="visible" aria-hidden="true">/);
+    assert.match(jade, /^<span class="rock" style="width:24px;height:24px;--ey:[\d.]+%;--beat:\d+ms;--at:-\d+ms" aria-hidden="true" data-rock="jade\.[\w.]+"><svg class="rock-body" viewBox="[-\d. ]+" overflow="visible" aria-hidden="true">/);
     assert.match(jade, /fill="#97c0a1"/, 'celadon jade');
     assert.match(jade, /fill="#6c8b3b"/, 'moss');
     assert.match(jade, /fill="#86c45e"/, 'a sprout');
@@ -194,7 +194,7 @@ describe('a look in the console', () => {
 
   test('Oby’s mark: the lit white pebble with two eyes, as the favicon has it', () => {
     const mark = run(PICS, 'obyFace(48)', {}, LOOK);
-    assert.match(mark, /^<span class="rock" style="width:48px;height:48px;[^"]+" aria-hidden="true"><svg class="rock-body"/);
+    assert.match(mark, /^<span class="rock" style="width:48px;height:48px;[^"]+" aria-hidden="true" data-rock="marble\.0\.logo\.bare\.none\.m3\.48\.pill\.1\.1\.1\.25"><svg class="rock-body"/);
     assert.match(mark, /<feDiffuseLighting/, 'rendered, not flat');
     assert.equal((mark.match(/fill="#0d0d0e"\/>/g) || []).length, 2, 'two eyes');
     const body = /<g filter="url\(#rk\w+g\)"><path d="(M[^"]+Z)" fill="#e8e6e0"\/><g clip-path="url\(#rk\w+c\)"><\/g><\/g>/.exec(mark);

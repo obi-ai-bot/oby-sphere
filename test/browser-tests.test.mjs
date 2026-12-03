@@ -219,6 +219,37 @@ if (!chromium) {
           });
         });
 
+        test('a live update keeps what stays the same: the rocks, and the control with the focus', EACH, async (t) => {
+          await run(t, alice.url, vp, async (page) => {
+            await title(page, 'Overview').waitFor();
+            await page.locator('#nodes .node .rock').first().waitFor();
+            // marked in the page: the map's rocks and the side panel's, and the page link with the focus
+            const marked = await page.evaluate(() => {
+              const rocks = [...document.querySelectorAll('#nodes .rock, #nav .rock')];
+              for (const r of rocks) r.kept = true;
+              const b = document.querySelector('#nav [data-page="members"]');
+              b.kept = true;
+              b.focus();
+              return rocks.length;
+            });
+            assert.ok(marked >= 4, `rocks on the map and in the side panel: ${marked}`);
+            const before = await page.locator('#nodes').innerHTML();
+            // an ask from Alice's Oby to Bob's: the map changes (an arrow, Bob's Oby at work, what it did),
+            // and so do the side panel (an ask in progress) and Recent asks
+            const asked = await world.rep(['ask', 'bob', `Is the map steady? (${vp.name})`, '--profile', 'alice', '--wait', '60']);
+            assert.ok(asked.out.includes(ANSWER), asked.out);
+            await until(async () => (await page.locator('#nodes').innerHTML()) !== before, 'the map drawn again');
+            await page.waitForTimeout(400); // and the side panel, a moment later
+            const after = await page.evaluate(() => {
+              const rocks = [...document.querySelectorAll('#nodes .rock, #nav .rock')];
+              return { kept: rocks.filter((r) => r.kept).length, all: rocks.length, focus: document.activeElement?.kept === true };
+            });
+            assert.equal(after.kept, marked, 'every rock is still the same element: its eyes, blink and lit stone go on');
+            assert.equal(after.all, marked, 'and none was made again');
+            assert.ok(after.focus, 'the focus is where it was, on the same element');
+          });
+        });
+
         test('New exchange asks another Oby, and Traffic shows its answer', EACH, async (t) => {
           const question = `What is two plus two? (asked at ${vp.name} width)`;
           await run(t, alice.url, vp, async (page) => {
