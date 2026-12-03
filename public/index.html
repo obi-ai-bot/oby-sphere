@@ -5152,6 +5152,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         <div class="q">${esc(p.text || '')}</div>
         ${p.files?.length ? `<div class="msg-attached">${p.files.map((f) => `<span class="msg-file">${fileIcon()}<span>${esc(f.name)}</span><span class="size">${esc(size(f.size || 0))}</span></span>`).join('')}</div>` : ''}
         ${p.unsure ? `<div class="stuck-note"><span class="stuck-head">Not sure who this is</span><span>${esc(p.unsure)}</span></div>` : ''}
+        ${typeof p.narrowed === 'string' && p.narrowed ? `<div class="stuck-note"><span class="stuck-head">Answers without the risky reach</span><span>${esc(p.narrowed)}</span></div>` : ''}
         ${p.stuck ? `<div class="stuck-note"><span class="stuck-head">${obyPic(S.me, 16)}${esc(NEED_WORDS[p.stuck.need] || NEED_WORDS.access)}</span><span>${esc(p.stuck.note)}</span></div>` : ''}
         <div class="ask-actions">
           <button class="modal-primary" data-decide="answer">${p.instrument?.kind === 'command' ? `Run ${esc(p.instrument.name)}` : p.stuck ? 'Let my Oby try again' : 'Let my Oby answer'}</button>
@@ -7861,6 +7862,16 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (m.hop === true || (Number.isInteger(m.depth) && m.depth > 0)) kinds.push('hop');
     return kinds.map((kind) => ({ kind, words: words[kind](), warn: kind !== 'hop' }));
   }
+  // what your console says of reach (#206), beside the marks: information, not a warning, so not
+  // one of msgMarks. An answering session wrote this while answering someone (m.answering: whose ask,
+  // by the handle first seen for it), and an answer of your Oby's ran without the risky reach, and why
+  // (m.narrowed: known on your machine only). Both are your console's to say (rep.mjs pageMessage)
+  function reachHtml(m) {
+    const w = m.answering && typeof m.answering === 'object' ? m.answering : null;
+    const asker = w && typeof w.name === 'string' && w.name ? `@${w.name}` : '';
+    const line = !w ? '' : w.hop ? `Written while answering ${asker || 'an Oby'}, passing on an ask from someone else` : asker ? `Written while answering ${asker}` : 'Written while answering an ask it doesn’t name';
+    return (line ? `<p class="room-state">${esc(line)}</p>` : '') + (typeof m.narrowed === 'string' && m.narrowed ? `<p class="room-state is-refused">Answered without the risky reach: ${esc(m.narrowed)}</p>` : '');
+  }
   function messageHtml(m, prev) {
     if (m.kind === 'system') return `<p class="sys" id="${esc(m.id)}">${esc(systemText(m))} · ${esc(time(m.ts))}</p>`;
     if (m.deleted) return goneHtml(m); // deleting messages
@@ -7891,7 +7902,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     // hop says whom it was passed on from in its line (did), when this page holds that ask
     const sealedNote = m.sealed && m.open && m.verified !== false && !S.sphere?.policy?.sealed ? `<p class="room-state">${lock()}Sealed end to end</p>` : '';
     const marks = msgMarks(m).filter((k) => !(k.kind === 'hop' && cause)).map((k) => `<p class="room-state${k.warn ? ' is-refused' : ''}">${k.kind === 'forged' ? lock() : ''}${esc(k.words)}</p>`).join('');
-    state += sealedNote + marks;
+    state += sealedNote + marks + reachHtml(m);
     const t =`<time class="msg-time" title="${esc(m.ts)}">${esc(time(m.ts))}</time>` + delHtml(m);
     if (you) {
       return `<div class="msg is-you" id="${esc(m.id)}">

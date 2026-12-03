@@ -337,7 +337,8 @@ describe('what an ask can reach: hops, identity, topics, limits, held answers, l
       return m[1].endsWith(':*') ? new RegExp(`^${esc(m[1].slice(0, -2))}(\\s|$)`) : new RegExp(`^${m[1].split('*').map(esc).join('[\\s\\S]*')}$`);
     };
     setBob({ agents: { carol: 'trust' } }, { machine: { folders: [{ path: work, write: false }, { path: web, write: true }], shell: 'read', web: { fetch: false, search: false }, browser: 'off', mcp: [] } });
-    const { run } = await answered('carol', 'what changed lately?');
+    // in #trusted: others' words in #general would leave carol's answer without its writable folder (#206)
+    const { run } = await answered('carol', 'what changed lately?', { channel: 'trusted' });
     const { allow, deny } = run.settings.permissions;
     const argvDeny = run.argv[run.argv.indexOf('--disallowedTools') + 1].split(',');
     const allowed = (cmd, list = deny) => allow.map(re).some((r) => r?.test(cmd)) && !list.map(re).some((r) => r?.test(cmd));

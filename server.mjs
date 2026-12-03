@@ -2900,6 +2900,9 @@ function cleanMeta(meta) {
   for (const k of ['local', 'error', 'declined', 'expired', 'unable', 'lapsed']) if (typeof meta[k] === 'boolean') out[k] = meta[k]; // expired, unable: an ask that got too old, or a runtime that couldn't answer; lapsed: its owner didn't OK it in time
   if (meta.answeredBy === 'agent' || meta.answeredBy === 'owner') out.answeredBy = meta.answeredBy;
   if (typeof meta.instrument === 'string' && INSTRUMENT_NAME.test(meta.instrument)) out.instrument = meta.instrument; // instruments
+  // answering: whose ask the sender's answering session answered when it wrote this (#206)
+  const a = meta.answering;
+  if (a && typeof a === 'object' && !Array.isArray(a) && (a.asker === null || AGENT_ID.test(String(a.asker)))) out.answering = { asker: a.asker, ...(a.hop === true ? { hop: true } : {}) };
   if (meta.tools && typeof meta.tools === 'object' && !Array.isArray(meta.tools)) {
     const tools = {};
     for (const [k, v] of Object.entries(meta.tools).slice(0, 40)) if (/^[\w.-]{1,64}$/.test(k) && k !== '__proto__' && num(v, 1e6, true)) tools[k] = v;
