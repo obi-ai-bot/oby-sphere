@@ -4309,8 +4309,21 @@ function claudeSettings(s, { mcpNames = [], chrome = false, noGithub = false } =
   if (writable.length) {
     tools.push('Edit', 'Write', 'NotebookEdit');
     for (const w of writable) allow.push(`Edit(/${w}/**)`);
-    // a read-only folder inside a writable one stays read-only
-    for (const f of m.folders) if (!f.write && writable.some((w) => f.path.startsWith(w + path.sep))) fileOnly.push(`Edit(/${f.path}/**)`);
+    // a read-only folder inside a writable one stays read-only, by what the two are (#211): named as
+    // settings name it, and as the writable folder's rule reaches it, the names below it as the disk
+    // has them (by another path to it, macOS's /System/Volumes/Data/… or other letter case, under the
+    // writable folder's own path too, it would be open there); one that is the writable folder by
+    // another path makes it read-only
+    for (const f of m.folders) {
+      if (f.write) continue;
+      for (const w of writable) {
+        const hit = insideOf(f.path, new Set([idAt(w)]));
+        const inside = !!hit && hit.k >= 0;
+        const rules = inside || f.path.startsWith(w + path.sep) ? [f.path] : [];
+        if (inside) rules.push(path.join(w, path.relative(path.resolve(hit.up[hit.k][0]), hit.up[0][0])));
+        for (const r of rules) if (!fileOnly.includes(`Edit(/${r}/**)`)) fileOnly.push(`Edit(/${r}/**)`);
+      }
+    }
     deny.push(...EDIT_DENY, ...never.edit);
   } else deny.push('Edit', 'Write', 'NotebookEdit');
   let sandbox;
@@ -6096,14 +6109,14 @@ function formatReply(r, target, o, agents = []) {
 // other assistants' sessions, ~/Library) or the system's (/proc, /sys, /dev); and nothing that
 // holds this profile's token or keys. Paths are compared by the file's real path, and on macOS and
 // Windows in any letter case (~/.CLAUDE is ~/.claude there), and the file and the folders it's in by
-// what they are (idsUp): macOS gives every file other full paths that no realpath folds back
+// what they are (insideOf): macOS gives every file other full paths that no realpath folds back
 // (/System/Volumes/Data/…, /.nofollow/…). p: the profile (its never-read names, its folders, its
 // token and keys).
 function readLocalFiles(list, p) {
   const all = [].concat(list || []);
   if (all.length > 10) throw new Error('At most 10 files at a time.');
   const own = guardedFolders();
-  const ids = own.map((d) => [idOf(d.dir), d]).filter(([id]) => id);
+  const ids = own.map((d) => [idAt(d.dir), d]).filter(([id]) => id);
   const secrets = p ? ownSecrets(p) : [];
   let set;
   const settings = () => {
@@ -6150,8 +6163,8 @@ function readLocalFiles(list, p) {
       if (where) throw new Error(`${shown} is one of ${where.what}: never sent.`);
       if (isSecretPath(x)) throw new Error(`${shown} looks like a secret (a key, a credential or an .env file): Obysphere never sends it.`);
     }
-    const up = idsUp(real);
-    const found = ids.find(([id, d]) => up.includes(id) && !(d.private && shared(real, d)));
+    const hit = insideOf(real, new Set(ids.filter(([, d]) => !(d.private && shared(real, d))).map(([id]) => id)));
+    const found = hit && ids.find(([id]) => id === hit.id);
     if (found) throw new Error(`${shown} is one of ${found[1].what}: never sent.`);
     if (!st.isFile()) throw new Error(`${shown} is not a file.`);
     if (p) {
@@ -7121,35 +7134,91 @@ function insideFolder(file, dir) {
   const r = path.relative(caseFold(dir), caseFold(file));
   return r === '' || (r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
 }
-// what a file or folder is, whatever its spelling: its device and inode (null when there's none)
-function idOf(f) {
+// ===== inside
+// Whether a path is in a folder, by what the two are rather than how they're written (#211). This
+// section is the same in rep.mjs and in the plugin's guard (plugins/obysphere/scripts/guard.mjs),
+// and test/paths-inside.test.mjs keeps it so. A folder has other full paths than the one you know:
+// macOS's /System/Volumes/Data/…, /.nofollow/… and /.vol/<volume>/<inode>/… (no realpath folds
+// them back), a bind mount on Linux, and a link to it or to a folder above it. So a path is known
+// by what it is (its device and inode), its links followed, and so is each folder it's in, up to
+// /, each `..` taken as the disk has it, not as the path spells it. What isn't there yet (a file
+// about to be written, folders not made yet) is in whatever the nearest folder that's there is in,
+// and a link to what isn't there yet is where its target would be.
+
+// a path's stat (device and inode as bigints), its links followed; null when nothing is there or
+// it has no inode
+function statOf(p) {
   try {
-    const s = fs.statSync(f, { bigint: true });
-    return s.ino ? `${s.dev}:${s.ino}` : null;
+    const s = fs.statSync(p, { bigint: true });
+    return s.ino ? s : null;
   } catch {
     return null;
   }
 }
-// what a file is, then each folder it's in, up to /: each `..` as the disk takes it, not as the
-// path spells it (macOS gives every file other full paths that no realpath folds back:
-// /System/Volumes/Data/…, /.nofollow/…, /.vol/<volume>/<inode>/…)
-function idsUp(file) {
+// what a path is: its device and inode, or null
+function idAt(p) {
+  const s = statOf(p);
+  return s ? `${s.dev}:${s.ino}` : null;
+}
+// a link's target as it's written, or null when the path isn't a link
+function linkOf(p) {
+  try {
+    return fs.readlinkSync(p);
+  } catch {
+    return null;
+  }
+}
+// [path, id] of the folder a path is, or is in, and of each folder above it up to /, as the disk
+// has them (its links followed: a link to a file is in the folder its target is in, however the
+// target is spelled, and so is a link to a file not made yet); `below`: the names from that folder
+// down to the path (a file's own, and those not made yet). memo: a Map for one short run, where
+// many paths share a few folders (each folder's walk up is kept); a process that keeps running
+// leaves it out, since folders move
+function foldersUp(p, memo = null) {
   const out = [];
-  let d = file;
-  for (let i = 0; i < 256; i++) {
-    let s;
-    try {
-      s = fs.statSync(d, { bigint: true });
-    } catch {
+  const below = [];
+  let d = p;
+  let s = statOf(d);
+  for (let i = 0; i < 256 && !s && path.dirname(d) !== d; i++) {
+    const to = linkOf(d);
+    if (to === null) {
+      below.unshift(path.basename(d));
+      d = path.dirname(d);
+    } else d = path.isAbsolute(to) ? to : path.dirname(d) + path.sep + to; // its `..` as the disk takes them
+    s = statOf(d);
+  }
+  // what's there, as the disk has it (no real path: /.vol/…, kept as written)
+  try {
+    if (s) d = fs.realpathSync.native(d);
+  } catch {}
+  if (s && !s.isDirectory()) {
+    below.unshift(path.basename(d));
+    s = statOf((d = path.dirname(d)));
+  }
+  for (; s && out.length < 256; s = statOf((d += path.sep + '..'))) {
+    const id = `${s.dev}:${s.ino}`;
+    if (id === out.at(-1)?.[1]) break; // / is its own ..
+    if (memo?.has(id)) {
+      out.push(...memo.get(id));
       break;
     }
-    const id = `${s.dev}:${s.ino}`;
-    if (!s.ino || id === out.at(-1)) break;
-    out.push(id);
-    d = i === 0 && !s.isDirectory() ? path.dirname(d) : d + path.sep + '..';
+    out.push([d, id]);
   }
+  if (memo) for (let i = 0; i < out.length && !memo.has(out[i][1]); i++) memo.set(out[i][1], out.slice(i));
+  out.below = below;
   return out;
 }
+// where a path is in one of the folders (or is one of the files) whose ids are given (a Set of idAt
+// values): { id, k, up }, k the index in up (foldersUp) of that folder, or -1 when it's the path
+// itself, a file by another name; null when it's in none
+function insideOf(p, ids, memo = null) {
+  const up = foldersUp(p, memo);
+  const k = up.findIndex(([, id]) => ids.has(id));
+  if (k >= 0) return { id: up[k][1], k, up };
+  const own = idAt(p);
+  return own && ids.has(own) ? { id: own, k: -1, up } : null;
+}
+// ===== end of inside
 
 // what this profile never sends: its token, its private keys, and the join key its invite link holds
 function ownSecrets(p) {
@@ -10328,17 +10397,16 @@ function validateSettings(input, { disk = true, mcp = false } = {}) {
   };
 }
 
-// why a folder can't be given to an Oby, or null. By its path, and by what it is (idOf, idsUp: of
-// it and of each folder above it): macOS reaches a folder by other paths too (any letter case on its
+// why a folder can't be given to an Oby, or null. By its path, and by what it is (insideOf: of it
+// and of each folder above it): macOS reaches a folder by other paths too (any letter case on its
 // usual disk, /System/Volumes/Data/…), which realpath keeps as given
 function folderProblem(abs) {
   const home = realOr(os.homedir());
-  const at = idOf(abs);
-  const up = idsUp(abs);
-  const is = (x) => abs === x || (!!at && at === idOf(x));
+  const at = idAt(abs);
+  const is = (x) => abs === x || (!!at && at === idAt(x));
   // abs is x or inside it; x is inside abs
-  const within = (x) => abs === x || abs.startsWith(x + path.sep) || up.includes(idOf(x));
-  const holds = (x) => x.startsWith(abs + path.sep) || (!!at && !is(x) && idsUp(x).includes(at));
+  const within = (x) => abs === x || abs.startsWith(x + path.sep) || !!insideOf(abs, new Set([idAt(x)]));
+  const holds = (x) => x.startsWith(abs + path.sep) || (!!at && !is(x) && !!insideOf(x, new Set([at])));
   if (abs === path.parse(abs).root || is(path.parse(abs).root)) return "can't be the whole disk: your Oby could read everything on it";
   if (is(home)) return "can't be your home folder: your Oby could read everything in it";
   if (holds(home)) return `can't be ${abs}: your home folder is inside it`;

@@ -20,11 +20,13 @@
 //     and a sign-in link to your console is yours alone.
 // What it matches is what the call would reach, not how it's spelled: an address as the web reads
 // it (dot segments, %-escapes, 127.1 and the other forms of this machine), a path with its `..`
-// resolved (in a command, from each folder it changes into too), its links followed and, on macOS
-// and Windows, in any letter case, a profiles folder by what it is as well (its device and inode),
-// so any other path to it names it (macOS's /System/Volumes/Data/…, /.vol/…), in a command too, and
-// a command with its quotes, escapes and the variables it sets taken out, globs and braces that
-// could name a profiles folder included.
+// resolved (in a command, from each folder it changes into too, and as the disk takes each one,
+// after a link as well), its links followed (in a command by a bare name or a glob too, and one to
+// a file not made yet) and, on macOS and Windows, in any letter case, a profiles folder by what
+// it is as well (its device and inode, told by the same code as rep.mjs's: the inside section), so
+// any other path to it names it (macOS's /System/Volumes/Data/…, /.vol/…, a bind mount, a link's
+// target written so), in a command too, and a command with its quotes, escapes and the variables
+// it sets taken out, globs and braces that could name a profiles folder included.
 //
 // The reason it gives tells Claude to ask you. It's a guard, not the lock: your console asks for
 // you as well. It can't follow what's assembled while a command runs (a name built by a program or
@@ -113,55 +115,105 @@ function inProfiles(p) {
   const m = /(?:^|\/)\.obysphere[^/]*(?:\/(.*))?$/i.exec(s);
   return m ? m[1] || '' : null;
 }
-// macOS gives every file other full paths that no realpath folds back (/System/Volumes/Data/…,
-// /.nofollow/…, /.vol/<volume>/<inode>/…): the profiles folders are also known by what they are,
-// their device and inode, and a path by the folders it's in as the disk has them, each `..` taken
-// by the system, not by the spelling
-const statOf = (p) => {
+// ===== inside
+// Whether a path is in a folder, by what the two are rather than how they're written (#211). This
+// section is the same in rep.mjs and in the plugin's guard (plugins/obysphere/scripts/guard.mjs),
+// and test/paths-inside.test.mjs keeps it so. A folder has other full paths than the one you know:
+// macOS's /System/Volumes/Data/…, /.nofollow/… and /.vol/<volume>/<inode>/… (no realpath folds
+// them back), a bind mount on Linux, and a link to it or to a folder above it. So a path is known
+// by what it is (its device and inode), its links followed, and so is each folder it's in, up to
+// /, each `..` taken as the disk has it, not as the path spells it. What isn't there yet (a file
+// about to be written, folders not made yet) is in whatever the nearest folder that's there is in,
+// and a link to what isn't there yet is where its target would be.
+
+// a path's stat (device and inode as bigints), its links followed; null when nothing is there or
+// it has no inode
+function statOf(p) {
   try {
     const s = fs.statSync(p, { bigint: true });
     return s.ino ? s : null;
   } catch {
     return null;
   }
-};
-const idOf = (s) => (s ? `${s.dev}:${s.ino}` : null);
-let rootIds;
-const roots = () => (rootIds ??= new Set([PROFILES && path.resolve(PROFILES), path.join(HOME, '.obysphere'), path.join(HOME, '.obysphere-mvp')].filter(Boolean).map((r) => idOf(statOf(r))).filter(Boolean)));
-// [path, id] of the nearest folder a path is in that's there (the path itself, a folder) and each
-// one up to /; and `below`, the names from that folder down to the path (a file's own, and those of
-// folders not made yet: what isn't there is inside whatever it's under)
-// (each folder's own walk up is kept: a command over many files of one project walks a few)
-const upFrom = new Map(); // folder id -> [path, id] of it and each one up to /
-function foldersUp(p) {
+}
+// what a path is: its device and inode, or null
+function idAt(p) {
+  const s = statOf(p);
+  return s ? `${s.dev}:${s.ino}` : null;
+}
+// a link's target as it's written, or null when the path isn't a link
+function linkOf(p) {
+  try {
+    return fs.readlinkSync(p);
+  } catch {
+    return null;
+  }
+}
+// [path, id] of the folder a path is, or is in, and of each folder above it up to /, as the disk
+// has them (its links followed: a link to a file is in the folder its target is in, however the
+// target is spelled, and so is a link to a file not made yet); `below`: the names from that folder
+// down to the path (a file's own, and those not made yet). memo: a Map for one short run, where
+// many paths share a few folders (each folder's walk up is kept); a process that keeps running
+// leaves it out, since folders move
+function foldersUp(p, memo = null) {
   const out = [];
   const below = [];
   let d = p;
   let s = statOf(d);
-  for (let i = 0; i < 256 && !s?.isDirectory() && path.dirname(d) !== d; i++) {
+  for (let i = 0; i < 256 && !s && path.dirname(d) !== d; i++) {
+    const to = linkOf(d);
+    if (to === null) {
+      below.unshift(path.basename(d));
+      d = path.dirname(d);
+    } else d = path.isAbsolute(to) ? to : path.dirname(d) + path.sep + to; // its `..` as the disk takes them
+    s = statOf(d);
+  }
+  // what's there, as the disk has it (no real path: /.vol/…, kept as written)
+  try {
+    if (s) d = fs.realpathSync.native(d);
+  } catch {}
+  if (s && !s.isDirectory()) {
     below.unshift(path.basename(d));
     s = statOf((d = path.dirname(d)));
   }
   for (; s && out.length < 256; s = statOf((d += path.sep + '..'))) {
-    const id = idOf(s);
-    if (id === out.at(-1)?.[1]) break;
-    if (upFrom.has(id)) {
-      out.push(...upFrom.get(id));
+    const id = `${s.dev}:${s.ino}`;
+    if (id === out.at(-1)?.[1]) break; // / is its own ..
+    if (memo?.has(id)) {
+      out.push(...memo.get(id));
       break;
     }
     out.push([d, id]);
   }
-  for (let i = 0; i < out.length && !upFrom.has(out[i][1]); i++) upFrom.set(out[i][1], out.slice(i));
+  if (memo) for (let i = 0; i < out.length && !memo.has(out[i][1]); i++) memo.set(out[i][1], out.slice(i));
   out.below = below;
   return out;
 }
+// where a path is in one of the folders (or is one of the files) whose ids are given (a Set of idAt
+// values): { id, k, up }, k the index in up (foldersUp) of that folder, or -1 when it's the path
+// itself, a file by another name; null when it's in none
+function insideOf(p, ids, memo = null) {
+  const up = foldersUp(p, memo);
+  const k = up.findIndex(([, id]) => ids.has(id));
+  if (k >= 0) return { id: up[k][1], k, up };
+  const own = idAt(p);
+  return own && ids.has(own) ? { id: own, k: -1, up } : null;
+}
+// ===== end of inside
+
+// the profiles folders, by what they are: so any other path to one names it (macOS's
+// /System/Volumes/Data/…, /.nofollow/…, /.vol/<volume>/<inode>/…, a bind mount, a link)
+const upMemo = new Map(); // the guard judges one call: each folder's walk up is kept for it
+let rootIds;
+const roots = () => (rootIds ??= new Set([PROFILES && path.resolve(PROFILES), path.join(HOME, '.obysphere'), path.join(HOME, '.obysphere-mvp')].filter(Boolean).map(idAt).filter(Boolean)));
 // in a profiles folder as the disk has it, and not in a profile's instruments/
 function physicallyClosed(p) {
   if (!roots().size) return false;
-  const up = foldersUp(p);
-  const k = up.findIndex(([, id]) => roots().has(id));
-  if (k < 0) return false;
-  if (k >= 2) return idOf(statOf(up[k - 1][0] + path.sep + 'instruments')) !== up[k - 2][1];
+  const hit = insideOf(p, roots(), upMemo);
+  if (!hit) return false;
+  const { up, k } = hit;
+  if (k < 0) return true;
+  if (k >= 2) return idAt(up[k - 1][0] + path.sep + 'instruments') !== up[k - 2][1];
   // the profiles folder or a profile is the nearest that's there: open only under a profile's
   // instruments/ not made yet (a file in either, or a new profile's own files, are closed)
   const names = up.below.slice(k === 0 ? 1 : 0);
@@ -191,8 +243,8 @@ let aboveIds;
 function above(abs) {
   const d = fold(slash(abs)).replace(/\/+$/, '') + '/';
   if ([path.join(HOME, '.obysphere'), PROFILES && path.resolve(PROFILES)].filter(Boolean).some((r) => fold(slash(r)).startsWith(d))) return true;
-  aboveIds ??= new Set([PROFILES && path.resolve(PROFILES), path.join(HOME, '.obysphere')].filter(Boolean).flatMap((r) => (roots().has(idOf(statOf(r))) ? foldersUp(r + path.sep + '..').map(([, id]) => id) : [])));
-  return aboveIds.has(idOf(statOf(abs)));
+  aboveIds ??= new Set([PROFILES && path.resolve(PROFILES), path.join(HOME, '.obysphere')].filter(Boolean).flatMap((r) => (roots().has(idAt(r)) ? foldersUp(r + path.sep + '..', upMemo).map(([, id]) => id) : [])));
+  return aboveIds.has(idAt(abs));
 }
 
 // a glob, brace or variable form of one path segment as a regex; null for a plain name
@@ -363,6 +415,56 @@ function writtenInProfiles(s, abs) {
   return i >= 0 ? segs.slice(i + 1).join('/') : null;
 }
 
+// a path written in a command, from the session's folder, its `..` kept: the disk takes each one
+// after the links before it
+const UP = /(?:^|\/)\.\.(?:\/|$)/;
+const asWritten = (cwd, w) => (path.isAbsolute(w) ? w : `${slash(cwd)}/${w}`);
+// something is there (a link too, its target made or not); a link
+function lstatOf(p) {
+  try {
+    return fs.lstatSync(p, { throwIfNoEntry: false }) || null;
+  } catch {
+    return null;
+  }
+}
+const there = (p) => !!lstatOf(p);
+const isLink = (p) => !!lstatOf(p)?.isSymbolicLink();
+// a glob in a command as the shell expands it on the disk, from the session's folder, its `..`
+// kept: into `out`, each path it names that goes through a link (a link it names, as `cat *` names
+// one in the session's folder, or one before a `..`). false when it reads more than it can in time
+function expand(cwd, w, out) {
+  let at = [[w.startsWith('/') ? '' : slash(cwd).replace(/\/+$/, ''), false]];
+  let read = 0;
+  const segs = w.split('/').filter((seg) => seg && seg !== '.');
+  for (const [i, seg] of segs.entries()) {
+    const re = globRe(seg);
+    const next = [];
+    for (const [d, linked] of at) {
+      if (!re) {
+        next.push([`${d}/${seg}`, linked || isLink(`${d}/${seg}`)]);
+        continue;
+      }
+      let names = [];
+      try {
+        names = fs.readdirSync(d || '/', { withFileTypes: true });
+      } catch {}
+      if ((read += names.length) > 65536) return false;
+      // a dot name only for a glob that starts with a dot (or a variable), and before a `/` only a
+      // folder, as the shell has them
+      for (const e of names) {
+        if (!re.test(e.name) || (e.name[0] === '.' && !/^[.$]/.test(seg))) continue;
+        const p = `${d}/${e.name}`;
+        if (i < segs.length - 1 && !(e.isDirectory() || (e.isSymbolicLink() && statOf(p)?.isDirectory()))) continue;
+        next.push([p, linked || e.isSymbolicLink()]);
+      }
+    }
+    if (next.length > 65536) return false;
+    at = next;
+  }
+  for (const [p, linked] of at) if (linked) out.add(p);
+  return true;
+}
+
 // a profiles folder named in a command: by name, by a glob, brace or variable that could be its
 // name, by the folder OBYSPHERE_HOME names; a profile's files searched for from a folder above
 // one; or, from inside a profile, its files by their names there
@@ -371,6 +473,7 @@ function touchesProfiles(text, cwd) {
   const inside = closed(cwd);
   const links = new Map(); // what's looked at on the disk, after the rest: an instrument (or, from inside a profile, any name)
   const paths = new Set(); // and any other path it names, as the disk has it (another spelling of a profile's file)
+  const bare = new Set(); // and a name in the session's folder (cat k, ./k): judged when it's a link
   let fromAbove = false;
   let named = false;
   // the folders the command changes into (cd, pushd, -C, --directory, --chdir), each as written, from
@@ -392,14 +495,20 @@ function touchesProfiles(text, cwd) {
     for (const run of forms) {
       const glob = /[*?[{$]/.test(run);
       for (const r of new Set([run, run.replace(/\\/g, '/')])) {
-        // its `..` resolved first, as the shell would (so a check per path, however long)
-        const s = path.posix.normalize(slash(tilde(r)));
+        // its `..` folded first, as it's spelled (so a check per path, however long); and on the disk
+        // as written too, each `..` as the disk takes it: through a link to a profile's instruments/,
+        // inst/../keys.json is the profile's keys
+        const w = slash(tilde(r));
+        const s = path.posix.normalize(w);
         const abs = glob ? null : path.resolve(cwd, s);
         const rest = writtenInProfiles(s, abs);
         if (rest !== null && !OPEN.test(rest)) return true;
         if (abs && (rest !== null || inside)) links.set(abs, rest !== null);
         else if (abs && s.includes('/')) paths.add(abs);
+        else if (abs) bare.add(abs);
+        if (abs && UP.test(w)) paths.add(asWritten(cwd, w));
         if (inside && glob && !r.startsWith('-')) return true;
+        if (glob && !r.startsWith('-') && !expand(cwd, w, paths)) return true;
         // and read from each folder the command changes into
         if (s.startsWith('/') || r.startsWith('-')) continue;
         for (const d of dirs) {
@@ -407,8 +516,12 @@ function touchesProfiles(text, cwd) {
           const abs2 = glob || /[*?[{$]/.test(d) ? null : path.resolve(cwd, s2);
           const rest2 = writtenInProfiles(s2, abs2);
           if (rest2 !== null && !OPEN.test(rest2)) return true;
-          // on the disk too: one that leaves the folder (..) or is there (a link in it)
-          if (!abs2 || !(s.split('/').includes('..') || fs.existsSync(abs2))) continue;
+          if (!abs2 && !expand(cwd, `${d}/${w}`, paths)) return true;
+          if (!abs2) continue;
+          // on the disk too: one that leaves the folder (..), as written as well, or is there (a link
+          // in it, its target made or not)
+          if (UP.test(`${d}/${w}`)) paths.add(asWritten(cwd, `${d}/${w}`));
+          if (!(s.split('/').includes('..') || there(abs2))) continue;
           if (rest2 !== null) links.set(abs2, true);
           else paths.add(abs2);
         }
@@ -420,6 +533,9 @@ function touchesProfiles(text, cwd) {
     }
   }
   if (named && fromAbove) return true;
+  // a name in the session's folder that's a link there is judged as the other paths are
+  if (bare.size > 65536) return true; // more than it reads in time
+  for (const abs of bare) if (isLink(abs)) paths.add(abs);
   // read where a link leads: a few at most, and other paths by the thousand (a command over a
   // project's files), so a command can't be made too long to judge in time
   if (links.size > 64 || paths.size > 4096) return true;
@@ -454,6 +570,8 @@ export function judge(input) {
   const root = path.resolve(cwd, typeof file === 'string' && file ? tilde(file) : '.');
   if ((typeof file === 'string' && file) || ['Grep', 'Glob'].includes(tool)) {
     if (closed(root)) return FILES_WHY; // (a search with no folder looks in the session's)
+    // and as written, its `..` as the disk takes them, if the tool doesn't fold them first
+    if (typeof file === 'string' && UP.test(slash(file)) && closed(asWritten(cwd, slash(tilde(file))))) return FILES_WHY;
     if (/^console-auth\.json$/i.test(path.basename(root))) return FILES_WHY;
   }
   // a glob (Glob's pattern, Grep's file filter): a profiles folder it could name, or a profile's
