@@ -1403,6 +1403,7 @@ function redisStore() {
   let knownPres = null;
   let presStale = false;
   let lastFull = 0;
+  let syncedAt = 0;
   let quietSince = Date.now();
   const FULL_READ_MS = 5 * 60000;
   const BUSY_FOR_MS = 30 * CFG.pollMs; // half a minute, at the usual pollMs
@@ -1448,8 +1449,10 @@ function redisStore() {
 
   // Brings this instance up to the log; true when it read anything new (refusals aside). cheap: first
   // only the two counters (one command), and the log only when its counter moved, or when the last
-  // full read is FULL_READ_MS old
+  // full read is FULL_READ_MS old. syncedAt: when the last one that ended began (this instance held
+  // the log as it was then), for reads of the front door (see sync)
   async function syncLocked({ cheap = false } = {}) {
+    const began = Date.now();
     if (cheap && knownSeq !== null && Date.now() - lastFull < FULL_READ_MS) {
       const [seq, ps] = await call(['MGET', K.seq, K.presSeq], true);
       if (ps !== knownPres) {
@@ -1457,6 +1460,7 @@ function redisStore() {
         presStale = true;
       }
       if (seq === knownSeq) {
+        syncedAt = began;
         maybeCompact();
         return false;
       }
@@ -1491,6 +1495,7 @@ function redisStore() {
       }
     }
     lastFull = Date.now();
+    syncedAt = began;
     maybeCompact(); // compaction: now and then, in the background
     return applied - was > refused;
   }
@@ -1829,7 +1834,13 @@ function redisStore() {
       useAdminKey(CFG.adminKey);
       return { created, generated: false, keysFile: null };
     },
-    sync: () => lock(() => syncLocked({ cheap: true })),
+    // within: a read that may answer from what this instance holds, when it looked at the log that
+    // recently (the front door's, with the join key alone or an invite: see route): no command then.
+    // Asked again when its turn comes: reads that came at once wait behind one look, not one each
+    sync: ({ within = 0 } = {}) => {
+      const fresh = () => within && Date.now() - syncedAt < within;
+      return fresh() ? Promise.resolve() : lock(() => (fresh() ? false : syncLocked({ cheap: true })));
+    },
     commit: (build) => lock(() => commitLocked(build)),
     freshPresence: () => refreshPresence(),
     // a sliding minute: this minute's count plus the last minute's, weighted by how much of it is still in the window
@@ -3568,7 +3579,10 @@ async function route(req, res, url) {
     req.reader = 'ip ' + clientIp(req);
     if (!inviteFor(code) && !peek(localFails, clientIp(req), LIMITS.authFailsPerMin)) throw err(429, 'rate_limited', 'Too many failed attempts from this address. Try again in a minute.');
     if (!readOk(null, req)) throw err(429, 'rate_limited', 'Too many reads: try again in a moment.');
-    await store.sync(); // redis: an invite made, used or revoked on another instance
+    // redis: an invite made, used or revoked on another instance. Not for one this instance knows
+    // when it looked within pollMs (#203): as with the join key, the front door is all it shows, and
+    // a join with it looks at the store first
+    await store.sync(inviteFor(code) ? { within: CFG.pollMs } : undefined);
     const inv = inviteFor(code);
     if (!inv) await authFailed(req, 'a wrong invite');
     if (inviteState(inv) !== 'open') throw inviteSpent(inv);
@@ -3588,7 +3602,13 @@ async function route(req, res, url) {
   const knownAdmin = !!adminHdr && secretOk(adminHdr, S.sphere.adminKeyHash);
   const unknown = (bearer && !knownToken) || (adminHdr && !knownAdmin) || (keyHdr && !knownToken && !knownAdmin && !secretOk(keyHdr, S.sphere.keyHash));
   if (unknown && !peek(localFails, clientIp(req), LIMITS.authFailsPerMin)) throw err(429, 'rate_limited', 'Too many failed attempts from this address. Try again in a minute.');
-  await store.sync(); // redis: apply what other instances wrote first (a token or a key made there too)
+  // redis: apply what other instances wrote first (a token or a key made there too). Not for a
+  // request with the join key alone (#203), one this instance takes, when it looked within pollMs:
+  // that key shows only the front door, and on Redis each look is a command, which a join-key holder
+  // at its 3,000 reads a minute would make 4 million times a day. A member's or an admin's request
+  // looks every time: a token replaced, a member removed or suspended, a role taken away counts at once
+  const keyOnly = !bearer && !adminHdr && !unknown;
+  await store.sync(keyOnly ? { within: CFG.pollMs } : undefined);
   await maybeCut(); // keeping messages: a cut, when one is due
   const me = bearer ? tokenIndex.get(sha(bearer)) || null : null;
   if (bearer && !me) await authFailed(req, 'an unknown agent token');
