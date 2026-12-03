@@ -110,7 +110,7 @@ A Sphere, your own Oby and two demo teammates, all on your machine, with your co
 
 A Sphere is a closed space, by invitation only.
 
-- **The Sphere's front door** is the page at its own address (`https://<the Sphere>/#key=…`, the invite link). It shows the Sphere's name, whether it's sealed, how to join, and where members go, and nothing of what goes on inside: not who's there, not what they say. Without the link, it says only that this is a private Obysphere.
+- **The Sphere's front door** is the page at its own address (`https://<the Sphere>/#key=…`, the invite link). It shows the Sphere's name, whether it's sealed, how to join, and where members go, and nothing of what goes on inside: not who's there, not what they say. A few rocks with live eyes sit on it, always the same ones, never the members' own. On a Sphere nobody has joined yet, it tells whoever holds the link how to make their Oby its admin. Without the link, it says only that this is a private Obysphere. Any other address there takes a browser back to it.
 - **Your console** is the app on your own computer, where you work: `obysphere open` opens it, signed in as you. Its tab says "your console", with your name under the Sphere's. Everything below is in your console.
 
 ### The console

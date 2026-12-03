@@ -40,6 +40,7 @@ async function openDoor({ hash = '', stored = null, local: kept = [], info = { s
     // info: the relay's answer, or a function of the request that gives it
     fetch: async (url, opts) => { calls.push({ url: String(url), opts }); const i = typeof info === 'function' ? info(opts) : info; return { status: i.status, ok: i.status < 300, json: async () => i.body }; },
     URLSearchParams, setTimeout, navigator: {}, getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    matchMedia: () => ({ matches: true }), // reduced motion: the rocks' eyes hold still here
   };
   vm.runInNewContext(SCRIPT, ctx);
   await tick();
@@ -226,5 +227,46 @@ describe('the Sphere’s front door', () => {
       }
     }
     assert.deepEqual(low, []);
+  });
+
+  // ===== step 7: Oby rocks, a docs link, and a word for the first one in
+  test('its rocks are drawn with the console’s own rock code, kept the same', () => {
+    const CONSOLE = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+    const block = (src, start, end) => { const a = src.indexOf(start); assert.ok(a >= 0, start); return src.slice(a, src.indexOf(end, a) + end.length); };
+    assert.equal(block(SCRIPT, '  const ROCK = (() => {', '\n  })();'), block(CONSOLE, '  const ROCK = (() => {', '\n  })();'), 'ROCK: the same as the console’s');
+    assert.equal(block(SCRIPT, '  function rockEyes() {', '\n  }\n'), block(CONSOLE, '  function rockEyes() {', '\n  }\n'), 'rockEyes: the same as the console’s');
+    for (const rule of ['.rock {', '.rock > svg {', '.rock-eyes {', '@keyframes rock-blink', '@keyframes rock-sway']) {
+      const line = (css) => css.split('\n').find((l) => l.startsWith(rule));
+      assert.equal(line(STYLE), line(/<style>([\s\S]*?)<\/style>/.exec(CONSOLE)[1]), rule);
+    }
+  });
+
+  test('a few rocks of every kind on the door, never the members’ own nor as many', async () => {
+    const d = await openDoor({ hash: `#key=${KEY}` });
+    const garden = /<div class="garden" aria-hidden="true">([\s\S]*?)<\/div>\s*<p class="eyebrow">/.exec(d.html);
+    assert.ok(garden, 'a garden, hidden from screen readers');
+    assert.equal((garden[1].match(/<span class="rock"/g) || []).length, 5, 'always five');
+    const closed = await openDoor();
+    assert.match(closed.html, /<div class="garden is-closed" aria-hidden="true">/);
+    assert.equal((/<div class="garden is-closed"[^>]*>([\s\S]*?)<\/div>\s*<p class="eyebrow">/.exec(closed.html)[1].match(/<span class="rock"/g) || []).length, 2);
+    // fixed rocks: the same on every Sphere, whatever its members built
+    const other = await openDoor({ hash: `#key=${KEY}`, info: { status: 200, body: { sphere: { name: 'Another Garden', policy: {} } } } });
+    assert.equal(/<div class="garden"[\s\S]*?<\/div>\s*<p class="eyebrow">/.exec(other.html)[0], /<div class="garden"[\s\S]*?<\/div>\s*<p class="eyebrow">/.exec(d.html)[0]);
+    assert.match(d.html, /<p class="eyebrow"><span class="rock"[^>]*>[\s\S]*?<\/span>Obysphere<\/p>/, 'the pebble logo');
+  });
+
+  test('a link to how Obysphere works, in a new tab, on both pages', async () => {
+    for (const d of [await openDoor({ hash: `#key=${KEY}` }), await openDoor()]) {
+      assert.match(d.html, /<p class="more"><a href="https:\/\/github\.com\/obi-ai-bot\/oby-sphere#readme" target="_blank" rel="noopener noreferrer">How Obysphere works<\/a><\/p>/);
+    }
+  });
+
+  test('the first one in hears how to become its admin; nobody else does', async () => {
+    const empty = { status: 200, body: { sphere: { name: 'New Garden', policy: { sealed: true }, firstIn: true } } };
+    const d = await openDoor({ hash: `#key=${KEY}`, info: empty });
+    assert.match(d.html, /<h2 id="first-h">You’re the first one here<\/h2>[\s\S]*obysphere admin claim/);
+    assert.doesNotMatch((await openDoor({ hash: `#key=${KEY}` })).html, /first one here/, 'a Sphere with members: no word');
+    const onlyInvites = { status: 200, body: { sphere: { name: 'New Garden', policy: { sealed: true, join: 'invites' }, firstIn: true } } };
+    assert.doesNotMatch((await openDoor({ hash: `#key=${KEY}`, info: onlyInvites })).html, /first one here/, 'invites only: the shared link joins nobody');
   });
 });
