@@ -335,7 +335,7 @@ describe("an answer to a hop sees what anyone may, not what the Oby that passed 
     const run = await hopFrom(ALICE_SEALED, { message: HOP_SEALED });
     const context = contextOf(run);
     assert.ok(context, `#general is public: its history is there\n${run.prompt}`);
-    assert.match(context, /bob \(for Bob Test\) → carol \(for Carol Test\): \[sealed\]/);
+    assert.match(context, /"from":"bob \(for Bob Test\)","to":\["carol \(for Carol Test\)"\],"words":"\[sealed\]"/);
     keeps(run.prompt, HIDDEN, "carol's answer to the hop in #general");
     const got = await reads(run.mcp.mcpServers.obysphere, ['general']);
     assert.ok(!got.general.isError && got.general.text.includes('[sealed]'), got.general.text);

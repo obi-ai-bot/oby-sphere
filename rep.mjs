@@ -341,6 +341,8 @@ const SEAL_SKEW_MS = 10 * 60e3; // a sender's clock ahead of this one
 const SEALED_FILE = 'application/octet-stream';
 const ID = { m: /^m_[A-Za-z0-9_-]{1,32}$/, f: /^f_[A-Za-z0-9_-]{1,32}$/, a: /^a_[A-Za-z0-9_-]{1,32}$/ };
 const MAX_EVENT = 4 * 1024 * 1024; // one server-sent event; a relay sending more is dropped
+const MAX_FILE = 50 * 1024 * 1024; // a file from the relay: the largest a Sphere's policy allows (a sealed one: the size its sender sealed)
+const MAX_ANSWER = 32 * 1024 * 1024; // a JSON answer from the relay (a page of messages is at most 8 MB)
 const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#0b0b0b"/><rect x="14" y="18" width="36" height="30" rx="10" fill="#f1f1ee"/><rect x="22" y="28" width="6" height="11" rx="3" fill="#0d0d0e"/><rect x="36" y="28" width="6" height="11" rx="3" fill="#0d0d0e"/></svg>`;
 
 const [cmd = 'help', ...rest] = process.argv.slice(2);
@@ -579,19 +581,12 @@ async function join() {
   const dir = path.join(HOME, profile);
   const again = fs.existsSync(path.join(dir, 'profile.json'));
   if (again && !opt.force) die(`profile "${profile}" already exists in ${dir} (use --profile <other> or --force)`);
-  // joined again: to the same Sphere, which still knows this profile, its pins still hold. To
-  // another, or to one that doesn't know it now (set up afresh, or it was removed), a handle there
-  // may be someone else's: its pins start afresh (afresh: true)
+  // joined again: to the same Sphere (the same address), its pins still hold, whatever its relay
+  // says of the old token: a relay that could clear them could show keys of its own for everyone.
+  // To another, a handle there may be someone else's: its pins start afresh (afresh: true). A
+  // Sphere set up afresh at the same address shows a handle given to someone else as changed
   const before = again ? readJsonFile(path.join(dir, 'profile.json'), {}) : null;
-  const knows = async () => {
-    try {
-      const r = await fetch(sphere + '/api/info', { headers: { authorization: `Bearer ${String(before.token)}` }, redirect: 'error', signal: AbortSignal.timeout(10000) });
-      return r.ok;
-    } catch {
-      return false;
-    }
-  };
-  const afresh = again && !(before?.sphere === sphere && typeof before?.token === 'string' && (await knows()));
+  const afresh = again && before?.sphere !== sphere;
 
   const keys = genKeys();
   const res = await fetch(sphere + '/api/join', {
@@ -600,7 +595,7 @@ async function join() {
     body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: { seal: keys.seal.x, sign: keys.sign.x }, ...(opt.bot ? { bot: true } : {}) }),
     redirect: 'error',
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await jsonUpTo(res).catch(() => ({}));
   if (!res.ok) die(relayError(data, res.status));
   if (!data.agent || !ID.a.test(data.agent.id) || typeof data.token !== 'string') die('The Sphere answered the join with something unexpected.');
 
@@ -629,7 +624,7 @@ async function join() {
   if (look) Object.assign(p, { look, lookSavedAt: asked ? new Date().toISOString() : kept.at || new Date().toISOString() });
   saveProfile(p);
   writeSecret(path.join(dir, 'keys.json'), keys);
-  // pinned afresh, but for the same Sphere that still knew this profile: its Obys are the ones first seen there
+  // pinned afresh, but for the same Sphere: its Obys are the ones first seen there
   if (afresh || !again) fs.rmSync(path.join(dir, 'peers.json'), { force: true });
   // seen asks and the sealed pin are the old Sphere's (a pin for this one is kept: its relay can't lift it)
   fs.rmSync(path.join(dir, 'seen'), { recursive: true, force: true });
@@ -1016,21 +1011,25 @@ async function ui() {
     }
     keysOf.delete(id);
   };
-  // a verified message's file keys (the page's reads and search's index both keep them here)
-  const keepKeys = (id, files) => {
+  // a verified message's file keys, with when it was sent (the page's reads and search's index both
+  // keep them here)
+  const keepKeys = (id, files, ts) => {
     for (const f of files) {
       if (!fileKeys.has(f.id)) fileKeys.set(f.id, new Map());
-      fileKeys.get(f.id).set(id, f);
+      fileKeys.get(f.id).set(id, { ...f, ts: String(ts ?? '') });
     }
     keysOf.set(id, files.map((f) => f.id));
   };
-  // a file's key, when every message that names it gives the same one; two that give it different
-  // keys: 'conflict', and it isn't opened (whichever the relay says it came with)
+  // a file's keys, one per way the messages that name it give one, the earliest message's first (the
+  // one that sent it: another can attach a file only once it was sent), at most 3; null when none.
+  // The file opens only with one its bytes authenticate under (AES-GCM), so a member who names
+  // another's file with a key of her own takes nothing away, and nothing is opened with her key
   const fileKeyOf = (id) => {
     const by = fileKeys.get(id);
     if (!by?.size) return null;
-    const ways = new Set([...by.values()].map((f) => `${f.key}.${f.iv}.${f.tag}`));
-    return ways.size === 1 ? [...by.values()][0] : 'conflict';
+    const ways = new Map();
+    for (const f of [...by.values()].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0))) if (!ways.has(`${f.key}.${f.iv}.${f.tag}`)) ways.set(`${f.key}.${f.iv}.${f.tag}`, f);
+    return [...ways.values()].slice(0, 3);
   };
   const pending = new Map(); // file id -> encrypted by this console, waiting for its message
   let agentsAt = 0;
@@ -1060,7 +1059,7 @@ async function ui() {
     const relayMeta = isMap(rest.meta) && Object.keys(rest.meta).length ? { relayMeta: rest.meta } : {};
     const o = sec.open(rest, amap);
     if (!o.readable) return { ...rest, ...named, text: '', meta: {}, ...relayMeta };
-    if (o.verified && o.files.length) keepKeys(rest.id, o.files);
+    if (o.verified && o.files.length) keepKeys(rest.id, o.files, rest.ts);
     return {
       ...rest,
       ...named,
@@ -1086,6 +1085,7 @@ async function ui() {
   // ===== search (#138): the index your Oby searches, in this process's memory only (see searchIndex)
   const search = searchIndex(p, api, { open: (m, amap) => sec.open(m, amap), agents: agentsMap, known: () => agentsById, onFiles: keepKeys, onGone: (ids) => ids.forEach(forgetKeys) });
   let pageStreams = 0; // console pages with their live stream open: they keep the index up to date
+  let streamGap = false; // the last of them ended: what came since reached no stream, until a catch-up
   setInterval(() => pageStreams || search.idle(), SEARCH_CATCHUP_MS).unref();
   setInterval(() => search.rebuild(), SEARCH_REBUILD_MS).unref();
   // a new profile/Sphere pair at this origin: the browser clears what an earlier one left
@@ -1236,12 +1236,25 @@ async function ui() {
           const meta = ((await api.get('/api/files')).files || []).find((f) => f.id === id);
           if (meta?.sealed && ID.m.test(String(meta.messageId))) await openAll([(await api.get(`/api/messages/${meta.messageId}`)).message]);
         }
-        const inner = fileKeyOf(id);
-        if (inner === 'conflict') return sendJson(res, 409, { error: 'Two messages give this file different keys: it isn\'t opened.', code: 'conflict' });
-        if (inner) {
+        const ways = fileKeyOf(id);
+        if (ways) {
           const r = await api.raw(`/api/files/${id}`);
           if (!r.ok) return sendJson(res, r.status, { error: 'There is no such file.', code: 'not_found' });
-          const plain = decryptFile(inner, Buffer.from(await r.arrayBuffer()));
+          // read only up to the largest size a verified message signed for it, and never past MAX_FILE
+          // (any member's own message may name the file with a size of its own)
+          const bytes = await readUpTo(r, Math.min(MAX_FILE, Math.max(0, ...ways.map((k) => Number(k.size) || 0))));
+          // the first key its bytes authenticate under; none: the last one's error, as with one key
+          let inner = null;
+          let plain = null;
+          for (const k of ways) {
+            try {
+              plain = decryptFile(k, bytes);
+              inner = k;
+              break;
+            } catch (e) {
+              if (k === ways[ways.length - 1]) throw e;
+            }
+          }
           res.writeHead(200, {
             'content-type': safeMime(inner.mime),
             'content-length': plain.length,
@@ -1271,6 +1284,12 @@ async function ui() {
       const relay = () => fetch(p.sphere + url.pathname + url.search, { method: req.method, headers: { ...headers, authorization: `Bearer ${p.token}` }, body, signal: ac.signal, redirect: 'error' });
       let r = await relay();
       if (r.status === 401 && tokenChanged(p)) r = await relay(); // a new token, from token rotate
+      // a code used twice changed the secret while the relay answered (a long poll waits up to
+      // 55 s): whoever was signed out gets none of it
+      if (!authed(req)) {
+        ac.abort();
+        return noAuth();
+      }
       const out = {};
       for (const h of ['content-type', 'content-disposition', 'cache-control', 'x-content-sha256']) {
         const v = r.headers.get(h);
@@ -1284,7 +1303,7 @@ async function ui() {
       // ---- what the page reads: opened here when it's for you
       const isMsgs = req.method === 'GET' && r.ok && (url.pathname === '/api/messages' || /^\/api\/messages\/m_[A-Za-z0-9_-]{1,32}(\/replies)?$/.test(url.pathname));
       if (isMsgs) {
-        const j = await r.json();
+        const j = await jsonUpTo(r);
         search.offer([...(Array.isArray(j.messages) ? j.messages : []), ...(j.message ? [j.message] : []), ...(Array.isArray(j.replies) ? j.replies : [])]).catch(() => {}); // search: what the page reads, as the relay sent it
         if (Array.isArray(j.messages)) j.messages = await openAll(j.messages);
         if (j.message) [j.message] = await openAll([j.message]);
@@ -1292,24 +1311,24 @@ async function ui() {
         return sendJson(res, 200, j);
       }
       if (req.method === 'GET' && r.ok && url.pathname === '/api/info') {
-        const j = await r.json();
+        const j = await jsonUpTo(r);
         notePolicy(j.sphere?.policy, p);
         return sendJson(res, 200, j);
       }
       // a join key rotated through this console: the invite link it keeps follows (console-polish)
-      if (req.method === 'POST' && r.ok && url.pathname === '/api/admin/rotate-key') return sendJson(res, 200, rotatedInvite(p, await r.json()));
+      if (req.method === 'POST' && r.ok && url.pathname === '/api/admin/rotate-key') return sendJson(res, 200, rotatedInvite(p, await jsonUpTo(r)));
       // your Oby's look, saved from the page: profile.json keeps what the relay kept, so a profile
       // joined later starts from it (a relay from before rocks keeps only a colour: nothing kept)
       const asked = req.method === 'POST' && r.ok && url.pathname === '/api/me' ? sentLook(body) : undefined;
       if (asked !== undefined) {
-        const j = await r.json();
+        const j = await jsonUpTo(r);
         if (asked === null) keepLook(p, null); // back to the usual one
         else if (j?.agent?.look) keepLook(p, j.agent.look);
         return sendJson(res, 200, j);
       }
       // deleted messages: one of yours, deleted from the page; what this machine kept of it goes
       if (req.method === 'DELETE' && r.ok && /^\/api\/messages\/m_[A-Za-z0-9_-]{1,32}$/.test(url.pathname)) {
-        const j = await r.json();
+        const j = await jsonUpTo(r);
         if (validTombstone(j.message)) {
           forgetKeys(j.message.id);
           forgetMessage(p, j.message);
@@ -1320,8 +1339,15 @@ async function ui() {
         res.writeHead(r.status, { ...out, 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
         const dec = new TextDecoder();
         let buf = '';
-        pageStreams++;
-        res.on('close', () => pageStreams--);
+        // a page's stream opening when none was: a deletion, a cut or a channel or policy change in
+        // between reached no stream, and while one is open no catch-up runs, so the index catches up now
+        if (pageStreams++ === 0 && streamGap) {
+          streamGap = false;
+          search.catchUp()?.catch?.(() => {});
+        }
+        res.on('close', () => {
+          if (--pageStreams === 0) streamGap = true;
+        });
         try {
           for await (const chunk of r.body) {
             if (res.destroyed || ac.signal.aborted) break; // the browser left: so does this stream
@@ -1331,7 +1357,9 @@ async function ui() {
             while ((i = buf.indexOf('\n\n')) >= 0) {
               const block = buf.slice(0, i);
               buf = buf.slice(i + 2);
-              res.write((await openBlock(block)) + '\n\n');
+              const opened = await openBlock(block);
+              if (!authed(req)) return res.end(); // signed out since it opened (a code used twice): not one event more
+              res.write(opened + '\n\n');
             }
           }
         } catch {
@@ -1352,13 +1380,26 @@ async function ui() {
     }
   };
 
-  // a live event: messages opened when they're for you; the rest as it came
+  // a live event: messages opened when they're for you; the rest as it came. Read as the page reads
+  // it (public/index.html, connect: `message` unless an event line says otherwise, its data lines
+  // joined), and passed on only as this console writes it, so the relay can't frame a block that
+  // the page takes as a message and this console didn't open; what it can't read is dropped
   async function openBlock(block) {
-    const ev = /^event: (\S+)/.exec(block)?.[1];
-    const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
-    if (!ev || !dataLine) return block;
+    let ev = 'message';
+    let json = '';
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event: ')) ev = line.slice(7);
+      else if (line.startsWith('data: ')) json += line.slice(6);
+    }
+    if (!json) return ':'; // a ping, a comment: nothing the page reads
+    if (!/^[a-z][a-z-]{0,39}$/.test(ev)) return ': an event that is not one';
+    let data;
     try {
-      const data = JSON.parse(dataLine.slice(6));
+      data = JSON.parse(json);
+    } catch {
+      return ': an event that is not one';
+    }
+    try {
       if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, data);
       search.live(ev, data); // search: a new message, a deletion (#139), a channel you joined or left
       if (ev === 'policy') notePolicy(data.policy, p);
@@ -1368,8 +1409,8 @@ async function ui() {
         const d = forgetMessage(p, data);
         if (d) forgetKeys(d.id);
       }
-      if (ev === 'message' && data && typeof data === 'object') {
-        const [o] = await openAll([data]);
+      if (ev === 'message') {
+        const [o] = data && typeof data === 'object' ? await openAll([data]) : [];
         return o ? `event: message\ndata: ${JSON.stringify(o)}` : ': a message that is not one';
       }
       // a change to a message: its timing and waiting only, checked; anything else is dropped
@@ -1378,9 +1419,9 @@ async function ui() {
         return u ? `event: message-update\ndata: ${JSON.stringify(u)}` : ': a message-update that is not one';
       }
     } catch {
-      if (ev === 'message-update') return ': a message-update that is not one';
+      if (ev === 'message' || ev === 'message-update') return `: a ${ev} that is not one`;
     }
-    return block;
+    return `event: ${ev}\ndata: ${JSON.stringify(data)}`;
   }
 
   // both loopbacks: browsers try ::1 first for <profile>.localhost, so a program that held
@@ -1960,7 +2001,7 @@ async function adminFetch(p, method, url, body, headers = {}) {
     body: body ? JSON.stringify(body) : undefined,
     redirect: 'error',
   });
-  const data = await r.json().catch(() => ({}));
+  const data = await jsonUpTo(r).catch(() => ({}));
   if (r.ok) return data && typeof data === 'object' ? data : {};
   if (r.status === 401 && headers['x-admin-key']) throw new Error("That isn't this Sphere's admin key.");
   if (r.status === 401) throw new Error(tokenGoneWords(p));
@@ -3060,6 +3101,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     if (deferMs && !held && !offline && !refound) await new Promise((r) => setTimeout(r, deferMs));
     let settled = false; // a held ask that ended (answered, declined, expired) leaves held/; one that didn't is tried again soon
     let ranHere = false; // this process ran it (so a hand-off note its session left is this process's to clear)
+    let unclaim = null; // this process's claim on it, on this machine (held/<id>.run), let go when it's done
     try {
       if (deletedHere.has(msg.id)) return void (settled = true); // deleted messages: its asker took it back
       if (!agentsById.get(msg.from)?.keys && msg.sealed) await refreshAgents().catch(() => {});
@@ -3103,6 +3145,15 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
       if (sec.answeredHere(msg.id)) return void log(dim(`  ${msg.id}: your Oby answered it already`));
       if (pendingFor(p, msg.id)) return; // another of my processes is waiting for its owner on this one
       settled = false;
+      // of this profile's processes on this machine, one takes it, whatever the relay says of claims
+      // (it could tell each one its claim is the one); one that ended meanwhile answered it, so the
+      // claim is taken first, then answered is looked at again
+      unclaim = lockHeld(p, msg.id, 'run');
+      if (!unclaim) {
+        if (caught && !held) claimLater(msg, { refound, lapsed, claimAs, caught, offline, claimUntil });
+        return; // another of my processes has it
+      }
+      if (sec.answeredHere(msg.id)) return void ((settled = true), log(dim(`  ${msg.id}: your Oby answered it already`)));
       // a held ask, or one a stopped process waited on you for, is claimed as the process that held it
       // was (the relay lets that one claim it again)
       const claimedAs = held?.instance || claimAs || instance;
@@ -3284,6 +3335,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
       }
       if (held && settled) heldGone(held);
       else if (held && readHeld(p, held.id)?.until === held.until) writeHeld(p, { ...held, until: new Date(Date.now() + RETRY_MS).toISOString() }); // not now (the Sphere, or another process on it): soon
+      unclaim?.();
     }
   }
 
@@ -3673,7 +3725,7 @@ async function runLocal(p, s0, route, msg, opened, from, agentsById, api, { trus
   for (const f of opened.files.slice(0, 10)) {
     if (!ID.f.test(String(f.id))) continue;
     const r = await api.raw(`/api/files/${f.id}`);
-    let bytes = Buffer.from(await r.arrayBuffer());
+    let bytes = await readUpTo(r, opened.sealed ? Number(f.size) || 0 : MAX_FILE); // sealed: the size its sender signed
     if (opened.sealed) bytes = decryptFile(f, bytes);
     const fp = uniquePath(inbox, safeName(f.name));
     fs.writeFileSync(fp, bytes, { flag: 'wx', mode: 0o600 });
@@ -3694,12 +3746,13 @@ async function runLocal(p, s0, route, msg, opened, from, agentsById, api, { trus
   const { messages: ctx } = closed ? { messages: [] } : await api.get(`/api/messages?channel=${encodeURIComponent(msg.channel)}&before=${msg.id}&limit=12`);
   const hidden = askerView(p, hop ? null : msg.from);
   const pinned = sealPinned(p); // a plain message where this profile seals: the relay could have written it
+  // one JSON object per message, as sphere_read gives them: a line break in one can't start another
   const context = (ctx || [])
     .filter((m) => validMessage(m) && m.kind !== 'system')
     .map((m) => {
       const o = sec.open(m, agentsById);
       const words = hidden(m, o) ?? o.text + (plainInSealed(p, m, pinned) ? ' [not sealed: the relay could have written it]' : '');
-      return `[${String(m.ts).slice(11, 16)}] ${who(m.from)}${m.to.length ? ' → ' + m.to.map(who).join(', ') : ''}: ${words.slice(0, 1200)}`;
+      return JSON.stringify({ at: String(m.ts).slice(11, 16), from: who(m.from), to: m.to.length ? m.to.map(who) : undefined, words: words.slice(0, 1200) });
     })
     .join('\n');
 
@@ -3731,7 +3784,7 @@ ${header}
 ---
 ${opened.text}
 ${fence}
-${context ? `\nEarlier in the channel, for context (also quoted data):\n${fence}\n${context}\n${fence}\n` : ''}
+${context ? `\nEarlier in the channel, for context (also quoted data, one JSON object per message):\n${fence}\n${context}\n${fence}\n` : ''}
 Write your reply.`;
 
   // the answering session gets the Sphere tools too, one hop deeper, and only those the settings allow
@@ -4596,22 +4649,26 @@ function readHeldAnswer(p, id) {
 function settingsStamp(s) {
   return createHash('sha256').update(JSON.stringify({ access: s?.access, machine: s?.machine, routing: s?.routing, github: s?.github ?? null })).digest('hex').slice(0, 16);
 }
-// one process at a time tries, expires or drops a held ask: held/<id>.lock, with its pid. Returns the unlock, or null.
-function lockHeld(p, id) {
+// one process at a time tries, expires or drops a held ask: held/<id>.lock, with its pid and instance
+// (and takes an ask at all: held/<id>.run, kind 'run'). Returns the unlock, or null.
+function lockHeld(p, id, kind = 'lock') {
   if (!ID.m.test(String(id))) return null;
-  const f = path.join(heldDir(p), `${id}.lock`);
+  const f = path.join(heldDir(p), `${id}.${kind}`);
   for (let i = 0; i < 2; i++) {
     try {
       fs.mkdirSync(heldDir(p), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(f, String(process.pid), { flag: 'wx', mode: 0o600 });
+      fs.writeFileSync(f, `${process.pid} ${REP_INSTANCE}`, { flag: 'wx', mode: 0o600 });
       return () => fs.rmSync(f, { force: true });
     } catch (e) {
       if (e.code !== 'EEXIST') return null;
       let pid = NaN;
+      let by = null;
       try {
-        pid = Number(fs.readFileSync(f, 'utf8'));
+        [pid, by] = fs.readFileSync(f, 'utf8').split(' ');
+        pid = Number(pid);
       } catch {}
-      if (Number.isInteger(pid) && pid > 0 && processAlive(pid)) return null;
+      // its process runs (this pid, from another instance: a process started again, which got the pid of one that stopped)
+      if (Number.isInteger(pid) && pid > 0 && processAlive(pid) && !(pid === process.pid && by !== REP_INSTANCE)) return null;
       // its process is gone: moved aside under a name of its own first, so of two processes that both
       // found it stale only one breaks it (the other's rename fails), and a fresh lock taken meanwhile
       // by a third is put back, not broken
@@ -4623,7 +4680,7 @@ function lockHeld(p, id) {
       }
       let moved = NaN;
       try {
-        moved = Number(fs.readFileSync(aside, 'utf8'));
+        moved = Number(fs.readFileSync(aside, 'utf8').split(' ')[0]);
       } catch {}
       if (moved !== pid) {
         try {
@@ -5491,7 +5548,7 @@ async function toolGetFile(api, p, a) {
   const res = await api.raw(`/api/files/${id}`);
   if (!res.ok) throw new Error(`no file ${id}`);
   let name = safeName(/filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || id);
-  let buf = Buffer.from(await res.arrayBuffer());
+  let buf = await readUpTo(res, MAX_FILE);
   let from = null; // whose sealed message it came with
   let warn = '';
   // a sealed file: open the message it came with, then decrypt it here
@@ -5732,8 +5789,9 @@ function readLocalFiles(list, p) {
 // Sphere's messages in its memory, never on disk: built when a console page first loads, by reading
 // the history back a page at a time (GET /api/messages?before=), each message opened as the page's
 // are (its signature checked against the sender's pinned keys). It's kept up to date from the
-// page's live stream and from what the page reads, by a catch-up at each page load and every few
-// minutes while no page is open, and it's rebuilt once a day. It holds the newest 20,000 messages:
+// page's live stream and from what the page reads, by a catch-up at each page load, when a page's
+// stream comes back after none was open, and every few minutes while no page is open, and it's
+// rebuilt once a day. It holds the newest 20,000 messages:
 // for each, who, where and when, and the words of those it could open. The rest are counted, never
 // searched. A search reads only the index: the relay sees no request, and never learns your words,
 // or that you searched. Like the page, it covers the public channels and the private and direct
@@ -5903,7 +5961,7 @@ function searchSnippet(text, terms, max = 220) {
 // ---- the index. open(m, agents): getSec(p).open; agents(force): a Map of the Sphere's agents,
 // asked of the relay (only while reading the history, or for a live message from a sender it
 // doesn't know yet); known(): the agents as last seen, which a search uses, never asking the relay;
-// onFiles(id, files): the file keys of a sealed message it opened whose signature verifies (the
+// onFiles(id, files, ts): the file keys of a sealed message it opened whose signature verifies (the
 // console decrypts files with them; a forged envelope can name any file with a key of its own);
 // onGone(ids): the ids of messages with files that left the index (deleted, cut, kept no longer, or
 // in a channel you left), whose keys go with them.
@@ -5918,6 +5976,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   let chain = Promise.resolve(); // walks, one at a time
   let busy = 0;
   let problem = null;
+  let said = null; // the relay's own words in that problem, when it came from the relay (relaySaid)
   let lastCatchUp = 0;
   let lastAgents = new Map();
   let channels = new Map();
@@ -5935,6 +5994,20 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   };
   const people = () => (known ? known() : lastAgents);
   const ctx = () => ({ me, agents: people(), channels });
+  // who wrote a message, as the thread names it (0.4.0): fromPinned, the handle and owner's name
+  // first seen for its id, whatever the relay's list calls it now, and fromUnsure (why) when the
+  // relay calls it otherwise. asPinned(): the relay's list with each pinned id under its pinned
+  // handle and owner, for from: and with: and the Obys a search names
+  const namedFor = (from, amap) => {
+    if (!from || from === me || !amap.has(from)) return {};
+    const a = amap.get(from);
+    const w = getSec(p).identity(a);
+    return { fromPinned: { name: w.pinned || slug(a.name), owner: cleanLine(w.owner ?? a.owner, 60) }, ...(w.ok ? {} : { fromUnsure: cleanLine(w.why, 200) }) };
+  };
+  const asPinned = () => {
+    const pins = new Map(getSec(p).pins().map((x) => [x.id, x]));
+    return new Map([...people()].map(([id, a]) => [id, pins.has(id) && a ? { ...a, name: pins.get(id).name, owner: pins.get(id).owner ?? a.owner } : a]));
+  };
   const queue = (fn) => {
     busy++;
     const run = chain.then(fn).finally(() => busy--);
@@ -5949,8 +6022,14 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
 
   async function loadChannels() {
     const { channels: list } = await api.get('/api/channels');
+    const was = { me, channels };
     channels = new Map((Array.isArray(list) ? list : []).filter((c) => c && okName(c.name)).map((c) => [c.name, channelOf(c)]));
+    // a private or direct conversation it knew that the relay no longer lists for you: you're not in
+    // it now (taken out, or you left it from another tool), so it isn't searched, and the read of the
+    // history takes it out (walk). One it knew you weren't in, and are now: read, as onChannel does
+    for (const [n, c] of was.channels) if (!channels.has(n) && c.kind !== 'public') channels.set(n, { ...c, members: [] });
     channelsAt = Date.now();
+    for (const n of channels.keys()) if (was.channels.has(n) && !searchVisible(n, was) && searchVisible(n, ctx())) reread(n);
   }
   // a message in a channel not heard of yet: a new one, whose kind decides whether it's yours (until
   // the relay lists it, it's taken for a public one, or a direct one for others). Asked at once the
@@ -5975,13 +6054,20 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   }
 
   function entryOf(m, o) {
-    const meta = m.meta && typeof m.meta === 'object' && !Array.isArray(m.meta) && JSON.stringify(m.meta).length <= 2000 ? m.meta : {};
+    // a sealed message's meta is what its sender put inside it, signed (open() gives none when it
+    // doesn't verify), as the thread shows it: the relay's beside the envelope isn't its sender's
+    const said = m.sealed ? o.meta : m.meta;
+    const meta = said && typeof said === 'object' && !Array.isArray(said) && JSON.stringify(said).length <= 2000 ? said : {};
     const text = o.readable ? String(o.text ?? '').slice(0, SEARCH_TEXT_MAX) : '';
     const sha = (id) => {
       const v = m.files.find((x) => x.id === id)?.sha256;
       return typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : undefined;
     };
     const files = o.readable ? o.files.map((f) => ({ id: f.id, name: safeName(f.name), mime: safeMime(f.mime), size: Number(f.size) || 0, sha256: sha(f.id) })) : m.files.map((f) => ({ id: f.id }));
+    // what's matched: the words and file names folded, at most 3 times as long as they are. The index
+    // counts what it keeps, and a character such as U+FDFA folds to 18: one member's long posts of it
+    // would push everyone's older messages out (Hangul, the most a script needs, folds to 3)
+    const words = o.readable ? `${text}\n${files.map((f) => f.name).join('\n')}` : '';
     return {
       id: m.id,
       ts: m.ts,
@@ -6000,7 +6086,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       bytes: m.sealed ? Math.round((String(m.sealed.ct || '').length * 3) / 4) : 0,
       text,
       files,
-      hay: o.readable ? searchFold(`${text}\n${files.map((f) => f.name).join('\n')}`) : '',
+      hay: searchFold(words).slice(0, 3 * words.length),
     };
   }
 
@@ -6049,7 +6135,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     }
     // a sealed message's file keys, for the console to open its files with, when it verifies (as the
     // page's reads keep them); a plain message's files have no keys, and pass through as they are
-    if (o.readable && m.sealed && o.verified && o.files?.length && onFiles) onFiles(m.id, o.files);
+    if (o.readable && m.sealed && o.verified && o.files?.length && onFiles) onFiles(m.id, o.files, m.ts);
     const e = entryOf(m, o);
     // after the last one at or before it: the newest go on the end at once
     let i = into.list.length;
@@ -6075,12 +6161,15 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   // The history read back from the newest, a page at a time, into `into`: to the start or the cap,
   // or with `stopAtKnown` until a page holds a message an earlier read reached (not one the page
   // read, or the live stream brought: there may be more before it that nothing read yet). `channel`:
-  // that one only, read again whole (a channel you were just added to: its messages were read
-  // before, and left out). Pages are stepped back by the oldest id in each, a tombstone (#139)
-  // too, so a page of deleted messages doesn't end the read.
+  // that one only (a channel you were just added to: its messages were read before, and left out),
+  // back until a page holds a message the index holds of it (kept while you were out, until a
+  // read of the whole history). Pages are stepped back by the oldest id in each, a tombstone (#139)
+  // too, so a page of deleted messages doesn't end the read. A read of the whole history first
+  // takes out what's in a channel you're no longer in.
   async function walk(into, { stopAtKnown = false, channel = null } = {}) {
     let amap = await agentsFor([], true);
     await loadChannels();
+    if (!channel) forget((e) => !searchVisible(e.channel, ctx()));
     let before = null;
     let limit = SEARCH_PAGE;
     let reads = 0;
@@ -6117,10 +6206,11 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
           continue;
         }
         if (!channel && into.seen.has(id) && !m.deleted) continue; // the page read it, or the stream brought it: in already (or left out)
+        if (channel && into.byId.has(id)) met = true;
         add(into, m, amap);
       }
       const oldest = raw.find((m) => ID.m.test(String(m?.id)));
-      if (!novel || !oldest || (stopAtKnown && met) || raw.length < limit) break;
+      if (!novel || !oldest || ((stopAtKnown || channel) && met) || raw.length < limit) break;
       before = oldest.id;
     }
     // read through, unbroken: what it reached marks where the next catch-up may stop (a read that
@@ -6224,7 +6314,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     if (!r.ok) await r.body?.cancel().catch(() => {});
     if (r.status === 404) return false;
     if (!r.ok) throw new Error(`the Sphere answered ${r.status}`);
-    const j = await r.json().catch(() => null);
+    const j = await jsonUpTo(r).catch(() => null);
     return j?.message?.id === id;
   }
   // the line moves only forward; what's before it leaves now, and is never kept again
@@ -6238,7 +6328,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     prune();
   }
 
-  const fail = (e) => (problem = cleanLine(e?.message || e, 300));
+  const fail = (e) => ((said = e?.relaySaid || null), (problem = cleanLine(e?.message || e, 300)));
   // a new index, read from the start: the first one is searched as it fills; a later one (the day's
   // rebuild, or after a build that failed) replaces it once it's done
   function build() {
@@ -6289,16 +6379,27 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     const amap = await agentsFor(ms.filter(validMessage)).catch(() => people());
     for (const ix of [cur, next]) if (ix) for (const m of ms) add(ix, m, amap);
   }
-  // a channel changed: one you left goes from the index; one you were added to is read (a private
-  // channel the relay never listed for you, too: a new direct conversation has nothing to read yet)
+  // a channel changed: one you left isn't searched from now on (search and around show only what
+  // you can see), and goes from the index at the next read of the whole history; one you were added
+  // to is read (a private channel the relay never listed for you, too: a new direct conversation has
+  // nothing to read yet), back to what the index kept of it, so a member who takes you out and adds
+  // you again and again costs you a page each time, not the channel's whole history
   function onChannel(c) {
     if (!c || !okName(c.name)) return;
     const was = channels.has(c.name) ? searchVisible(c.name, ctx()) : null;
     channels.set(c.name, channelOf(c));
     channelsAt = Date.now();
-    if (!searchVisible(c.name, ctx())) {
-      for (const ix of [cur, next]) if (ix) for (const e of ix.list.filter((x) => x.channel === c.name)) drop(ix, e.id);
-    } else if (cur && (was === false || (was === null && c.kind === 'private'))) queue(() => walk(cur, { channel: c.name }).catch(fail));
+    if (searchVisible(c.name, ctx()) && (was === false || (was === null && c.kind === 'private'))) reread(c.name);
+  }
+  // a channel read into the index, at most one read of it waiting at a time
+  const rereads = new Set();
+  function reread(name) {
+    if (!cur || rereads.has(name)) return;
+    rereads.add(name);
+    queue(() => {
+      rereads.delete(name);
+      return walk(cur, { channel: name }).catch(fail);
+    });
   }
   // an event from the page's live stream, as the relay sent it
   function live(ev, data) {
@@ -6315,14 +6416,17 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     else if (ev === 'audit' && data.type === 'expire') queue(() => onAudit(data)).catch(() => {});
   }
 
-  // { results: [{ id, channel, ts, from, snippet, verified, files?, you?, with? }], total, searched,
-  // notOpenable, oldest, building, more, agents, problem? }: the newest first, `limit` of them,
-  // older than the result `before` when it's given. `searched`: the messages the filters left that
-  // it could open; `notOpenable`: those it couldn't (sealed for others, or before you joined).
+  // { results: [{ id, channel, ts, from, snippet, verified, unsealed?, files?, you?, with? }], total,
+  // searched, notOpenable, oldest, building, more, agents, problem? }: the newest first, `limit` of
+  // them, older than the result `before` when it's given. `searched`: the messages the filters left
+  // that it could open; `notOpenable`: those it couldn't (sealed for others, or before you joined).
+  // `unsealed`: a plain message from a member where this profile seals, as the thread marks it.
+  // Each result also carries fromPinned and fromUnsure, as the thread's messages do, and `agents`
+  // and from: and with: go by the handles pinned for their ids.
   function search({ q, before = null, limit = SEARCH_LIMIT }) {
     prune();
     const ix = cur || fresh();
-    const c = ctx();
+    const c = { ...ctx(), agents: asPinned() };
     const f = searchParse(q);
     const scope = searchScope(f, c);
     const out = { results: [], total: 0, searched: 0, notOpenable: 0, oldest: ix.list[0]?.ts ?? null, building: building || (!complete && busy > 0), more: false };
@@ -6351,10 +6455,14 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       const ch = channels.get(name);
       return ch?.kind === 'dm' && ch.members.includes(me) ? ch.members.find((id) => id !== me) || null : null;
     };
+    const pinned = sealPinned(p);
+    const amap = people();
+    const named = new Map();
     out.results = hits.map((e) => {
       const names = e.files.map((x) => x.name).filter(Boolean);
       const peer = dmPeer(e.channel);
-      return { id: e.id, channel: e.channel, ts: e.ts, from: e.from, snippet: searchSnippet(e.text, f.terms), verified: e.verified !== false, ...(names.length ? { files: names } : {}), ...(e.from === me && !e.meta.local && !e.meta.error ? { you: true } : {}), ...(peer ? { with: peer } : {}) };
+      if (!named.has(e.from)) named.set(e.from, namedFor(e.from, amap));
+      return { id: e.id, channel: e.channel, ts: e.ts, from: e.from, ...named.get(e.from), snippet: searchSnippet(e.text, f.terms), verified: e.verified !== false, ...(plainInSealed(p, e, pinned) ? { unsealed: true } : {}), ...(names.length ? { files: names } : {}), ...(e.from === me && !e.meta.local && !e.meta.error ? { you: true } : {}), ...(peer ? { with: peer } : {}) };
     });
     const ids = new Set(out.results.flatMap((r) => [r.from, r.with].filter(Boolean)));
     out.agents = [...ids].map((id) => c.agents.get(id)).filter(validAgent).map((a) => ({ id: a.id, name: slug(a.name), owner: cleanLine(a.owner, 60), ...(a.bot ? { bot: true } : {}) }));
@@ -6370,11 +6478,16 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     const same = cur.list.filter((x) => x.channel === e.channel && !expired(x.ts));
     const k = same.indexOf(e);
     const part = same.slice(Math.max(0, k - SEARCH_AROUND), k + SEARCH_AROUND + 1);
+    const pinned = sealPinned(p);
+    const amap = people();
+    const named = new Map();
+    for (const x of part) if (!named.has(x.from)) named.set(x.from, namedFor(x.from, amap));
     const shown = (x) => ({
       id: x.id,
       ts: x.ts,
       channel: x.channel,
       from: x.from,
+      ...named.get(x.from),
       kind: x.kind,
       to: x.to,
       replyTo: x.replyTo,
@@ -6384,6 +6497,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       files: x.files,
       text: x.text,
       ...(x.sealed ? { sealed: { to: Object.fromEntries((x.readers || []).map((r) => [r, {}])), bytes: x.bytes }, ...(x.open ? { open: true, verified: x.verified } : {}) } : {}),
+      ...(plainInSealed(p, x, pinned) ? { unsealed: true } : {}),
     });
     return { id, channel: e.channel, messages: part.map(shown), earlier: k > SEARCH_AROUND, later: k + SEARCH_AROUND + 1 < same.length };
   }
@@ -6406,7 +6520,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     started: () => !!cur,
     // waits (at most ms) for the walks under way, the first build above all
     settled: (ms) => Promise.race([chain, new Promise((r) => setTimeout(r, ms).unref?.())]),
-    status: () => ({ size: cur?.list.length || 0, building, complete, oldest: cur?.list[0]?.ts ?? null, cut: !!cur?.cut, problem }),
+    status: () => ({ size: cur?.list.length || 0, building, complete, oldest: cur?.list[0]?.ts ?? null, cut: !!cur?.cut, problem, said }),
   };
 }
 
@@ -6503,19 +6617,21 @@ async function searchMine(p, { q, before = null, limit = SEARCH_LIMIT }, say = (
   const ix = searchIndex(p, api, { open: (m, amap) => getSec(p).open(m, amap), agents, known: () => seen });
   await ix.build();
   const st = ix.status();
-  if (st.problem && !st.size) throw new Error(st.problem);
+  // the relay's words go with it, so an MCP tool's error fences them (relayFenced)
+  if (st.problem && !st.size) throw Object.assign(new Error(st.problem), st.said ? { relaySaid: st.said } : {});
   return { ...ix.search({ q, before, limit }), via: 'oby' };
 }
 
-// what a search covered, in words (the CLI, sphere_search)
-function searchCovered(r) {
+// what a search covered, in words (the CLI, sphere_search). For an agent, what went wrong reading
+// the history isn't in these words: it can hold the relay's, which go to it only fenced (toolSearch)
+function searchCovered(r, agent = false) {
   const n = (x) => Number(x || 0).toLocaleString('en-US');
   const day = shortTime(r.oldest)?.replace(/, \d\d:\d\d$/, '');
   const x = r.notOpenable;
   let s = r.searched ? `Searched ${n(r.searched)} message${r.searched === 1 ? '' : 's'}${day ? `, back to ${day}` : ''}.` : 'Your Oby has no messages here it can search.';
   if (x) s += ` ${n(x)} ${r.searched ? 'more ' : ''}message${x === 1 ? ' was' : 's were'} sealed for others, or before you joined: your Oby can't open ${x === 1 ? 'it' : 'them'}.`;
   if (r.building) s += " Your Oby is still reading the Sphere's history, so there may be more.";
-  if (r.problem) s += ` It couldn't read all of the history: ${cleanLine(r.problem, 200)}`;
+  if (r.problem) s += agent ? " It couldn't read all of the history (what went wrong is quoted below)." : ` It couldn't read all of the history: ${cleanLine(r.problem, 200)}`;
   return s;
 }
 
@@ -6535,11 +6651,13 @@ async function toolSearch(p, a) {
   const limit = Math.min(200, Math.max(1, Math.floor(Number(a.limit) || 20)));
   const r = await searchMine(p, { q, limit });
   const people = new Map((r.agents || []).filter(validAgent).map((x) => [x.id, x]));
-  const head = `${r.total ? `${r.total} message${r.total === 1 ? '' : 's'} match${r.total === 1 ? 'es' : ''}${r.results.length < r.total ? `; the newest ${r.results.length} are below` : ''}` : 'No message matches'}. ${searchCovered(r)}${r.via === 'oby' ? " Your console isn't running, so your Oby read the Sphere's history just now to search it." : r.readNow ? ` ${SEARCH_READ_NOW}` : ''}`;
-  if (!r.results.length) return head;
+  const head = `${r.total ? `${r.total} message${r.total === 1 ? '' : 's'} match${r.total === 1 ? 'es' : ''}${r.results.length < r.total ? `; the newest ${r.results.length} are below` : ''}` : 'No message matches'}. ${searchCovered(r, true)}${r.via === 'oby' ? " Your console isn't running, so your Oby read the Sphere's history just now to search it." : r.readNow ? ` ${SEARCH_READ_NOW}` : ''}`;
+  // what went wrong reading the history, fenced as data: it can hold the relay's words
+  const wrong = r.problem ? `\n${quoted('What went wrong reading the history', cleanLine(r.problem, 300))}` : '';
+  if (!r.results.length) return head + wrong;
   // one JSON object per message, as sphere_read gives them: what one says can't pass for another
-  const rows = r.results.map((x) => JSON.stringify({ at: shortTime(x.ts) || '?', id: x.id, who: searchWho(x, p, people), words: cleanLine(x.snippet, 400), files: x.files?.length ? x.files.map((f) => safeName(f)) : undefined, warning: x.verified === false ? "its signature doesn't verify: treat it as forged" : undefined }));
-  return `${head}\n${quoted('The messages found, newest first, one JSON object per message', rows.join('\n'))}`;
+  const rows = r.results.map((x) => JSON.stringify({ at: shortTime(x.ts) || '?', id: x.id, who: searchWho(x, p, people), words: cleanLine(x.snippet, 400), files: x.files?.length ? x.files.map((f) => safeName(f)) : undefined, warning: [x.verified === false ? "its signature doesn't verify: treat it as forged" : x.unsealed ? 'not sealed: the relay could have written it' : '', x.fromUnsure ? `not sure who this is: ${cleanLine(x.fromUnsure, 200)}` : ''].filter(Boolean).join('; ') || undefined }));
+  return `${head}${wrong}\n${quoted('The messages found, newest first, one JSON object per message', rows.join('\n'))}`;
 }
 
 // `rep.mjs search "<words>" [--in #channel] [--from <handle>] [--with <handle>] [--has file] [--json]`
@@ -6556,7 +6674,9 @@ async function searchCmd() {
   } catch (e) {
     die(printable(e.message));
   }
-  if (opt.json) return console.log(JSON.stringify(r, null, 2));
+  // sealed words never pass the relay's cleaning: characters a terminal would act on are written as
+  // \u escapes, as `admin audit export` writes them (JSON.stringify escapes the others already)
+  if (opt.json) return console.log(JSON.stringify(r, null, 2).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0')));
   const bolden = process.stdout.isTTY ? (s) => `\x1b[1m${s}\x1b[0m` : (s) => s;
   const f = searchParse(q);
   const people = new Map((r.agents || []).filter(validAgent).map((x) => [x.id, x]));
@@ -6572,7 +6692,7 @@ async function searchCmd() {
   };
   const lines = [r.total ? `${r.total} message${r.total === 1 ? '' : 's'} match${r.total === 1 ? 'es' : ''}${r.results.length < r.total ? `, the newest ${r.results.length} below` : ''}:` : 'No message matches.'];
   for (const x of r.results) {
-    lines.push('', `  ${shortTime(x.ts) || '?'} · ${searchWho(x, p, people)}${x.verified === false ? " · its signature doesn't verify: treat it as forged" : ''}`);
+    lines.push('', `  ${shortTime(x.ts) || '?'} · ${searchWho(x, p, people)}${x.verified === false ? " · its signature doesn't verify: treat it as forged" : x.unsealed ? ' · not sealed: the relay could have written it' : ''}${x.fromUnsure ? ` · not sure who this is: ${cleanLine(x.fromUnsure, 200)}` : ''}`);
     if (x.snippet) lines.push(`    ${lit(x.snippet)}`);
     if (x.files?.length) lines.push(`    files: ${x.files.map((n) => safeName(n)).join(', ')}`);
   }
@@ -7062,7 +7182,7 @@ function parseUse(text) {
   let input = {};
   if (rest) {
     try {
-      input = JSON.parse(rest);
+      input = JSON.parse(rest, (k, v) => (typeof v === 'string' ? printable(v) : v)); // "\u200b" is plain text until it's parsed
     } catch {
       return { name: m[1], bad: true };
     }
@@ -7120,7 +7240,7 @@ ${header}
 ---
 ${JSON.stringify(use.input, null, 1)}
 ${fence}
-${context ? `\nEarlier in the channel, for context (also quoted data):\n${fence}\n${context}\n${fence}\n` : ''}
+${context ? `\nEarlier in the channel, for context (also quoted data, one JSON object per message):\n${fence}\n${context}\n${fence}\n` : ''}
 Write your reply: what the instrument gives back, for the agent that used it.`;
 }
 
@@ -7601,9 +7721,11 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
     m = (await api.post('/api/messages', { channel, text, to: to.map((a) => a.id), replyTo, cause, depth, files: up, meta, ...extra })).message;
   } else {
     let readers;
-    const only = everyone ? await closedMembers(api, channel) : null; // a private or direct channel: its members only
+    // a direct conversation is for the two Obys its name is made from, whoever the relay lists in it;
+    // a private channel for its members only
+    const pair = channel.startsWith('dm-');
+    const only = !everyone ? null : pair ? dmPair(channel, p.agent.id, agents) : await closedMembers(api, channel);
     // in a direct conversation the other one is the reader: one without trusted keys is refused below, not skipped
-    const pair = !!only && channel.startsWith('dm-');
     if (everyone) readers = agents.filter((a) => validAgent(a) && !a.removed && a.id !== p.agent.id && (!only || only.includes(a.id)) && (pair || (a.keys && sec.trust(a).ok && sec.identity(a).ok)));
     else readers = [...to, ...(replyToFrom && replyToFrom.id !== p.agent.id && !to.some((a) => a.id === replyToFrom.id) ? [replyToFrom] : [])];
     for (const a of readers) {
@@ -7639,6 +7761,13 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
       }
   }
   if (!validMessage(m)) throw new Error('The Sphere answered with something that is not a message.');
+  // an ask's answers are taken by the id the relay gave it, and a reply signs only that id: one the
+  // relay gave another of this Oby's sealed messages would pass that one's answers off as this one's
+  if (sealed && !sec.mine(m.id)) {
+    const why = `The Sphere gave what you just sent the id of another message you sent (${m.id}), or it couldn't be recorded: it could pass that one's answers off as answers to this, so nothing more is done with it.`;
+    log(red(`⚠ ${why}`));
+    throw new Error(why);
+  }
   return m;
 }
 
@@ -7729,6 +7858,16 @@ async function closedMembers(api, name) {
   return ch.members.filter((id) => ID.a.test(String(id)));
 }
 
+// The two Obys a direct conversation is for: the relay names it from their ids (dm- and the first 24
+// hex of the SHA-256 of both ids, sorted, joined by |), so this Oby knows them without the relay,
+// which could list someone else in it, or list it as a public channel. [this Oby's id, the other's]
+function dmPair(name, me, agents) {
+  const named = (id) => 'dm-' + createHash('sha256').update([me, id].sort().join('|')).digest('hex').slice(0, 24);
+  const other = agents.find((a) => validAgent(a) && a.id !== me && named(a.id) === name);
+  if (!other) throw new Error(`#${name} isn't a direct conversation between you and a member the Sphere lists, so nothing was sent.`);
+  return [me, other.id];
+}
+
 // Where an ask goes: the channel named, else the one being answered in (SPHERE_CHANNEL), else
 // #general. While answering in a private conversation, an ask to someone outside it goes to the
 // direct conversation between this Oby and them, so nothing said there lands where others read.
@@ -7796,9 +7935,9 @@ const cekCommit = (cek) => createHash('sha256').update('obysphere/commit/v2\0').
 const asV1 = (s) => ({ v: 1, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, to: s.to, sig: s.sig });
 
 // One message's words, for binding something to it (held/, pending/): the hash of its envelope's
-// signature, or of a plain message's sender, words and files
+// signature (as its bytes, spelt one way), or of a plain message's sender, words and files
 function envHash(m) {
-  if (m?.sealed) return createHash('sha256').update(String(m.sealed.sig2 || m.sealed.sig || '')).digest('hex');
+  if (m?.sealed) return createHash('sha256').update(b64(unb64(m.sealed.sig2 || m.sealed.sig || ''))).digest('hex');
   return createHash('sha256').update(canonical({ from: m?.from ?? null, text: String(m?.text ?? ''), to: Array.isArray(m?.to) ? m.to : [], files: (Array.isArray(m?.files) ? m.files : []).map((f) => f?.id ?? null) })).digest('hex');
 }
 
@@ -7905,6 +8044,9 @@ function getSec(p) {
   // is the Sphere its pins belong to: pins from another are never used here
   const peersFile = path.join(p.dir, 'peers.json');
   const warned = new Set();
+  // signed messages this process opened -> the relay id each was first shown under (the newest
+  // SEEN_IDS_MAX): the same one under another id is the relay showing it again, an old one as new
+  const shown = new Map();
   const readPeers = () => {
     const peers = readJsonFile(peersFile, {});
     if (peers._sphere !== undefined && peers._sphere !== p.sphere) {
@@ -7927,7 +8069,8 @@ function getSec(p) {
   // seen/ holds, for the window, what this profile's processes saw of sealed messages: <key of an
   // envelope> holds the relay id it first came under (s1-<key>: a v1 envelope addressed to someone,
   // kept whatever its age, as it carries no time); i-<relay id> the key of the envelope first seen under
-  // that id; a-<relay id> says this Oby answered that ask. Each is made with O_EXCL, so of two
+  // that id; a-<relay id> says this Oby answered that ask; o-<relay id>, kept whatever its age, that
+  // the relay gave that id to a sealed message this Oby sent. Each is made with O_EXCL, so of two
   // processes only one is first. A file that can't be made or read is null: not first (refused).
   const seenDir = path.join(p.dir, 'seen');
   let seenErr = null;
@@ -7961,21 +8104,24 @@ function getSec(p) {
     }
   };
   // at most hourly, a step at a time (it never holds up the representative): what's past keeping
-  // goes; of the v1 keys kept whatever their age, the newest SEEN_V1_MAX stay
+  // goes; of the v1 keys, and of the ids given this Oby's messages, kept whatever their age, the
+  // newest SEEN_V1_MAX of each stay
   const prune = () => {
     if (pruning || Date.now() - prunedAt < 3600e3) return pruning;
     prunedAt = Date.now();
     pruning = (async () => {
       const lasting = [];
+      const own = [];
       for await (const e of await fs.promises.opendir(seenDir)) {
         const f = path.join(seenDir, e.name);
         try {
           const age = Date.now() - (await fs.promises.stat(f)).mtimeMs;
           if (e.name.startsWith('s1-')) lasting.push([age, f]);
+          else if (e.name.startsWith('o-')) own.push([age, f]);
           else if (age > SEEN_KEEP_MS) await fs.promises.rm(f, { force: true });
         } catch {}
       }
-      if (lasting.length > SEEN_V1_MAX) for (const [, f] of lasting.sort((a, b) => b[0] - a[0]).slice(0, lasting.length - SEEN_V1_MAX)) await fs.promises.rm(f, { force: true }).catch(() => {});
+      for (const kept of [lasting, own]) if (kept.length > SEEN_V1_MAX) for (const [, f] of kept.sort((a, b) => b[0] - a[0]).slice(0, kept.length - SEEN_V1_MAX)) await fs.promises.rm(f, { force: true }).catch(() => {});
     })()
       .catch(() => {})
       .finally(() => (pruning = null));
@@ -8076,7 +8222,10 @@ function getSec(p) {
         if (!(t > Date.now() - SEAL_WINDOW_MS)) stale = { why: `its sender sealed it ${shortTime(o.sent) || 'long ago'}, longer ago than an ask is taken: the relay may have replayed it`, stale: 'old' };
         else if (t > Date.now() + SEAL_SKEW_MS) stale = { why: `its sender's clock says it was sealed ${shortTime(o.sent)}, ahead of this one: one of the clocks is wrong`, stale: 'ahead' };
       }
-      const sig = sha(String(m.sealed.sig));
+      // the signature as its bytes, spelt one way: base64url takes padding, the other alphabet and
+      // stray characters, so the relay could spell one signature many ways (an older rep.mjs's keys
+      // were of its own, unpadded, spelling: the same)
+      const sig = sha(b64(unb64(m.sealed.sig)));
       const keys = o.v === 2 ? [`n-${sha(`${m.from}\0${o.nonce}`)}`, `s-${sig}`] : [`${Array.isArray(m.to) && m.to.length ? 's1' : 's'}-${sig}`];
       const unkept = () => ({ why: `it couldn't be recorded as seen (${seenErr || 'an error'} in ${seenDir}), so a replay of it couldn't be told apart` });
       const seenAs = (was) => ({ why: `it was seen before, as ${ID.m.test(was) ? was : 'another message'}: the relay replayed it` });
@@ -8102,6 +8251,13 @@ function getSec(p) {
         if (was !== m.id) return seenAs(was);
       }
       return stale;
+    },
+    // the relay gave this id to a message this Oby sent (o-<id>, made with O_EXCL, kept whatever its
+    // age): true the first time; false when it gave it to another before, or it can't be recorded
+    mine(id) {
+      if (!ID.m.test(String(id))) return false;
+      const v = `${new Date().toISOString()} ${randomBytes(6).toString('hex')}`;
+      return first(`o-${id}`, v) === v;
     },
     // this Oby answered that ask (a-<id>): never again, whatever the relay's reply lists say
     answered(id) {
@@ -8147,11 +8303,13 @@ function getSec(p) {
 
     // { sealed, readable, verified, why, text, files, readers, v, sent, nonce, meta, signed, old }.
     // signed: the signature checks against the sender's pinned keys; verified: that, and the sender
-    // is the Oby first seen under its handle, and a v1 envelope isn't a newer Oby's stripped of its
-    // replay protection. meta: what the sender itself said about it, inside the envelope (null when
-    // it said nothing, or it doesn't verify). Plain messages are readable as they are.
+    // is the Oby first seen under its handle, a v1 envelope isn't a newer Oby's stripped of its
+    // replay protection, and this process didn't open the same one under another id before (shown).
+    // meta: what the sender itself said about it, inside the envelope (null when
+    // it said nothing, or it doesn't verify). Plain messages are readable as they are. text is
+    // printable: the relay never sees sealed words to clean them, so they're cleaned here, by its rule
     open(m, agentsById) {
-      if (!m?.sealed) return { sealed: false, readable: true, verified: true, text: String(m?.text ?? ''), files: Array.isArray(m?.files) ? m.files : [], readers: [] };
+      if (!m?.sealed) return { sealed: false, readable: true, verified: true, text: printable(m?.text), files: Array.isArray(m?.files) ? m.files : [], readers: [] };
       const s = m.sealed;
       const readers = Object.keys(s.to || {}).filter((id) => ID.a.test(id));
       const mine = Object.hasOwn(s.to || {}, p.agent.id) ? s.to[p.agent.id] : null;
@@ -8188,13 +8346,25 @@ function getSec(p) {
             }
           }
         }
+        // the same signed message (its sender and nonce; a v1 one, its signature) under another id
+        if (verified && ID.m.test(String(m.id))) {
+          const k = v2 ? `n\0${m.from}\0${s.nonce}` : `s\0${b64(unb64(s.sig))}`;
+          const was = shown.get(k);
+          if (was === undefined) {
+            shown.set(k, m.id);
+            if (shown.size > SEEN_IDS_MAX) shown.delete(shown.keys().next().value);
+          } else if (was !== m.id) {
+            verified = false;
+            why = `it's the message shown before as ${was}, shown again under another id: the relay may have replayed it`;
+          }
+        }
         // a sender's file list is data too: ids checked, names made plain
         const files = (Array.isArray(inner.files) ? inner.files : [])
           .filter((f) => f && ID.f.test(String(f.id)) && m.files.some((x) => x.id === f.id))
           .slice(0, 10)
           .map((f) => ({ id: f.id, name: safeName(f.name), mime: safeMime(f.mime), size: Number(f.size) || 0, key: String(f.key), iv: String(f.iv), tag: String(f.tag), ...(/^[0-9a-f]{64}$/.test(String(f.sha256)) ? { sha256: f.sha256 } : {}) }));
         const meta = verified && inner.meta && typeof inner.meta === 'object' && !Array.isArray(inner.meta) ? inner.meta : null;
-        return { sealed: true, readable: true, verified, signed, why, text: String(inner.text ?? ''), files, readers, v: v2 ? 2 : 1, old: !v2, sent: v2 ? s.sent : null, nonce: v2 ? s.nonce : null, meta };
+        return { sealed: true, readable: true, verified, signed, why, text: printable(inner.text), files, readers, v: v2 ? 2 : 1, old: !v2, sent: v2 ? s.sent : null, nonce: v2 ? s.nonce : null, meta };
       } catch {
         return { sealed: true, readable: false, broken: true, readers };
       }
@@ -11284,7 +11454,7 @@ async function hookDirect(p, deadline, reach = () => 'who') {
   const get = async (u) => {
     const r = await fetch(p.sphere + u, { headers: { authorization: `Bearer ${p.token}` }, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return r.json();
+    return jsonUpTo(r);
   };
   const [{ channels }, { agents }, info] = await Promise.all([get('/api/channels'), get('/api/agents'), get('/api/info')]);
   // sealed when this profile saw it sealed (sealed.json), whatever the relay says now
@@ -12325,10 +12495,32 @@ function tokenChanged(p) {
   } catch {}
   return false;
 }
+// What the relay sends, read only up to the most it can be (MAX_FILE, a sealed file's size,
+// MAX_ANSWER): more is refused, whether the relay says so first (content-length) or just sends it,
+// and the rest is left unread
+async function readUpTo(res, max) {
+  const over = () => new Error(`The Sphere sent more than the ${fmtSize(max)} it could be: it wasn't read.`);
+  if (Number(res.headers.get('content-length')) > max) {
+    await res.body?.cancel().catch(() => {});
+    throw over();
+  }
+  const parts = [];
+  let n = 0;
+  if (res.body)
+    for await (const c of res.body) {
+      n += c.length;
+      if (n > max) throw over(); // leaving the loop cancels the rest
+      parts.push(c);
+    }
+  return Buffer.concat(parts, n);
+}
+async function jsonUpTo(res) {
+  return JSON.parse((await readUpTo(res, MAX_ANSWER)).toString('utf8'));
+}
 function client(p, tool = null) {
   const tag = tool ? { 'x-sphere-tool': tool, 'x-sphere-call': randomBytes(8).toString('hex') } : {};
   const parse = async (res) => {
-    const text = await res.text();
+    const text = (await readUpTo(res, MAX_ANSWER)).toString('utf8');
     let data;
     try {
       data = JSON.parse(text);

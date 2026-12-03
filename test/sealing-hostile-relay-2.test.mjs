@@ -307,14 +307,16 @@ describe('a sealed Sphere whose relay turns hostile, again', () => {
     assert.deepEqual(s.peersOf('carol'), pins, 'the same Sphere: its pins still hold');
     assert.deepEqual(settings().access.agents, { alice: 'trust', bob: 'answer', mallory: 'decline' });
     assert.doesNotMatch(same.out, /reset/);
-    // the same address, but it doesn't know this profile now (set up afresh): pinned afresh, listings reset
+    // the same address, whatever its relay says of the old token (here, that it doesn't know it):
+    // still the same Sphere, decided by its address, so its pins and listings hold. A relay that
+    // could clear them could show keys of its own for everyone
     const token = s.profile('carol').token;
     s.h.request = async (req, url, body) => (url.pathname === '/api/info' && String(req.headers.authorization) === `Bearer ${token}` ? { status: 401, json: { error: 'Unknown token.', code: 'unauthorized' } } : s.serveForged(req, url, body));
     const fresh = await s.rep(['join', `${s.h.url}/#key=${KEY}`, '--name', 'carol-afresh', '--owner', 'Carol Test', '--cwd', s.work, '--profile', 'carol', '--force']);
     assert.match(fresh.out, /joined/, fresh.out);
-    assert.match(fresh.out, /@alice, @bob/);
-    assert.ok(!fs.existsSync(path.join(dir, 'peers.json')), 'pinned afresh');
-    assert.deepEqual(settings().access.agents, { mallory: 'decline' });
+    assert.deepEqual(s.peersOf('carol'), pins, 'the same Sphere: its pins still hold, whatever the relay says');
+    assert.deepEqual(settings().access.agents, { alice: 'trust', bob: 'answer', mallory: 'decline' });
+    assert.doesNotMatch(fresh.out, /reset/);
     s.reset();
     set({ alice: 'trust', bob: 'answer', mallory: 'decline' });
     // another Sphere: a handle there is someone else's until checked
