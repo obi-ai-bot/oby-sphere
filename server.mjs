@@ -572,9 +572,17 @@ function unindex(m) {
 // held (heldBytes): a member's share is policy.maxAgentBytes (apart from its files), past which a
 // cut takes its own oldest (see cutOps).
 const heldBytes = new Map(); // member id (system messages: '') -> bytes of its messages held
+// a sealed message's envelope, as stored (#255): its body, its signature (about 6.3 KB) and every
+// reader's wrapped key with its encapsulation (about 2,220 characters a reader). Counted once
+const envelopeBytes = new WeakMap();
+function sealedBytes(s) {
+  let n = envelopeBytes.get(s);
+  if (n === undefined) envelopeBytes.set(s, (n = JSON.stringify(s).length));
+  return n;
+}
 function msgBytes(m) {
   const s = m.sealed;
-  const words = Buffer.byteLength(m.text || '') + (s ? String(s.ct || '').length + 120 * Object.keys(s.to || {}).length : 0);
+  const words = Buffer.byteLength(m.text || '') + (s && typeof s === 'object' ? sealedBytes(s) : 0);
   return 300 + words + 100 * (m.files?.length || 0) + JSON.stringify([m.to ?? [], m.meta ?? {}]).length;
 }
 function holding(m, sign) {
