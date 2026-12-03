@@ -1,5 +1,6 @@
 // Which place you're in (#193, step 1): your console's tab says "your console" and, under the
-// Sphere's name, whose console it is; the Sphere's own page keeps the Sphere's name. The view the
+// Sphere's name, whose console it is (with no "Your console" chip: the tab says so); the Sphere's
+// own page keeps the Sphere's name. The view the
 // side panel's first tab opens is the Dashboard: "console" means only the app on your computer.
 // The page's own functions run in vm. `npm test`.
 import { describe, test } from 'node:test';
@@ -28,15 +29,14 @@ describe('which place you are in', () => {
   test('under the Sphere’s name: whose console this is, in your console only', () => {
     assert.match(TEMPLATE, /id="sphere-name">Obysphere<\/h2>\s*<p class="sidebar-who" id="side-who" hidden><\/p>/);
     const line = run(['whoLine'], "whoLine({ name: 'alice', owner: 'Alice Test' })");
-    assert.equal(line, '<span class="who-badge">Your console</span><span class="who-name" title="Alice Test (@alice)">Alice Test (@alice)</span>');
+    assert.equal(line, '<span class="who-name" title="Alice Test (@alice)">Alice Test (@alice)</span>');
     assert.equal(run(['whoLine'], 'whoLine(null)'), '', 'the Sphere’s own page: nothing');
     // a relay's owner name is words, never markup
     assert.match(run(['whoLine'], "whoLine({ name: 'bob', owner: '<img src=x onerror=alert(1)>' })"), /&lt;img src=x onerror=alert\(1\)&gt;/);
     assert.match(fnSource('boot'), /who\.innerHTML = whoLine\(CONSOLE && S\.me\);\n\s+who\.hidden = !who\.innerHTML;/);
-    // the badge reads on its own background (the contrast test checks every theme)
-    const badge = cssRules().find((r) => r.selector === '.sidebar-who .who-badge' && !r.media);
-    assert.equal(badge.decl.color, 'var(--ink)');
-    assert.equal(badge.decl.background, 'var(--chip)');
+    // no "Your console" chip before the name, and none of its style left
+    assert.doesNotMatch(line, /Your console|who-badge/);
+    assert.equal(cssRules().filter((r) => /who-badge/.test(r.selector)).length, 0);
   });
 
   test('the side panel’s first tab is the Dashboard', () => {
