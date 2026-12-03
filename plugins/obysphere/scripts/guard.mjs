@@ -26,15 +26,21 @@
 // it is as well (its device and inode, told by the same code as rep.mjs's: the inside section), so
 // any other path to it names it (macOS's /System/Volumes/Data/…, /.vol/…, a bind mount, a link's
 // target written so), in a command too, and a command with its quotes, escapes and the variables
-// it sets taken out, globs and braces that could name a profiles folder included.
+// it sets taken out, globs and braces that could name a profiles folder included: $'…' decoded as
+// bash and zsh decode it, zsh's own glob syntax ((a|b), qualifiers such as (D), EXTENDED_GLOB's
+// forms) and bash's extglob read as wide as a shell takes them, a brace sequence of characters
+// ({-..0}) as the characters it makes, and a glob's leading * or ? taken
+// to match dot folders where the command sets an option that makes it (dotglob, GLOBIGNORE,
+// FIGNORE, GLOB_DOTS).
 //
 // The reason it gives tells Claude to ask you. It's a guard, not the lock: your console asks for
 // you as well. It can't follow what's assembled while a command runs (a name built by a program or
-// another language, a script file, base64 piped to a shell, a variable set by an earlier command,
-// xargs), a search of the whole home folder that names none of a profile's files, nor a console
-// on a port outside 4840-4899 reached without its secret's header. It's small and quick, and on
-// an error of its own it lets the call through, so it never stops a session. It reads only the
-// variables it names, and runs nothing.
+// another language, a script file, base64 piped to a shell, a variable set by an earlier command
+// or changed by an operator (${x/a/b}), xargs), a glob option set outside the command (in the
+// shell's startup files), a search of the whole home folder that names none of a profile's
+// files, nor a console on a port outside 4840-4899 reached without its secret's header. It's
+// small and quick, and on an error of its own it lets the call through, so it never stops a
+// session. It reads only the variables it names, and runs nothing.
 //
 // No dependencies.
 
@@ -247,6 +253,23 @@ function above(abs) {
   return aboveIds.has(idAt(abs));
 }
 
+// where a bracket expression that opens at i ends (its `]`), and whether it holds a class by name
+// ([:alpha:], [=e=], [.x.]); -1 when it doesn't end
+function bracketEnd(s, i) {
+  let j = i + 1;
+  if (s[j] === '!' || s[j] === '^') j++;
+  if (s[j] === ']') j++;
+  let named = false;
+  for (; j < s.length; j++) {
+    const m = /^\[([:=.])/.exec(s.slice(j, j + 2));
+    if (m) {
+      const k = s.indexOf(`${m[1]}]`, j + 2);
+      if (k < 0) return { end: -1 };
+      [named, j] = [true, k + 1];
+    } else if (s[j] === ']') return { end: j, named };
+  }
+  return { end: -1 };
+}
 // a glob, brace or variable form of one path segment as a regex; null for a plain name
 function globRe(seg) {
   if (!/[*?[{$]/.test(seg)) return null;
@@ -260,26 +283,37 @@ function globRe(seg) {
         const m = /^\$(?:\{[^}]*\}|[A-Za-z_]\w*|.?)/.exec(s.slice(i));
         re += '.*';
         i += m[0].length - 1;
-      } else if (c === '[' && s.indexOf(']', i + 2) > 0) {
-        const j = s.indexOf(']', i + 2);
-        re += `[${s.slice(i + 1, j).replace(/^!/, '^').replace(/\\/g, '\\\\')}]`;
+      } else if (c === '[' && bracketEnd(s, i).end > 0) {
+        // a class by name matches what it can ([[:punct:]] a dot): any one character
+        const { end: j, named } = bracketEnd(s, i);
+        const body = s.slice(i + 1, j);
+        re += named ? '.' : `[${body.replace(/^[!^]/, '\0').replace(/[\\\]\[^]/g, '\\$&').replace('\0', '^')}]`;
         i = j;
       } else if (c === '{' && s.indexOf('}', i) > 0) {
         const j = s.indexOf('}', i);
-        re += `(?:${s.slice(i + 1, j).split(',').map(part).join('|')})`;
+        const body = s.slice(i + 1, j);
+        const u = (ch) => `\\u{${ch.codePointAt(0).toString(16)}}`;
+        // a sequence ({-..0} is - . / 0, in bash and zsh), and a group without a comma as zsh's
+        // BRACE_CCL takes it ({-.}: each character, a-z a range) as well as written
+        const seq = /^(.)\.\.(.)(?:\.\.-?\d+)?$/u.exec(body);
+        if (seq) re += `[${[seq[1], seq[2]].sort().map(u).join('-')}]`;
+        else if (/^-?\d+\.\.-?\d+(?:\.\.-?\d+)?$/.test(body)) re += '-?\\d+';
+        else if (!body.includes(',') && body) re += `(?:${part(body)}|[${[...body].map((ch) => (ch === '-' ? '-' : u(ch))).join('')}])`;
+        else re += `(?:${body.split(',').map(part).join('|')})`;
         i = j;
       } else re += esc(c);
     }
     return re;
   };
   try {
-    return new RegExp(`^${part(seg)}$`, 'i');
+    return new RegExp(`^${part(seg)}$`, 'iu');
   } catch {
     return /^/; // a form it can't read: it could be anything
   }
 }
 // a segment that names a profiles folder, or could, as the shell expands it: a glob that starts
-// with `*` or `?` passes over dot folders, and a variable alone names nothing it can tell
+// with `*` or `?` passes over dot folders (where an option lets it match them, expand reads what
+// it matches), and a variable alone names nothing it can tell
 function profilesName(seg) {
   if (/^\.obysphere/i.test(seg)) return true;
   if (!/^[.[{$]/.test(seg)) return false;
@@ -331,6 +365,181 @@ function flatten(cmd) {
   let t = cmd;
   for (let i = 0; i < 2; i++) t = t.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (all, a, b) => (vars.has(a || b) ? vars.get(a || b) : all));
   return t.replace(/\\(?:\r?\n)/g, '').replace(/['"\\]/g, '');
+}
+
+// ===== the shell's own spellings (#220)
+// $'…' (bash, zsh, ksh, and sh on macOS): its escapes as the shell decodes them. bash ends the
+// quoted part at a NUL and takes \cX as a control character; zsh ends the whole word at a NUL
+// (where a program gets it) and takes \c as a c
+const C_ESC = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
+const NUL = '\uE00F';
+const C_FORMS = [/[0-7]{1,3}/y, /x([0-9a-fA-F]{1,2})/y, /u([0-9a-fA-F]{1,4})/y, /U([0-9a-fA-F]{1,8})/y, /c[\s\S]/y, /[abeEfnrtv\\'"?]/y];
+function cEscapes(body, zsh) {
+  let out = '';
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] !== '\\' || i + 1 >= body.length) {
+      out += body[i];
+      continue;
+    }
+    let k = -1;
+    let m = null;
+    for (k = 0; k < C_FORMS.length && !m; k++) {
+      C_FORMS[k].lastIndex = i + 1;
+      m = C_FORMS[k].exec(body);
+    }
+    k--;
+    let ch;
+    if (!m || (k === 4 && zsh)) [m, ch] = [[body[i + 1]], zsh ? body[i + 1] : `\\${body[i + 1]}`];
+    else if (k === 0) ch = String.fromCharCode(parseInt(m[0], 8) & 0xff);
+    else if (k === 1) ch = String.fromCharCode(parseInt(m[1], 16));
+    else if (k === 2 || k === 3) ch = parseInt(m[1], 16) <= 0x10ffff ? String.fromCodePoint(parseInt(m[1], 16)) : '';
+    else if (k === 4) ch = String.fromCharCode(m[0].charCodeAt(1) & 0x1f);
+    else ch = C_ESC[m[0]];
+    if (ch === '\0') {
+      if (!zsh) return out; // bash: the quoted part ends there
+      ch = NUL;
+    }
+    out += ch;
+    i += m[0].length;
+  }
+  return out;
+}
+// a command with each $'…' decoded, as bash reads it: quoted as '…' (or escaped, inside "…"), and
+// $"…" as "…". Read once more with every escape decoded, as zsh does, wherever it is (so quotes it
+// pairs otherwise than the shell hide none). The forms that differ from the command
+function cQuoted(cmd) {
+  if (!/\$['"]/.test(cmd)) return [];
+  const ANSI = /\$'([^'\\]*(?:\\[\s\S][^'\\]*)*)'/y;
+  let open = true; // once a $' finds no end, none after it does: each read once
+  let out = '';
+  let q = '';
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    let m = null;
+    if (c === '$' && cmd[i + 1] === "'" && q !== "'" && open) {
+      ANSI.lastIndex = i;
+      m = ANSI.exec(cmd);
+      open = !!m;
+    }
+    if (q === "'") {
+      out += c;
+      if (c === "'") q = '';
+    } else if (c === '\\') {
+      out += cmd.slice(i, i + 2);
+      i++;
+    } else if (m) {
+      const s = cEscapes(m[1], false);
+      out += q ? s.replace(/["\\$`]/g, '\\$&') : `'${s.replace(/'/g, "'\\''")}'`;
+      i += m[0].length - 1;
+    } else if (c === '$' && cmd[i + 1] === '"' && !q) {
+      // $"…" (a string to translate) is "…"
+    } else {
+      if (c === '"') q = q ? '' : '"';
+      else if (c === "'" && !q) q = "'";
+      out += c;
+    }
+  }
+  const all = /\$'/.test(cmd)
+    ? cmd
+        .replace(/\$(?=')/g, '')
+        .replace(/\\(?:[0-7]{1,3}|x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[abeEfnrtv])/g, (e) => cEscapes(e, true))
+        .replace(new RegExp(`${NUL}[^\\s;&|<>]*`, 'g'), '')
+    : out;
+  return [...new Set([out, all])].filter((x) => x !== cmd);
+}
+
+// zsh's own glob syntax (zsh is macOS's shell), and ksh's and bash's extglob, as the brace and glob
+// forms the rest reads, each as wide as any shell takes it: a group in a word ((a|b), @(…), ?(…),
+// +(…), *(…), !(…)); a group that ends a word as glob qualifiers too ((D) lets * match a dot name);
+// and EXTENDED_GLOB's x#, ^x, x~y and (#…) flags, set in the command or not. { text, dots,
+// unknown }: the command with those words rewritten (null when it has none), whether a qualifier
+// lets * match a dot name, and whether one builds a name it can't judge (a :s substitution)
+function zshGlobs(text) {
+  let dots = false;
+  let unknown = false;
+  const qualifiers = (body) => {
+    if (/D/.test(body)) dots = true;
+    if (/:g?[sS&]/.test(body)) unknown = true;
+  };
+  const rewrite = (w) => {
+    let s = w;
+    for (let n = 0; ; n++) {
+      const m = /([?*+@!]?)\(([^()]*)\)/.exec(s);
+      if (!m) break;
+      if (n >= 64) {
+        unknown = true; // more groups than it reads in time
+        break;
+      }
+      const [all, pre, body] = m;
+      const last = m.index + all.length === s.length;
+      const alts = body.split('|');
+      const one = alts.length === 1 && !/[,{}]/.test(body);
+      const set = one ? body : `{${alts.join(',')}}`;
+      let rep;
+      if (body.startsWith('#')) {
+        if (/^#q/.test(body)) qualifiers(body.slice(2));
+        // (#a…) takes near misses: anything; (#c…) repeats what's before it, as # does
+        rep = pre + (/^#[^a-z]*a/.test(body) ? '\uE008' : /^#c/.test(body) ? '#' : '');
+      } else {
+        if (last) qualifiers(body);
+        if (pre === '!') rep = '*';
+        else if (pre === '*') rep = `{*,}{${alts.join(',')},}`;
+        else if (pre === '?') rep = `{?,}{${alts.join(',')},}`;
+        else if (pre === '+') rep = `{+,}${set}*`;
+        else if (pre === '@') rep = `{@,}${set}`;
+        else rep = last ? `{${alts.join(',')},}` : set;
+      }
+      s = s.slice(0, m.index) + rep + s.slice(m.index + all.length);
+    }
+    // EXTENDED_GLOB: x# and x## (none or more of x), ^x (anything but x, to the segment's end), x~y
+    // (x but not y): each as at least what it can match. A bracket or brace before a # is read up
+    // to 256 characters, so a long word costs one pass
+    s = s
+      .replace(/(?:\[[^\]/]{0,256}\]|\{[^{}/]{0,256}\}|[^/#])#+/g, '*')
+      .replace(/(?<![[\\])\^[^/]*/g, '*')
+      .replace(/(?<=.)~.*$/, '');
+    if (s.includes('\uE008')) s = s.split('/').map((seg) => (seg.includes('\uE008') ? '{.,}*' : seg)).join('/');
+    return s;
+  };
+  let out = '';
+  let changed = false;
+  for (let i = 0; i < text.length; ) {
+    // a word: up to a space or an operator, with its groups balanced; a ( after $ < > = opens a
+    // substitution or an array, and a group with a space in it is a subshell: neither is a glob
+    let j = i;
+    let d = 0;
+    for (; j < text.length; j++) {
+      const c = text[j];
+      if (c === '(') {
+        if (!d && /[$<>=]/.test(text[j - 1] || '')) break;
+        d++;
+      } else if (c === ')') {
+        if (!d) break;
+        d--;
+      } else if (/[\s;&<>`]/.test(c) || (c === '|' && !d)) break;
+    }
+    if (j === i || d) {
+      out += text.slice(i, Math.max(j, i + 1));
+      i = Math.max(j, i + 1);
+      continue;
+    }
+    const w = text.slice(i, j);
+    const r = /[(#^]|.~/.test(w) ? rewrite(w) : w;
+    if (r !== w) changed = true;
+    out += r;
+    i = j;
+  }
+  return { text: changed ? out : null, dots, unknown };
+}
+
+// an option the command sets that lets * and ? match a dot name: bash's dotglob (shopt, bash -O,
+// BASHOPTS), GLOBIGNORE (setting it turns dotglob on) and ksh's FIGNORE, zsh's GLOB_DOTS (in any
+// letter case, with underscores anywhere, unset as NO_GLOB_DOTS, set -4, zsh -4,
+// options[globdots]), or an option named by a variable
+function dotsSet(text) {
+  if (/dotglob|GLOBIGNORE|BASHOPTS|FIGNORE/i.test(text) || /globdots/i.test(text.replace(/_/g, ''))) return true;
+  if (/(?:^|[\s;&|(`])(?:set|setopt|unsetopt|zsh|emulate)\s(?:[^;&|\n]*\s)?[-+][A-Za-z0-9]*4/.test(text)) return true;
+  return /(?:^|[\s;&|(`])(?:shopt|setopt|unsetopt)\s[^;&|\n]*[$`]|(?:^|[\s;&|(`])(?:set|emulate|bash|zsh|sh)\s(?:[^;&|\n]*\s)?[-+][oO]\s*[$`]|\boptions\[[^\]]*[$`]/.test(text);
 }
 
 // `obysphere <command>` in a command line: the command's name, or null
@@ -431,8 +640,10 @@ const there = (p) => !!lstatOf(p);
 const isLink = (p) => !!lstatOf(p)?.isSymbolicLink();
 // a glob in a command as the shell expands it on the disk, from the session's folder, its `..`
 // kept: into `out`, each path it names that goes through a link (a link it names, as `cat *` names
-// one in the session's folder, or one before a `..`). false when it reads more than it can in time
-function expand(cwd, w, out) {
+// one in the session's folder, or one before a `..`; with dots, a dot name a leading `*` or `?`
+// matched as well). false when it reads more than it can in time, or when, with dots, a `**` (any
+// depth of folders, dot folders too) starts from a folder that holds a profiles folder or is in one
+function expand(cwd, w, out, dots = false) {
   let at = [[w.startsWith('/') ? '' : slash(cwd).replace(/\/+$/, ''), false]];
   let read = 0;
   const segs = w.split('/').filter((seg) => seg && seg !== '.');
@@ -440,6 +651,7 @@ function expand(cwd, w, out) {
     const re = globRe(seg);
     const next = [];
     for (const [d, linked] of at) {
+      if (dots && seg.includes('**') && (above(d || '/') || closed(d || '/'))) return false;
       if (!re) {
         next.push([`${d}/${seg}`, linked || isLink(`${d}/${seg}`)]);
         continue;
@@ -449,13 +661,14 @@ function expand(cwd, w, out) {
         names = fs.readdirSync(d || '/', { withFileTypes: true });
       } catch {}
       if ((read += names.length) > 65536) return false;
-      // a dot name only for a glob that starts with a dot (or a variable), and before a `/` only a
-      // folder, as the shell has them
+      // a dot name only for a glob that starts with a dot (or a variable, or with dots), and before
+      // a `/` only a folder, as the shell has them
       for (const e of names) {
-        if (!re.test(e.name) || (e.name[0] === '.' && !/^[.$]/.test(seg))) continue;
+        const dot = e.name[0] === '.' && !/^[.$]/.test(seg);
+        if (!re.test(e.name) || (dot && !dots)) continue;
         const p = `${d}/${e.name}`;
         if (i < segs.length - 1 && !(e.isDirectory() || (e.isSymbolicLink() && statOf(p)?.isDirectory()))) continue;
-        next.push([p, linked || e.isSymbolicLink()]);
+        next.push([p, linked || dot || e.isSymbolicLink()]);
       }
     }
     if (next.length > 65536) return false;
@@ -467,8 +680,9 @@ function expand(cwd, w, out) {
 
 // a profiles folder named in a command: by name, by a glob, brace or variable that could be its
 // name, by the folder OBYSPHERE_HOME names; a profile's files searched for from a folder above
-// one; or, from inside a profile, its files by their names there
-function touchesProfiles(text, cwd) {
+// one; or, from inside a profile, its files by their names there. dots: the command sets an option
+// that lets a glob's leading `*` or `?` match a dot name
+function touchesProfiles(text, cwd, dots = false) {
   const runs = text.split(/[\s;&|()<>`=]+/).filter(Boolean);
   const inside = closed(cwd);
   const links = new Map(); // what's looked at on the disk, after the rest: an instrument (or, from inside a profile, any name)
@@ -508,7 +722,7 @@ function touchesProfiles(text, cwd) {
         else if (abs) bare.add(abs);
         if (abs && UP.test(w)) paths.add(asWritten(cwd, w));
         if (inside && glob && !r.startsWith('-')) return true;
-        if (glob && !r.startsWith('-') && !expand(cwd, w, paths)) return true;
+        if (glob && !r.startsWith('-') && !expand(cwd, w, paths, dots)) return true;
         // and read from each folder the command changes into
         if (s.startsWith('/') || r.startsWith('-')) continue;
         for (const d of dirs) {
@@ -516,7 +730,7 @@ function touchesProfiles(text, cwd) {
           const abs2 = glob || /[*?[{$]/.test(d) ? null : path.resolve(cwd, s2);
           const rest2 = writtenInProfiles(s2, abs2);
           if (rest2 !== null && !OPEN.test(rest2)) return true;
-          if (!abs2 && !expand(cwd, `${d}/${w}`, paths)) return true;
+          if (!abs2 && !expand(cwd, `${d}/${w}`, paths, dots)) return true;
           if (!abs2) continue;
           // on the disk too: one that leaves the folder (..), as written as well, or is there (a link
           // in it, its target made or not)
@@ -547,6 +761,30 @@ function denied(why) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }) + '\n', () => process.exit(0));
 }
 
+// why a command line is refused, or null
+function judgeCommand(x, cwd) {
+  const flat = flatten(x);
+  const zflat = zshGlobs(flat).text;
+  if (reachesConsole(x) || reachesConsole(flat) || (zflat && reachesConsole(zflat))) return CONSOLE_WHY;
+  // words in quotes are an argument (grep "obysphere settings", a commit message), unless a
+  // shell, eval, xargs or a command substitution runs them; and a profiles folder's name in
+  // quotes alone (grep ".obysphere") is a word to search for
+  const runs = /(?:^|[\s;&|(`])(?:sh|bash|zsh|dash|ksh|fish|eval|xargs|en[v]|source)\b|\$\(|`/.test(x);
+  const words = (drop) => (runs ? flat : flatten(keepQuoted(x.replace(/(^|[\s;&|(=])('[^']*'|"(?:[^"\\]|\\.)*")(?=$|[\s;&|)])/g, (all, pre, q) => (drop(q) ? `${pre}''` : all)))));
+  const said = words((q) => /\s/.test(q));
+  const c = commandIn(said) || commandIn(zshGlobs(said).text || '');
+  if (c) return `\`obysphere ${c}\` is for the person to run themselves`;
+  // zsh's glob syntax read as well (the command once more, as a whole: its cd too), and a glob's
+  // leading * or ? as matching dot names when the command sets an option (or a glob qualifier)
+  // that makes it
+  const text = words((q) => /^.\.obysphere[^/\\\s]*.$/i.test(q));
+  const z = zshGlobs(text);
+  if (z.unknown) return FILES_WHY;
+  const dots = z.dots || dotsSet(`${x}\n${flat}`);
+  if (touchesProfiles(text, cwd, dots) || (z.text && touchesProfiles(z.text, cwd, dots))) return FILES_WHY;
+  return null;
+}
+
 // why this call is refused, or null
 export function judge(input) {
   const tool = String(input?.tool_name || '');
@@ -554,17 +792,12 @@ export function judge(input) {
   const cwd = typeof input?.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
   if (tool === 'WebFetch' && reachesConsole(String(t.url ?? '').slice(0, MAX_IN))) return CONSOLE_WHY;
   if (tool === 'Bash') {
-    const x = String(t.command ?? '').slice(0, MAX_IN);
-    const flat = flatten(x);
-    if (reachesConsole(x) || reachesConsole(flat)) return CONSOLE_WHY;
-    // words in quotes are an argument (grep "obysphere settings", a commit message), unless a
-    // shell, eval, xargs or a command substitution runs them; and a profiles folder's name in
-    // quotes alone (grep ".obysphere") is a word to search for
-    const runs = /(?:^|[\s;&|(`])(?:sh|bash|zsh|dash|ksh|fish|eval|xargs|en[v]|source)\b|\$\(|`/.test(x);
-    const words = (drop) => (runs ? flat : flatten(keepQuoted(x.replace(/(^|[\s;&|(=])('[^']*'|"(?:[^"\\]|\\.)*")(?=$|[\s;&|)])/g, (all, pre, q) => (drop(q) ? `${pre}''` : all)))));
-    const c = commandIn(words((q) => /\s/.test(q)));
-    if (c) return `\`obysphere ${c}\` is for the person to run themselves`;
-    if (touchesProfiles(words((q) => /^.\.obysphere[^/\\\s]*.$/i.test(q)), cwd)) return FILES_WHY;
+    // the command as written, and as the shell reads its $'…' quotes
+    const command = String(t.command ?? '').slice(0, MAX_IN);
+    for (const x of [command, ...cQuoted(command)]) {
+      const why = judgeCommand(x, cwd);
+      if (why) return why;
+    }
   }
   const file = ['Read', 'Edit', 'Write', 'MultiEdit'].includes(tool) ? t.file_path : tool === 'NotebookEdit' ? t.notebook_path : ['Grep', 'Glob'].includes(tool) ? t.path : null;
   const root = path.resolve(cwd, typeof file === 'string' && file ? tilde(file) : '.');
