@@ -62,6 +62,8 @@ describe("an Oby's profile", () => {
     // before the row or result around it: in the capture phase, and nothing else hears the click
     const wire = fnSource('wireProfile');
     assert.match(wire, /document\.addEventListener\('click', \(e\) => \{[\s\S]*?e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*openProfile\(t\.dataset\.profile, t\);\s*\}, true\);/);
+    // on a phone, a tap on a Traffic row's rocks opens the row's exchange, as it did before profiles
+    assert.match(wire, /if \(narrow\(\) && t\.classList\.contains\('route-pic'\)\) return;\s*e\.preventDefault\(\);/);
     assert.match(fnSource('wire'), /wireProfile\(\);/);
   });
 

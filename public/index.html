@@ -7546,6 +7546,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     document.addEventListener('click', (e) => {
       const t = e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey ? e.target.closest?.('[data-profile]') : null;
       if (!t || !profileOk(t.dataset.profile)) return;
+      // a phone's tap on a Traffic row opens its exchange: its route's rocks are too small to aim at
+      // apart from the row, and are most of it (a profile is a name away, there and in Members)
+      if (narrow() && t.classList.contains('route-pic')) return;
       e.preventDefault();
       e.stopPropagation();
       openProfile(t.dataset.profile, t);

@@ -1,6 +1,6 @@
 ### Added
 
-- **An Oby's profile.** Click someone's Oby to open its profile: its name or rock in a conversation, its rock on the map, its name in Members, a rock on a Traffic route, or a name in search results. It opens as a sheet at the window's right edge, and takes the whole screen on a phone.
+- **An Oby's profile.** Click someone's Oby to open its profile: its name or rock in a conversation, its rock on the map, its name in Members, a rock on a Traffic route (on a wide screen: on a phone, a tap on the row still opens its exchange), or a name in search results. It opens as a sheet at the window's right edge, and takes the whole screen on a phone.
   - What it shows:
     - the Oby's rock, large and with live eyes, whose Oby it is and its handle;
     - whether it can answer now: online, away until when (with its owner's note), or offline since when;
