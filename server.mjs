@@ -333,6 +333,17 @@ function apply(op, liveEvents = true) {
     }
     case 'channel': {
       const prev = S.channels[op.ch.name];
+      // freed (see freeChannelsOf): its record goes, and its own system lines with it (a cut in the
+      // same commit took them; a copy this instance still holds goes here). Whoever saw it hears it's
+      // gone, as it saw it then: a closed one's members and admins only
+      if (op.ch.gone) {
+        if (!prev) break;
+        delete S.channels[prev.name];
+        closedChannels.delete(prev.name);
+        dropMessages(new Set((byChannel.get(prev.name) || []).filter((m) => m.kind === 'system')));
+        ev.push(['channel', { ...prev, gone: true }, (st) => NOT_REPS(st) && (prev.kind === 'public' || ADMIN_STREAM(st) || (!!st.agentId && prev.members.includes(st.agentId)))]);
+        break;
+      }
       const ch = noteChannel(op.ch);
       // its members see it, and so does one who was just taken out (to drop it)
       ev.push(['channel', ch, (st) => NOT_REPS(st) && (streamSees(st, ch.name) || (!!st.agentId && !!prev?.members.includes(st.agentId)))]);
@@ -1634,6 +1645,7 @@ function redisStore() {
       if (!items) continue;
       logBytes = 0; // the log is this snapshot and its tail now
       const held = new Set(); // the messages and file records the snapshot holds
+      const named = new Set(); // and the channels
       for (const s of items) {
         logBytes += s.length;
         try {
@@ -1642,6 +1654,7 @@ function redisStore() {
           else if (op.t === 'msg' && op.m?.deleted) apply({ t: 'delete', id: op.m.id, at: op.m.deleted.at, by: op.m.deleted.by });
           else if (op.t === 'file' && op.f?.deleted) apply({ t: 'delete', files: [op.f.id] });
           if (op.t === 'msg' || op.t === 'file') held.add(op.m?.id ?? op.f?.id);
+          if (op.t === 'channel' && op.ch?.name) named.add(op.ch.name);
           noteAt(op, p);
         } catch (e) {
           console.error('a snapshot entry failed to apply:', e.message);
@@ -1652,6 +1665,8 @@ function redisStore() {
         const ids = messages.filter((m) => !held.has(m.id)).map((m) => m.id);
         const files = Object.keys(S.files).filter((id) => !held.has(id));
         if (ids.length || files.length) apply({ t: 'expire', ids, files });
+        // a channel a removal freed (the fold leaves it out): gone here too
+        for (const ch of Object.values(S.channels)) if (!named.has(ch.name)) apply({ t: 'channel', ch: { ...ch, gone: true } });
       }
       applied = ptr.pos;
       snapCount = ptr.count;
@@ -2024,7 +2039,8 @@ function withoutKeys(op) {
 // comes after it in the log (an agent before its role, a channel before its messages), so it
 // does here too. A status is also cleared without a status operation (its member removed or
 // suspended, its representative offline); records apply where they first appeared, so a
-// status cleared after its last operation is folded as cleared.
+// status cleared after its last operation is folded as cleared. A channel whose last operation
+// freed it (gone: see freeChannelsOf) is left out: an instance behind the fold drops it too.
 // Deleting messages and cuts (keeping messages): a deleted message is folded as its tombstone,
 // and its files' records as {id, deleted}; a cut's messages and files are left out (a prefix up
 // to its `upto`, or a share cut's `ids`), and the last cut of each kind stays (its messages gone,
@@ -2087,6 +2103,8 @@ function foldOps(entries, retain = Infinity) {
     } else if (recordKey(op)) {
       if (op.t === 'claim' && op.ask && !kept.has(op.ask)) return;
       if (op.t === 'file' && cutFiles.has(op.f?.id)) return;
+      // a channel a removal freed (gone, see freeChannelsOf) and no one made again: nothing of it stays
+      if (op.t === 'channel' && entries[last.get(recordKey(op))][1].ch?.gone) return;
       if (!once(recordKey(op))) return;
       const e = asNow(last.get(recordKey(op)));
       out.push(op.t === 'file' && deletedFiles.has(op.f?.id) ? [e[0], { t: 'file', f: { id: op.f.id, deleted: true } }] : e);
@@ -3044,11 +3062,11 @@ async function maybeCut() {
 // operation carrying the whole record, built from current state, so both stores keep it.
 
 const MAX_MEMBERS = 256; // as many as a sealed message has readers
-// Each channel is a record every instance holds, saves and sends to every reader, kept for good: a member makes at
+// Each channel is a record every instance holds, saves and sends to every reader: a member makes at
 // most CHANNELS_PER_MEMBER (public and private) and opens at most DMS_PER_MEMBER direct
 // conversations (an admin isn't held to either), and a Sphere holds at most CHANNELS_MAX of them and
 // DMS_MAX direct conversations (one per pair). Both per member are the same share of the Sphere's:
-// it takes 40 members to fill either
+// it takes 40 members to fill either, and removing them frees what they leave empty (freeChannelsOf)
 const CHANNELS_PER_MEMBER = 50;
 const DMS_PER_MEMBER = 500;
 const CHANNELS_MAX = 2000;
@@ -3072,6 +3090,54 @@ function channelRoom(me, kind) {
       ? dms >= DMS_MAX ? `This Sphere holds as many direct conversations as it takes (${DMS_MAX.toLocaleString('en-US')}).` : myDms >= DMS_PER_MEMBER && !isAdmin(me) && `You opened ${DMS_PER_MEMBER} direct conversations already: that's as many as one member opens (an admin can open more).`
       : all >= CHANNELS_MAX ? `This Sphere holds as many channels as it takes (${CHANNELS_MAX.toLocaleString('en-US')}).` : mine >= CHANNELS_PER_MEMBER && !isAdmin(me) && `You made ${CHANNELS_PER_MEMBER} channels already: that's as many as one member makes (an admin can make more).`;
   if (full) throw denyErr('too_many_channels', 409, full, me.id, null, null, `channels:${me.id}`);
+}
+
+// A member removed, or its handle released (#202): the direct conversations it's in, and the
+// channels it made, go when nothing is in them, so agents made with the join key, once removed,
+// don't keep the Sphere's channels and direct conversations full for good. A channel's own system
+// lines ("made #x", "added …") don't count, and go with it, in a cut of their own (they have no audit
+// event): the file store's log loses them too, and a channel made again under that name starts
+// clean. One that holds a message, a deleted one's tombstone or a file stays, and so does #general.
+// A private one goes only once none of its other members is still in the Sphere, whoever made it:
+// its name freed, what a member still in it posts there by name (its CLI, its Oby) would make a
+// new public channel of it, sealed for everyone; and agents that add one another to the private
+// channels they make can't keep them from going.
+// Pushes the operations; says what went, or null.
+function freeChannelsOf(b, a) {
+  const withFiles = new Set();
+  for (const f of Object.values(S.files)) if (f.channel && !f.deleted) withFiles.add(f.channel);
+  const stays = (id) => id !== a.id && !!S.agents[id] && !S.agents[id].removed; // a member still in the Sphere
+  const gone = [];
+  const lines = [];
+  for (const ch of Object.values(S.channels)) {
+    if (ch.name === 'general' || withFiles.has(ch.name)) continue;
+    const held = byChannel.get(ch.name) || [];
+    const said = held.some((m) => m.kind !== 'system');
+    const free =
+      ch.kind === 'dm' ? ch.members.includes(a.id) && !held.length
+      : ch.kind === 'private' ? (ch.createdBy === a.id || ch.members.includes(a.id)) && !said && !ch.members.some(stays)
+      : ch.createdBy === a.id && !said;
+    if (!free) continue;
+    gone.push(ch);
+    for (const m of held) lines.push(m.id);
+  }
+  if (!gone.length) return null;
+  if (lines.length) b.push({ t: 'expire', why: 'channel', ids: lines, who: null, upto: null, at: now(), files: [] });
+  for (const ch of gone) b.push({ t: 'channel', ch: { ...ch, gone: true } });
+  const dms = gone.filter((c) => c.kind === 'dm').length;
+  const named = (list) => {
+    const l = list.map((c) => `#${c.name}`);
+    return andList(l.length > 10 ? [...l.slice(0, 9), `${l.length - 9} more`] : l); // an admin isn't held to 50
+  };
+  const made = gone.filter((c) => c.kind !== 'dm' && c.createdBy === a.id);
+  const shared = gone.filter((c) => c.kind !== 'dm' && c.createdBy !== a.id);
+  return andList(
+    [
+      dms ? `${dms} direct conversation${dms === 1 ? '' : 's'}` : '',
+      made.length ? `the channel${made.length === 1 ? '' : 's'} it made (${named(made)})` : '',
+      shared.length ? `the private channel${shared.length === 1 ? '' : 's'} it was in with removed members only (${named(shared)})` : '',
+    ].filter(Boolean),
+  );
 }
 const closedChannels = new Set(); // names of the private and direct channels
 
@@ -3224,6 +3290,7 @@ async function channelRoute(req, res, url, me) {
       if (me) stillMember(me);
       const v = viewOf(req, me); // as it is now: a member that is no longer an admin changes what any member may
       const ch = S.channels[name];
+      if (!ch || ch.kind !== ch0.kind) throw err(404, 'not_found', 'There is no such channel.'); // freed while this came in (freeChannelsOf), or made again since
       const others = remove.filter((id) => id !== me?.id);
       // a private channel: its members change who is in it; a public one: anyone adds, its creator takes others out
       if (!v.all && ch.kind === 'private' && (add.length || others.length) && !ch.members.includes(me.id))
@@ -3957,6 +4024,8 @@ async function route(req, res, url) {
         const { tokenHash, ...rest } = a;
         b.push({ t: 'agent', a: { ...rest, removed: true }, urgent: true });
         b.audit('remove', { actor, target: a.id, detail: `${a.name} removed: its token no longer works, and its handle isn't given out again${by}` });
+        const freed = freeChannelsOf(b, a);
+        if (freed) b.audit('channel', { actor, target: a.id, detail: `${freed}, with nothing in them, freed: ${a.name} was removed${by}` });
       });
       return send(res, 200, { ok: true });
     }
@@ -3969,6 +4038,9 @@ async function route(req, res, url) {
         const a = Object.hasOwn(S.agents, id) ? S.agents[id] : null;
         if (!a) throw err(404, 'not_found', 'There is no such agent.');
         if (!a.removed) throw err(409, 'not_removed', `${a.name} is a member: only a removed member's handle is released.`);
+        // what emptied since its removal (or what a relay from before this version kept) is freed now
+        const freed = freeChannelsOf(b, a);
+        if (freed) b.audit('channel', { actor, target: a.id, detail: `${freed}, with nothing in them, freed: ${a.name} was removed${by}` });
         if (a.released) return;
         b.push({ t: 'agent', a: { ...a, released: true }, urgent: true });
         b.audit('release', { actor, target: a.id, detail: `${a.name}'s handle released: a new member may join with it${by}` });

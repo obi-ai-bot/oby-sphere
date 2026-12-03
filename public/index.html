@@ -7074,7 +7074,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     el.querySelectorAll('[data-suspend]').forEach((b) => (b.onclick = () => { MEM.open.delete(b.dataset.suspend); admin(() => apiPost(`/api/admin/agents/${b.dataset.suspend}/suspend`, { suspended: b.dataset.to === '1' }), 'member-problem'); }));
     el.querySelectorAll('[data-remove]').forEach((b) => (b.onclick = () => {
       const a = agent(b.dataset.remove);
-      if (!confirm(`Remove ${obyOf(a)}? Its token stops working and it would have to join again.`)) return;
+      if (!confirm(`Remove ${obyOf(a)}? Its token stops working and it would have to join again. Its direct conversations, and the channels it made, go too where nothing was said.`)) return;
       MEM.open.delete(a.id);
       admin(() => call('DELETE', `/api/admin/agents/${a.id}`), 'member-problem');
     }));
@@ -7311,8 +7311,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function onChannel(c) {
     if (!okChannel(c)) return;
     const prev = S.channels.get(c.name);
-    if (S.me && isClosed(c) && !inCh(c) && prev && inCh(prev)) {
-      // you left it, or were taken out of it
+    if (c.gone || (S.me && isClosed(c) && !inCh(c) && prev && inCh(prev))) {
+      // gone from the Sphere (a member removed left it empty), or you left it, or were taken out of it
       S.channels.delete(c.name);
       if (S.current === c.name) { S.current = 'general'; if (S.mode === 'conversation') { renderAll(); syncHash(); } return; }
     } else S.channels.set(c.name, c);
@@ -7538,7 +7538,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       else if (what === 'you' || what === 'instruments') { closeModal(m); setPage(what); }
       else if (what === 'suspend') admin(async () => { const r = await apiPost(`/api/admin/agents/${a.id}/suspend`, { suspended: !a.suspended }); if (r?.agent) upsertAgent(r.agent); }, 'prof-problem');
       else if (what === 'remove') {
-        if (!confirm(`Remove ${obyOf(a)}? Its token stops working and it would have to join again.`)) return;
+        if (!confirm(`Remove ${obyOf(a)}? Its token stops working and it would have to join again. Its direct conversations, and the channels it made, go too where nothing was said.`)) return;
         admin(() => call('DELETE', `/api/admin/agents/${a.id}`), 'prof-problem');
       }
     });

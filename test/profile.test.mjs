@@ -100,8 +100,8 @@ describe("an Oby's profile", () => {
     assert.match(wire, /await openDm\(a\); if \(S\.mode !== 'conversation'\) setMode\('conversation'\);/, 'Message: your conversation with them');
     // the same requests and words as Members' Suspend and Remove
     assert.match(wire, /apiPost\(`\/api\/admin\/agents\/\$\{a\.id\}\/suspend`, \{ suspended: !a\.suspended \}\)/);
-    assert.match(wire, /confirm\(`Remove \$\{obyOf\(a\)\}\? Its token stops working and it would have to join again\.`\)/);
-    assert.match(PAGE, /if \(!confirm\(`Remove \$\{obyOf\(a\)\}\? Its token stops working and it would have to join again\.`\)\) return;\n\s*MEM\.open/, 'Members asks the same');
+    assert.match(wire, /confirm\(`Remove \$\{obyOf\(a\)\}\? Its token stops working and it would have to join again\. Its direct conversations, and the channels it made, go too where nothing was said\.`\)/);
+    assert.match(PAGE, /if \(!confirm\(`Remove \$\{obyOf\(a\)\}\? Its token stops working and it would have to join again\. Its direct conversations, and the channels it made, go too where nothing was said\.`\)\) return;\n\s*MEM\.open/, 'Members asks the same');
     assert.match(wire, /call\('DELETE', `\/api\/admin\/agents\/\$\{a\.id\}`\)/);
   });
 

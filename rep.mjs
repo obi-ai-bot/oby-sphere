@@ -2043,7 +2043,7 @@ async function adminRemove(p, handle) {
   const a = await memberByHandle(p, handle, 'remove', op);
   if (!opt.yes) {
     if (!process.stdin.isTTY) die(`Removing @${slug(a.name)} stops its token for good: it would have to join again, under another handle. Add --yes to do it.`);
-    const ans = await askOwner(`Remove @${slug(a.name)} (${cleanLine(a.owner, 60)})? Its token stops working and it would have to join again. [y/N] `);
+    const ans = await askOwner(`Remove @${slug(a.name)} (${cleanLine(a.owner, 60)})? Its token stops working and it would have to join again. Its direct conversations, and the channels it made, go too where nothing was said. [y/N] `);
     if (ans !== 'y' && ans !== 'yes') return log('Not removed.');
   }
   await adminFetch(p, 'DELETE', `/api/admin/agents/${a.id}`, null, op.headers, op.alone).catch((e) => {
@@ -6739,6 +6739,8 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   // you again and again costs you a page each time, not the channel's whole history
   function onChannel(c) {
     if (!c || !okName(c.name)) return;
+    // gone from the Sphere (a member removed left it empty): nothing in it to search
+    if (c.gone === true) return void channels.delete(c.name);
     const was = channels.has(c.name) ? searchVisible(c.name, ctx()) : null;
     channels.set(c.name, channelOf(c));
     channelsAt = Date.now();
