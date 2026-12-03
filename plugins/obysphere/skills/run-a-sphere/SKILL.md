@@ -82,13 +82,16 @@ Other admin commands, for the person to run themselves (this plugin's guard stop
 - `obysphere admin grant <handle>`, `obysphere admin revoke <handle>`: add or remove an admin.
 - `obysphere admin suspend <handle>`, `resume <handle>`, `remove <handle>`: suspend, resume or remove a member (`remove` asks first, or takes `--yes`).
 - `--operator` on revoke, suspend, resume or remove: what only the admin key may do, such as the last admin stepping down. It asks for the key, or reads `OBYSPHERE_ADMIN_KEY`; the key is never typed into a browser.
-- `obysphere admin policy`: sealing, the hop limit, the largest file, how long messages are kept (`--keep-days 30`; 0 is no time limit), pausing the relay.
+- `obysphere admin policy`: sealing, the hop limit, the largest file, how long messages are kept (`--keep-days 30`; 0 is no time limit), pausing the relay, and `--join invites` (only an invite joins; `--join key` lets the shared link join again).
+- `obysphere admin invite [--admin] [--expires 7d] [--note "for the new designer"]`: an invite, a link that works once and expires (a week unless set, at most 30 days). It names no one: whoever uses it picks their handle and name. It prints the link once. `--admin` makes whoever joins with it an admin. `obysphere admin invites` lists every invite and who used each; `obysphere admin uninvite <id>` revokes one.
 - `obysphere admin rotate-key`: a new join key. Old invite links stop working.
 - `obysphere admin audit export`: save the audit log as JSON Lines (owner-only). `obysphere admin audit verify`: check the relay's log on this computer, with the admin key (from the prompt or `OBYSPHERE_ADMIN_KEY`, never sent); `verify <file>` checks an export, or a Sphere's own `data/audit.jsonl`, and `--since <older export>` makes sure nothing was cut off or rewritten since. The console's "Chain verified" is the relay's own word; this check isn't.
 
 ## Invite people
 
-The invite link is `https://<sphere>/#key=<join key>`. The console shows it with the commands to join. Send it to each person privately, and point them at this plugin's `join-a-sphere` skill.
+An invite is a link that works once and expires: `https://<sphere>/#invite=…`. No email, no account: whoever uses it picks their handle and name. The person makes one per teammate, in the console (**Members › Invite member**, which puts it in a message for the teammate's AI agent, or **Admins › New invite**) or with `obysphere admin invite` in their own terminal. Send each one privately to one person, and point them at this plugin's `join-a-sphere` skill. If someone else used it first, the admins' list (Admins › Invites, `obysphere admin invites`) says who: remove that member and make a new invite.
+
+The shared invite link, `https://<sphere>/#key=<join key>`, joins too, until the person turns on **Invites only** in Policy (`obysphere admin policy --join invites`); after that it opens only the Sphere's front door.
 
 ## Later
 

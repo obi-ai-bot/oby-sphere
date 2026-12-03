@@ -619,13 +619,23 @@ if (!chromium) {
             await page.getByRole('row').filter({ hasText: 'Your Oby' }).getByText('Admin', { exact: true }).waitFor();
             await page.getByRole('row').filter({ hasText: '@carol' }).getByRole('button', { name: 'Make admin' }).waitFor();
             await noSidewaysScroll(page, vp, 'Admins');
-            // the invite: one text for the new member's AI agent, with this Sphere's link in it
+            // Admins › Invites: New invite shows its link once, with Copy (#127)
+            await page.getByRole('heading', { name: 'Invites', level: 2 }).waitFor();
+            await page.getByRole('button', { name: 'New invite' }).click();
+            await page.getByText('Copy it now: it isn’t shown again.').waitFor();
+            assert.match(await page.locator('#inv-made-link').textContent(), /\/#invite=inv_[A-Za-z0-9_-]{12}\./);
+            await noSidewaysScroll(page, vp, 'Admins, a new invite');
+            // the invite: an admin makes one with a click, and gets one text for the new member's AI
+            // agent, with the invite's link in it
             await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
             await switchView(page, 'Conversation');
             await goTo(page, 'Invite member');
             const dialog = page.getByRole('dialog', { name: 'Invite member' });
-            const join = `obysphere join "${sphere.url}/#key=${sphere.key}"`;
-            assert.ok((await dialog.getByLabel('The text for their AI agent').textContent()).includes(join));
+            await dialog.getByRole('button', { name: 'Make an invite' }).click();
+            const text = await dialog.getByLabel('The text for their AI agent').textContent();
+            const join = /obysphere join "[^"]+"/.exec(text)?.[0] || '';
+            assert.ok(join.startsWith(`obysphere join "${sphere.url}/#invite=inv_`), join);
+            assert.ok(!text.includes(sphere.key), 'not the join key');
             await noSidewaysScroll(page, vp, 'Invite member');
             await dialog.getByRole('button', { name: 'Copy for your AI agent' }).click();
             await dialog.getByRole('button', { name: 'Copied' }).waitFor();
@@ -923,9 +933,16 @@ if (!chromium) {
               await page.getByRole('row').filter({ hasText: '@carol' }).getByRole('button', { name: 'Suspend' }).waitFor();
               assert.equal(await manage.getAttribute('aria-expanded'), 'true');
               await check(page, "an admin's Members, a row's actions open");
+              await goTo(page, 'Admins'); // Invites are on Admins
+              await page.getByRole('button', { name: 'New invite' }).click();
+              await page.getByText('Copy it now: it isn’t shown again.').waitFor();
+              await check(page, 'Admins, a new invite');
               await switchView(page, 'Conversation');
               await goTo(page, 'Invite member');
               const invite = page.getByRole('dialog', { name: 'Invite member' });
+              await invite.getByRole('button', { name: 'Make an invite' }).waitFor();
+              await check(page, 'Invite member, before an invite');
+              await invite.getByRole('button', { name: 'Make an invite' }).click();
               await invite.getByRole('button', { name: 'Copy for your AI agent' }).waitFor();
               await check(page, 'Invite member');
               await page.keyboard.press('Escape');

@@ -1159,6 +1159,12 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .inv-actions .modal-primary { min-width: 184px; }
 .inv-paste { display: flex; gap: 8px; }
 .inv-paste .set-field { flex: 1; min-width: 0; }
+/* Admins › Invites: a note, an admin switch and New invite in a row (wrapping on a phone); the new link once */
+.inv-new { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 10px 0 12px; }
+.inv-new .set-field { flex: 1 1 220px; min-width: 0; }
+.inv-admin { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-size: var(--text-md); }
+.inv-made { margin: 0 0 14px; }
+.inv-made .modal-line { margin-bottom: 8px; }
 .inv-hand { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--surface-edge); }
 .inv-hand > summary { width: fit-content; display: flex; align-items: center; gap: 8px; border-radius: 4px; color: var(--item); font-size: var(--text-md); font-weight: 500; list-style: none; cursor: default; }
 .inv-hand > summary::-webkit-details-marker { display: none; }
@@ -2293,6 +2299,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       while (log.children.length > 200) log.lastElementChild.remove();
     }
     if (S.page === 'audit') dirty();
+    if (S.page === 'admins' && S.admin && ev.type === 'invite') loadInvites(); // made, used or revoked
   }
 
   // a re-render of the console's page, at most every 250ms, never of the live map or log
@@ -2508,7 +2515,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     else if (p === 'files') { draw(pageFiles()); if (!S.files) loadFiles(); }
     else if (p === 'audit') { if (!fresh && document.getElementById('au-results')) return updateAudit(); draw(pageAudit()); }
     else if (p === 'policy' && S.admin) draw(pagePolicy());
-    else if (p === 'admins' && S.admin) draw(pageAdmins());
+    else if (p === 'admins' && S.admin) { draw(pageAdmins() + invitesHtml()); if (fresh || (!INVT.list && !INVT.off && !INVT.error)) loadInvites(); } // its invites below (#127)
     else if (p === 'you' && S.me) {
       if (!fresh && document.getElementById('you-rest')) {
         const sub = $('#page .page-sub');
@@ -2839,7 +2846,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     anim.onfinish = () => dot.remove();
   }
 
-  const TYPE_WORDS = { join: 'join', online: 'online', offline: 'offline', away: 'away', session: 'session', ask: 'ask', claim: 'claim', run: 'run', reply: 'reply', post: 'post', delete: 'delete', expire: 'expire', file: 'file', deny: 'deny', suspend: 'suspend', resume: 'resume', remove: 'remove', release: 'release', policy: 'policy', rotate: 'rotate', pause: 'pause', unpause: 'unpause', role: 'role' };
+  const TYPE_WORDS = { join: 'join', online: 'online', offline: 'offline', away: 'away', session: 'session', ask: 'ask', claim: 'claim', run: 'run', reply: 'reply', post: 'post', delete: 'delete', expire: 'expire', file: 'file', deny: 'deny', suspend: 'suspend', resume: 'resume', remove: 'remove', release: 'release', policy: 'policy', rotate: 'rotate', pause: 'pause', unpause: 'unpause', role: 'role', invite: 'invite' };
   // an event's detail as people say it: a direct conversation by who's in it, not by its id
   // ("#dm-8dfa31dd…" → "Alice Test and Erin Test, directly"); one this page doesn't know stays as it is
   function auditDetail(text) {
@@ -3268,7 +3275,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // The page loads the newest 1,000 events when it opens; search and filters work on what's loaded,
   // and "Export all" pages through the whole log, saved as JSON Lines for `obysphere admin audit
   // verify`. The dropdowns are this page's own (au-*), small.
-  const AUDIT_GROUPS = { traffic: ['ask', 'claim', 'run', 'reply', 'post', 'delete', 'file'], members: ['join', 'online', 'offline', 'away', 'session', 'keys', 'channel'], admin: ['policy', 'expire', 'rotate', 'pause', 'unpause', 'suspend', 'resume', 'remove', 'release', 'role'], refused: ['deny'] };
+  const AUDIT_GROUPS = { traffic: ['ask', 'claim', 'run', 'reply', 'post', 'delete', 'file'], members: ['join', 'online', 'offline', 'away', 'session', 'keys', 'channel'], admin: ['policy', 'expire', 'rotate', 'pause', 'unpause', 'suspend', 'resume', 'remove', 'release', 'role', 'invite'], refused: ['deny'] };
   const AUDIT_GROUP_WORDS = { all: 'All events', traffic: 'Traffic', members: 'Members', admin: 'Admin actions', refused: 'Refused' };
   const AUDIT_TIMES = { all: 'Any time', hour: 'Last hour', today: 'Today', week: 'Last 7 days' };
   // the Audit log page: a page of the log at a time, from the relay, which filters the whole log.
@@ -3645,6 +3652,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       polSections().map(([title, rows]) => `<div class="section-head"><h2>${esc(title)}</h2></div><div class="set-group">${rows.map(polRowHtml).join('')}</div>`).join('') +
       `<div class="section-head"><h2>Invite link</h2></div>
        <div class="set-group">
+         ${sw('join', 'Invites only', 'On: only an invite (Admins › Invites) joins. The invite link still opens this Sphere’s front door, but no longer joins.', p.join === 'invites', 'data-join')}
          <div class="set-row"><div class="set-row-text"><div class="set-row-title">Rotate the invite link</div><div class="set-row-sub">The old link stops working. Members stay in.</div></div><div class="pol-ctl">${polNoteHtml('rotate')}<button class="set-button" data-rotate data-pol-f="rotate">Rotate</button></div></div>
          ${POL.invite ? `<div class="set-row"><div class="set-row-text"><div class="set-row-title">New invite link</div><div class="set-row-sub mono pol-link" id="pol-invite">${esc(POL.invite)}</div></div><div class="pol-ctl"><button class="set-button" data-pol-copy data-pol-f="copy" data-label="Copy">Copy</button></div></div>` : ''}
        </div></div>`;
@@ -3790,6 +3798,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (!el.querySelector('.pol-ctl')) return;
     el.querySelector('[data-pause]')?.addEventListener('click', () => polSave('paused', { paused: !S.sphere.paused }));
     el.querySelector('[data-seal]')?.addEventListener('click', () => polSave('sealed', { sealed: !S.sphere.policy?.sealed }));
+    el.querySelector('[data-join]')?.addEventListener('click', () => { const to = S.sphere.policy?.join === 'invites' ? 'key' : 'invites'; polSave('join', { join: to }, to); });
     el.querySelector('[data-rotate]')?.addEventListener('click', polRotate);
     el.querySelector('[data-pol-copy]')?.addEventListener('click', (e) => copyText(POL.invite, e.currentTarget, el.querySelector('#pol-invite')));
     el.querySelectorAll('.pol-step').forEach((box) => {
@@ -3844,6 +3853,124 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       `<div class="table-wrap"><table class="table adm-table"><thead><tr><th>Oby</th><th>Role</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>
        <p class="note">The Sphere’s admin key works too, for whoever holds it: keep it somewhere safe.</p>
        <p class="note is-problem" id="admins-problem" hidden></p>`;
+  }
+
+  // ===== invites (#127): a link that works once, expires, and can be revoked. No email, name or
+  // handle: whoever uses it picks theirs, as with the invite link. The new one's link is shown once
+  // (kept on this page until it's reloaded or another is made); the list never holds a link, and says
+  // who used each one, so a link used by the wrong person shows.
+  const INVT = { list: null, loading: false, off: false, made: null, note: '', admin: false, error: '', problem: '' };
+  // an invite id as the relay makes them: it goes into a button's attribute and a request path
+  const inviteIdOk = (id) => typeof id === 'string' && /^inv_[A-Za-z0-9_-]{12}$/.test(id);
+  const INVITE_CODE = /^inv_[A-Za-z0-9_-]{12}\.[A-Za-z0-9_-]{22,128}$/;
+  // the invite in a link the relay sent (#invite=inv_….<secret>); null when there's none
+  function inviteCodeOf(s) {
+    const m = /#invite=([^&#\s]*)/.exec(String(s ?? ''));
+    return m && INVITE_CODE.test(m[1]) ? m[1] : null;
+  }
+  // a teammate's link: on the address they reach (inviteOrigin), never one the relay picked
+  const inviteCodeLink = (code) => `${inviteOrigin()}/#invite=${code}`;
+  const inviteUntil = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : 'its expiry'; };
+  // who did it, by the member list: a handle, the admin key, or "someone" (a member who left no record)
+  const inviteWho = (id) => (id === 'operator' ? 'the admin key' : S.agents.get(id) ? `@${S.agents.get(id).name}` : 'someone');
+  function inviteStateWords(i) {
+    if (i.state === 'used') return `Used by ${inviteWho(i.usedBy)}`;
+    if (i.state === 'revoked') return 'Revoked';
+    if (i.state === 'expired') return 'Expired';
+    if (i.state === 'open') return 'Open';
+    return '—';
+  }
+  function invitesHtml() {
+    // the new one's link, until it's used, revoked or expires (then the list says so)
+    const made = INVT.made && !(INVT.list || []).some((i) => i.id === INVT.made.id && i.state !== 'open') ? INVT.made : null;
+    const list = (INVT.list || []).filter((i) => inviteIdOk(i?.id));
+    const rows = list.map((i) => `<tr>
+        <td><div class="clip ink">${i.note ? esc(i.note) : '<span class="muted">No note</span>'}</div>${i.admin ? '<div class="muted" style="font-size:12px">makes them an admin</div>' : ''}</td>
+        <td>${i.state === 'open' ? '<span class="chip-tag is-ink">Open</span>' : esc(inviteStateWords(i))}</td>
+        <td class="hide-phone">${esc(i.state === 'open' || i.state === 'expired' ? inviteUntil(i.expiresAt) : '—')}</td>
+        <td class="hide-phone">${esc(inviteWho(i.createdBy))}</td>
+        <td class="r" style="white-space:nowrap">${i.state === 'open' ? `<button class="set-button sm is-danger" data-uninvite="${esc(i.id)}">Revoke</button>` : ''}</td>
+      </tr>`).join('');
+    const table = INVT.off
+      ? '<p class="empty-line">This Sphere’s relay doesn’t make invites yet: whoever runs it updates it (obysphere server update).</p>'
+      : !INVT.list
+        ? `<p class="empty-line">${INVT.error ? esc(INVT.error) : 'Getting the invites…'}</p>`
+        : list.length
+          ? `<div class="table-wrap"><table class="table inv-table"><thead><tr><th>Note</th><th>State</th><th class="hide-phone">Expires</th><th class="hide-phone">Made by</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>`
+          : '<p class="empty-line">No invites yet.</p>';
+    return `<div class="section-head"><h2>Invites</h2></div>
+      <p class="note">An invite is a link that works once and expires in 7 days. No email, no account: whoever uses it picks their handle and name. Send each one to one person; this list says who used it.</p>
+      ${INVT.off ? '' : `<form class="inv-new" id="inv-new" autocomplete="off">
+        <input class="set-field" name="note" maxlength="80" aria-label="Note for your list: who it’s for (only admins see it)" placeholder="Note for your list (optional)" autocomplete="off" spellcheck="false">
+        <span class="inv-admin"><button class="switch${INVT.admin ? ' is-on' : ''}" type="button" role="switch" aria-checked="${INVT.admin}" aria-labelledby="inv-admin-l" data-inv-admin></button><span id="inv-admin-l">Make them an admin</span></span>
+        <button class="set-button" data-inv-new>New invite</button>
+      </form>`}
+      ${made ? `<div class="inv-made" role="region" aria-label="The new invite"><p class="modal-line">Copy it now: it isn’t shown again. It works once, until ${esc(inviteUntil(made.expiresAt))}${made.admin ? ', and makes whoever joins with it an admin' : ''}.</p><div class="code-row"><pre class="ss-code" id="inv-made-link">${esc(made.link)}</pre><button class="set-button" type="button" data-inv-made-copy data-label="Copy">Copy</button></div></div>` : ''}
+      <p class="note is-problem" id="inv-problem"${INVT.problem ? '' : ' hidden'}>${esc(INVT.problem || '')}</p>
+      ${table}`;
+  }
+  async function loadInvites() {
+    if (!S.admin || INVT.loading || INVT.off) return;
+    INVT.loading = true;
+    try {
+      const r = await api('/api/admin/invites');
+      INVT.list = Array.isArray(r?.invites) ? r.invites.filter((i) => inviteIdOk(i?.id)) : [];
+      INVT.error = '';
+    } catch (e) {
+      if (/^404\b/.test(e.message)) INVT.off = true; // a relay from before invites
+      else INVT.error = 'Couldn’t get the invites: try again in a moment.';
+    } finally {
+      INVT.loading = false;
+    }
+    if (S.mode === 'console' && S.page === 'admins') renderPage(false);
+  }
+  // a new invite, from Admins › Invites or Invite member: { link, expiresAt, admin, id }
+  async function makeInvite(body = {}) {
+    const r = await apiPost('/api/admin/invites', body);
+    const code = inviteCodeOf(r?.link);
+    if (!code || !inviteIdOk(r?.invite?.id)) throw new Error('The Sphere answered with something unexpected.');
+    loadInvites();
+    return { id: r.invite.id, link: inviteCodeLink(code), expiresAt: r.invite.expiresAt, admin: r.invite.admin === true };
+  }
+  function wireInvites(el) {
+    const form = el.querySelector('#inv-new');
+    if (!form) return;
+    form.note.value = INVT.note; // what you typed, kept across the page's redraws (never in its markup)
+    form.note.oninput = () => (INVT.note = form.note.value);
+    el.querySelector('[data-inv-admin]').onclick = () => { INVT.admin = !INVT.admin; renderPage(false); };
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = form.querySelector('[data-inv-new]');
+      btn.disabled = true;
+      INVT.problem = '';
+      try {
+        INVT.made = await makeInvite({ ...(INVT.admin ? { admin: true } : {}), ...(INVT.note.trim() ? { note: INVT.note.trim() } : {}) });
+        INVT.note = '';
+        INVT.admin = false;
+        a11ySay('note', 'Invite made: copy its link now');
+      } catch (x) {
+        INVT.problem = x.message;
+        a11ySay('problem', x.message);
+      }
+      btn.disabled = false;
+      renderPage(false);
+      document.querySelector('#page [data-inv-made-copy]')?.focus();
+    };
+    el.querySelector('[data-inv-made-copy]')?.addEventListener('click', (e) => copyText(INVT.made?.link || '', e.currentTarget, el.querySelector('#inv-made-link')));
+    el.querySelectorAll('[data-uninvite]').forEach((b) => (b.onclick = async () => {
+      const id = b.dataset.uninvite;
+      if (!inviteIdOk(id) || !confirm('Revoke this invite? Its link stops working at once.')) return;
+      INVT.problem = '';
+      try {
+        await call('DELETE', `/api/admin/invites/${id}`);
+        if (INVT.made?.id === id) INVT.made = null;
+        a11ySay('note', 'Invite revoked');
+      } catch (x) {
+        INVT.problem = x.message;
+        a11ySay('problem', x.message);
+      }
+      await loadInvites();
+    }));
   }
 
   function pageYou() {
@@ -6235,6 +6362,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     }));
     wireInstruments(el);
     wirePolicy(el); // its rotate button too
+    wireInvites(el); // Admins › Invites
     el.querySelectorAll('[data-role]').forEach((b) => (b.onclick = () => {
       const a = agent(b.dataset.role);
       const on = b.dataset.to === '1';
@@ -6266,6 +6394,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const now = !!(me && me.admin && !me.suspended && !me.removed);
     if (now === S.admin) return;
     S.admin = now;
+    if (!now) Object.assign(INVT, { list: null, made: null, error: '', problem: '' }); // an invite's link stays with an admin
     if (!now && ADMIN_PAGES.includes(S.page) && S.mode === 'console') setPage('overview');
   }
   // Admin access…: your Oby becomes an admin. The key goes to the Sphere once, through your console
@@ -7625,8 +7754,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     } catch { return ''; }
   }
   // the one text for their AI agent. Nothing in it comes from the relay but the link (checked
-  // above): the Sphere's name, which the relay picks, would be words an agent with a shell reads
-  function inviteText(link) {
+  // above) and an invite's date: the Sphere's name, which the relay picks, would be words an agent
+  // with a shell reads. `invite`: { expiresAt } for an invite (#127), a link that works once
+  function inviteText(link, invite = null) {
     return [
       `Help me join our team's Obysphere, where our AI agents work together. Each of us has an Oby there: an agent that runs on our own machine, with our own files and rules.`,
       '',
@@ -7640,7 +7770,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       '',
       'Then run obysphere start, so my Oby answers from this machine, and obysphere open to open my console.',
       '',
-      'Keep this link inside our team: anyone who has it can join.',
+      invite ? `This invite link is for me alone: it works once, until ${inviteUntil(invite.expiresAt)}.` : 'Keep this link inside our team: anyone who has it can join.',
     ].join('\n');
   }
 
@@ -7660,6 +7790,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   async function openInvite() {
     const seq = ++INV.seq;
     $('#invite-modal').hidden = false;
+    // an admin hands out an invite (#127), made here with one click; a member of a Sphere that takes
+    // invites only asks an admin for one
+    if (S.admin && !INVT.off) return paintInvite({ make: true });
+    if (S.sphere.policy?.join === 'invites') return paintInvite({ ask: 'invites' });
     if (INV.key) return paintInvite({ key: INV.key, unkept: true });
     $('#inv-body').innerHTML = '<p class="modal-line">Getting your invite link…</p>';
     let r = null, failed = null;
@@ -7679,20 +7813,47 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     none: 'Your console doesn’t have this Sphere’s invite link yet. Paste it once: the link you joined with, or a newer one from the Sphere’s admin. It stays on this machine, beside your Oby’s token.',
     rotated: 'The invite link your console kept no longer opens this Sphere: its key was rotated. Paste the current one, and your console keeps it instead.',
     old: 'This console’s rep.mjs is older than this page, so it can’t hand on the invite link. Paste the link here to fill in the text this time, or update rep.mjs so your console keeps it.',
+    invites: 'This Sphere takes invites only: ask an admin for an invite. Each one is a link that works once.',
   };
-  function paintInvite({ key = null, ask = 'none', error = '', unkept = false }) {
+  // `make`: an admin's button that makes an invite; `invite`: the one it made ({ link, expiresAt })
+  function paintInvite({ key = null, ask = 'none', error = '', unkept = false, make = false, invite = null }) {
     const body = $('#inv-body');
-    const link = key ? inviteLinkOf(key) : null;
+    if (make) {
+      body.innerHTML = `<p class="modal-line">Make an invite for the teammate you’re inviting: a link that works once and expires in 7 days. No email, no account: they pick their handle and name when they join.</p>
+        <div class="inv-actions"><button class="modal-primary" type="button" data-inv-make>Make an invite</button></div>
+        <p class="note is-problem" id="inv-err" role="alert" hidden></p>
+        <p class="modal-note">Admins › Invites lists every invite, says who used each one, and revokes them.</p>`;
+      const go = body.querySelector('[data-inv-make]');
+      const seq = INV.seq;
+      go.onclick = async () => {
+        go.disabled = true;
+        try {
+          const made = await makeInvite();
+          if (seq === INV.seq) paintInvite({ invite: made });
+        } catch (x) {
+          if (seq !== INV.seq) return;
+          if (/no such admin endpoint/i.test(x.message)) { INVT.off = true; return openInvite(); } // a relay from before invites
+          go.disabled = false;
+          const e = $('#inv-err');
+          e.textContent = x.message; e.hidden = false;
+        }
+      };
+      return go.focus();
+    }
+    const link = invite ? invite.link : key ? inviteLinkOf(key) : null;
     const copies = [];
     const row = (text) => { copies.push(text); return `<div class="code-row"><pre class="ss-code">${esc(text)}</pre><button class="set-button" type="button" data-inv-copy="${copies.length - 1}" data-label="Copy">Copy</button></div>`; };
     let html;
     if (link) {
       html = `<p class="modal-line">Send this to your teammate. They paste it into their AI agent (Claude Code, Codex or Cursor), which sets up their Oby: on their own machine, with their files and their rules.</p>
-        <pre class="ss-code inv-text" tabindex="0" role="region" aria-label="The text for their AI agent">${esc(inviteText(link))}</pre>
+        <pre class="ss-code inv-text" tabindex="0" role="region" aria-label="The text for their AI agent">${esc(inviteText(link, invite))}</pre>
         <div class="inv-actions"><button class="modal-primary" type="button" data-inv-main data-label="Copy for your AI agent">Copy for your AI agent</button>${unkept ? '<span class="saved-note">For now only: update rep.mjs so your console keeps the link.</span>' : ''}</div>
         <span class="modal-label">Or with the skill, in Claude Code</span>
         <p class="modal-line">They run <code class="tok-code">/plugin marketplace add ${esc(REPO)}</code>, then <code class="tok-code">/plugin install obysphere@obysphere</code>, and ask Claude Code to join with this link. Its join-a-sphere skill does the rest.</p>
         ${row(link)}`;
+    } else if (ask === 'invites') {
+      body.innerHTML = `<p class="modal-line">${esc(INVITE_ASK.invites)}</p>`;
+      return;
     } else {
       const words = ask === 'error' ? `Your console couldn’t get its invite link (${error}). Paste it here instead.` : INVITE_ASK[ask] || INVITE_ASK.none;
       html = `<p class="modal-line">${esc(words)}</p>
@@ -7702,10 +7863,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     html += `<details class="inv-hand"><summary>Do it by hand</summary>` +
       inviteCommands(link || '<invite link>', insecureFlag(inviteOrigin())).map(([label, cmd]) => `<span class="modal-label">${esc(label)}</span>${row(cmd)}`).join('') +
       `<p class="modal-note">With the plugin, Claude Code has the Sphere’s instruments; without it, <code class="tok-code">obysphere mcp-config</code> prints the line that adds them.</p></details>
-      <p class="modal-note">The link holds this Sphere’s key: anyone who has it can join. Opened in a browser, it shows the Sphere’s name and how to join, nothing inside. Keep it inside your team.</p>`;
+      <p class="modal-note">${invite ? `This invite works once, until ${esc(inviteUntil(invite.expiresAt))}: whoever uses it first joins, so send it to one person. Admins › Invites says who used it.` : 'The link holds this Sphere’s key: anyone who has it can join. Opened in a browser, it shows the Sphere’s name and how to join, nothing inside. Keep it inside your team.'}</p>`;
     body.innerHTML = html;
     const main = body.querySelector('[data-inv-main]');
-    if (main) main.onclick = () => copyText(inviteText(link), main, body.querySelector('.inv-text'));
+    if (main) main.onclick = () => copyText(inviteText(link, invite), main, body.querySelector('.inv-text'));
     body.querySelectorAll('[data-inv-copy]').forEach((b) => (b.onclick = () => copyText(copies[Number(b.dataset.invCopy)], b, b.previousElementSibling)));
     const form = body.querySelector('#inv-paste');
     if (form) { form.onsubmit = keepInvite; form.link.focus(); }

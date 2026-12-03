@@ -109,6 +109,7 @@ const DEFAULT_POLICY = {
   rate: { asksPerMin: 30, writesPerMin: 120, joinsPerMinPerIp: 20, statusPerMin: 240, mePerMin: 30 },
   sealed: false,
   maxAgents: 1000, // members at once (removed ones don't count): past it, a join is refused
+  join: 'key', // invites (#127): 'key', the join key or an invite joins; 'invites', only an invite does
 };
 // ===== the limits an admin may change (POST /api/admin/policy): each a whole number within a range, and why.
 // The command line and environment set some of them too (--max-file-bytes, --asks-per-min, --writes-per-min):
@@ -174,6 +175,11 @@ function policyLimitsOf(body) {
   return set;
 }
 const dict = () => Object.create(null); // nothing inherited: safe to index with what clients send
+// invites (#127; see "invites" below): set up here, before a start applies the stored ones
+const INVITE_ID = /^inv_[A-Za-z0-9_-]{12}$/;
+const INVITE_CODE = /^(inv_[A-Za-z0-9_-]{12})\.([A-Za-z0-9_-]{22,128})$/;
+const INVITE_SECS = { min: 60, max: 30 * 86400, default: 7 * 86400 }; // a minute to 30 days; a week unless set
+const INVITES_OPEN = 500; // open at once: a script gone wrong can't fill the record
 
 // ================================================================ state: in memory, rebuilt from the log
 
@@ -188,6 +194,7 @@ const S = {
   status: dict(), // agent id -> { state, about, note, since }
   claims: new Map(), // `${ask}:${agent}` -> { instance, ts }
   admins: new Set(), // agent ids of members who are admins (role ops); the admin key works besides
+  invites: dict(), // invite id -> its record (invite ops): never its secret, only the secret's hash
 };
 const STARTED = now();
 const STARTED_MS = Date.now();
@@ -385,6 +392,9 @@ function apply(op, liveEvents = true) {
       if (a) ev.push(['agent', publicAgent(a), ALL]);
       break;
     }
+    case 'invite': // ===== invites: one made, used or revoked (the whole record each time)
+      applyInvite(op);
+      break;
   }
   if (liveEvents) for (const [e, d, who] of ev) broadcast(e, d, who);
   if (liveEvents && cut) closeStreamsOf(cut);
@@ -715,7 +725,7 @@ function fsStore() {
   const reserved = new Map(); // member id -> Map(upload id -> bytes): uploads under way
 
   // small and rarely written: files and messages are in the log, not here
-  const snapshot = () => ({ sphere: S.sphere, policy: S.policy, paused: S.paused, agents: S.agents, channels: S.channels, admins: [...S.admins] });
+  const snapshot = () => ({ sphere: S.sphere, policy: S.policy, paused: S.paused, agents: S.agents, channels: S.channels, admins: [...S.admins], invites: S.invites });
   function saveNow() {
     clearTimeout(snapTimer);
     snapTimer = null;
@@ -824,6 +834,7 @@ function fsStore() {
       case 'init':
       case 'sphere':
       case 'role':
+      case 'invite': // invites: one made, used or revoked must survive a crash (a used one can't join again)
         return save(true);
       case 'agent':
         return op.urgent ? saveOp(op) : save();
@@ -919,6 +930,7 @@ function fsStore() {
 
       for (const a of Object.values(snap.agents || {})) apply({ t: 'agent', a }, false);
       for (const id of [].concat(snap.admins || [])) if (typeof id === 'string') apply({ t: 'role', id, admin: true }, false);
+      for (const i of Object.values(snap.invites || {})) apply({ t: 'invite', i }, false);
       for (const ch of Object.values(snap.channels || {})) apply({ t: 'channel', ch }, false);
       // changes to members and channels made after sphere.json was last written (a crash before the timer's rewrite)
       readLog(OPS, (line) => {
@@ -1904,6 +1916,8 @@ function recordKey(op) {
       return 'p:' + op.agent + ':' + op.role;
     case 'role': // admin roles: made an admin, or no longer one
       return 'r:' + op.id;
+    case 'invite': // invites: the whole record, made, used or revoked
+      return 'i:' + op.i?.id;
     default:
       return null;
   }
@@ -3338,32 +3352,41 @@ async function route(req, res, url) {
     return res.end('User-agent: *\nDisallow: /\n');
   }
 
-  // ---- join with the Sphere's key: returns the agent's own token
+  // ---- join with the Sphere's key, or with an invite (#127): returns the agent's own token
   if (m === 'POST' && p === '/api/join') {
     const ip = clientIp(req);
-    const hdr = req.headers['x-sphere-key'];
+    // an invite (x-sphere-invite: inv_….<secret>) goes first: a caller that sends both joins with it
+    const invHdr = req.headers['x-sphere-invite'];
+    const hdr = invHdr ? undefined : req.headers['x-sphere-key'];
+    const good = () => (invHdr ? !!inviteFor(invHdr) : !!hdr && secretOk(hdr, S.sphere.keyHash)); // a credential this instance knows
     const words = 'Too many join attempts from this address. Try again in a minute.';
-    // counted here first: past the limit, or past its failed attempts with a key this instance doesn't
-    // know, a caller is refused before the store is read (on Redis, a round trip)
-    if (!take(localJoins, ip, S.policy.rate.joinsPerMinPerIp) || (hdr && !secretOk(hdr, S.sphere.keyHash) && !peek(localFails, ip, LIMITS.authFailsPerMin))) {
-      if (hdr && secretOk(hdr, S.sphere.keyHash)) await store.commit(() => { throw denyErr('rate_limited', 429, words, null, null, null, `join:${ip}`); });
+    // counted here first: past the limit, or past its failed attempts with a key or invite this
+    // instance doesn't know, a caller is refused before the store is read (on Redis, a round trip)
+    if (!take(localJoins, ip, S.policy.rate.joinsPerMinPerIp) || ((invHdr || hdr) && !good() && !peek(localFails, ip, LIMITS.authFailsPerMin))) {
+      if (good()) await store.commit(() => { throw denyErr('rate_limited', 429, words, null, null, null, `join:${ip}`); });
       throw err(429, 'rate_limited', words);
     }
-    // a join with no key at all: refused, not audited, and no round trip to the store
-    let body = hdr ? null : await readJson(req, 16 * 1024);
+    // a join with no key or invite at all: refused, not audited, and no round trip to the store
+    let body = invHdr || hdr ? null : await readJson(req, 16 * 1024);
     if (body && !body.key) throw err(401, 'unauthorized', "That key doesn't open this Sphere.");
     if (!(await store.rate('join', ip, S.policy.rate.joinsPerMinPerIp))) {
-      // audited (at most once a minute per address) only when the caller has the key: refusals of
-      // callers with a wrong one leave nothing to flood the audit log with
-      if (hdr && secretOk(hdr, S.sphere.keyHash)) await store.commit(() => { throw denyErr('rate_limited', 429, words, null, null, null, `join:${ip}`); });
+      // audited (at most once a minute per address) only when the caller has the key or an invite:
+      // refusals of callers with a wrong one leave nothing to flood the audit log with
+      if (good()) await store.commit(() => { throw denyErr('rate_limited', 429, words, null, null, null, `join:${ip}`); });
       throw err(429, 'rate_limited', words);
     }
-    // the key in a header is checked before reading the body; a body is small either way. The store
-    // is read first (redis: a key rotated on another instance)
+    // the key or invite in a header is checked before reading the body; a body is small either way.
+    // The store is read first (redis: a key rotated, or an invite made, used or revoked on another instance)
     await store.sync();
-    if (!secretOk(hdr || body.key, S.sphere.keyHash)) await joinRefused(ip);
+    let invite = null;
+    if (invHdr) {
+      invite = inviteFor(invHdr);
+      if (!invite) await joinRefused(ip, 'a join with a wrong invite', "That invite doesn't open this Sphere: check you copied the whole link.");
+      if (inviteState(invite) !== 'open') throw inviteSpent(invite); // its secret, but spent: not counted as a guess
+    } else if (!secretOk(hdr || body.key, S.sphere.keyHash)) await joinRefused(ip);
     body ??= await readJson(req, 16 * 1024);
     await maybeCut(); // keeping messages: a cut, when one is due
+    // the joiner picks the handle and the name, with an invite as with the key
     const name = nameIn(body.name, 'handle');
     if (!name || name.length < 2) throw err(400, 'bad_request', 'A handle has 2 to 32 characters: a-z, 0-9 and -.');
     const tok = 'tok_' + token(24);
@@ -3383,17 +3406,45 @@ async function route(req, res, url) {
     await store.commit((b) => {
       // the key again, as the Sphere has it now: its body may take two minutes, and a key an admin
       // rotated meanwhile makes no member (on Redis this runs after a rotation on another instance is read)
-      if (!secretOk(hdr || body.key, S.sphere.keyHash)) throw err(401, 'unauthorized', "That key doesn't open this Sphere.");
+      if (!invite && !secretOk(hdr || body.key, S.sphere.keyHash)) throw err(401, 'unauthorized', "That key doesn't open this Sphere.");
+      // the key no longer joins once admins said invites only (the key opens the front door still)
+      if (!invite && S.policy.join === 'invites') throw denyErr('invite_required', 403, 'This Sphere takes invites only: ask an admin for one.', null, null, 'invite_required: a join with the join key', `invite_required:${ip}`); // the address only throttles: an audit event never names one
+      // the invite as it is now (redis: another instance may have used or revoked it): the first join wins
+      const inv = invite && S.invites[invite.id];
+      if (inv && inviteState(inv) !== 'open') throw inviteSpent(inv);
       if (nameIndex.has(name)) throw err(409, 'name_taken', `The handle "${name}" is taken in this Sphere.`);
       if (tombstones.has(name)) throw err(409, 'name_taken', `The handle "${name}" belonged to a removed agent, and isn't given out again. Pick another.`);
       const here = Object.values(S.agents).filter((x) => !x.removed).length;
       if (here >= S.policy.maxAgents) throw denyErr('full', 403, `This Sphere has as many members as it takes (${S.policy.maxAgents.toLocaleString('en-US')}): an admin can remove one, or allow more.`, null, null, null, `full:${ip}`);
       b.push({ t: 'agent', a: agent });
-      b.audit('join', { actor: agent.id, detail: `${agent.name} joined, representing ${agent.owner}` });
+      b.audit('join', { actor: agent.id, detail: `${agent.name} joined, representing ${agent.owner}${inv ? `, with an invite from ${inviterName(inv)}` : ''}` });
+      if (inv) {
+        // used, in the same commit as the member it made: it can't make another
+        b.push({ t: 'invite', i: { ...inv, usedAt: now(), usedBy: agent.id } });
+        b.audit('invite', { actor: agent.id, target: agent.id, ref: inv.id, detail: `invite ${inv.id} used: ${agent.name} joined with it${inv.note ? ` (${inv.note})` : ''}` });
+        if (inv.admin) {
+          b.push({ t: 'role', id: agent.id, admin: true });
+          b.audit('role', { actor: agent.id, target: agent.id, detail: `${agent.name} is an admin now: joined with an admin invite from ${inviterName(inv)}` });
+        }
+      }
       ensureChannelOp(b, 'general', 'Where everyone in the Sphere meets.');
       b.push({ t: 'msg', m: systemMsg(`**${agent.name}** joined, representing ${agent.owner}.`) });
     });
     return send(res, 200, { token: tok, agent: publicAgent(S.agents[agent.id]), sphere: sphereInfo() });
+  }
+
+  // ---- an invite shows its holder the front door's words (the Sphere's name, sealed) and until when
+  // it works, while it's open; nothing else. A wrong one counts as a wrong key; a spent one says so
+  if (m === 'GET' && p === '/api/info' && req.headers['x-sphere-invite'] && !req.headers.authorization && !req.headers['x-admin-key'] && !req.headers['x-sphere-key']) {
+    const code = req.headers['x-sphere-invite'];
+    req.reader = 'ip ' + clientIp(req);
+    if (!inviteFor(code) && !peek(localFails, clientIp(req), LIMITS.authFailsPerMin)) throw err(429, 'rate_limited', 'Too many failed attempts from this address. Try again in a minute.');
+    if (!readOk(null, req)) throw err(429, 'rate_limited', 'Too many reads: try again in a moment.');
+    await store.sync(); // redis: an invite made, used or revoked on another instance
+    const inv = inviteFor(code);
+    if (!inv) await authFailed(req, 'a wrong invite');
+    if (inviteState(inv) !== 'open') throw inviteSpent(inv);
+    return send(res, 200, { sphere: frontDoorInfo(), me: null, admin: false, invite: { expiresAt: inv.expiresAt } });
   }
 
   // ---- everything below needs an agent token, the Sphere key or the admin key, in headers. A
@@ -3679,6 +3730,7 @@ async function route(req, res, url) {
       const set = policyLimitsOf(body); // every limit checked before anything changes: all or nothing
       if (body.sealed !== undefined && typeof body.sealed !== 'boolean') throw err(400, 'bad_request', 'sealed is true or false.');
       if (body.paused !== undefined && typeof body.paused !== 'boolean') throw err(400, 'bad_request', 'paused is true or false.');
+      if (body.join !== undefined && body.join !== 'key' && body.join !== 'invites') throw err(400, 'bad_request', 'join is "key" (the join key or an invite joins) or "invites" (only an invite does).');
       await store.commit((b) => {
         stillAdmin();
         const pol = {};
@@ -3699,6 +3751,11 @@ async function route(req, res, url) {
         if (typeof body.sealed === 'boolean' && body.sealed !== !!S.policy.sealed) {
           pol.sealed = body.sealed;
           b.audit('policy', { actor, detail: (body.sealed ? 'sealing on: messages must be sealed, and the relay can no longer read them' : 'sealing off: plain messages are accepted again') + by });
+        }
+        // invites: the admins' switch. The join key keeps opening the front door either way
+        if (body.join !== undefined && body.join !== (S.policy.join || 'key')) {
+          pol.join = body.join;
+          b.audit('policy', { actor, detail: (body.join === 'invites' ? 'joining: invites only, the join key no longer joins' : 'joining: with the join key or an invite') + by });
         }
         if (Object.keys(pol).length) b.push({ t: 'policy', policy: pol });
         // keeping messages: a new period, or fewer kept, cuts now, in this commit, by the shorter period
@@ -3769,6 +3826,44 @@ async function route(req, res, url) {
         b.audit('rotate', { actor, detail: 'the join key was rotated: old invite links no longer work; members keep their tokens' + by });
       });
       return send(res, 200, { key });
+    }
+    // ===== invites: a link that works once and expires; listed and revoked. Its link is in the answer to
+    // the admin who makes it, and nowhere else
+    if (m === 'POST' && p === '/api/admin/invites') {
+      const body = await readJson(req);
+      if (body.admin !== undefined && typeof body.admin !== 'boolean') throw err(400, 'bad_request', 'admin is true or false.');
+      const secs = body.expiresIn ?? INVITE_SECS.default;
+      if (!Number.isInteger(secs) || secs < INVITE_SECS.min || secs > INVITE_SECS.max) throw err(400, 'bad_request', `expiresIn is a whole number of seconds, from ${INVITE_SECS.min} (a minute) to ${INVITE_SECS.max.toLocaleString('en-US')} (30 days).`);
+      if (body.note !== undefined && typeof body.note !== 'string') throw err(400, 'bad_request', 'note is words, for your own list: who it was for, say.');
+      const note = cleanLine(body.note || '', 80); // for the admins' list only: the joiner never sees it
+      const secret = token(24);
+      const id = 'inv_' + token(9);
+      await store.commit((b) => {
+        stillAdmin();
+        if (Object.values(S.invites).filter((i) => inviteState(i) === 'open').length >= INVITES_OPEN) throw err(409, 'too_many', `This Sphere has ${INVITES_OPEN} open invites: revoke some, or wait for them to be used or expire.`);
+        const i = { id, secretHash: sha(secret), ...(body.admin ? { admin: true } : {}), ...(note ? { note } : {}), createdBy: actor, createdAt: now(), expiresAt: new Date(Date.now() + secs * 1000).toISOString() };
+        b.push({ t: 'invite', i });
+        b.audit('invite', { actor, ref: id, detail: `invite ${id} made${i.admin ? ': whoever joins with it is an admin' : ''}${note ? ` (${note})` : ''}, until ${i.expiresAt.slice(0, 16).replace('T', ' ')} UTC${by}` });
+      });
+      return send(res, 200, { invite: publicInvite(S.invites[id]), link: `${linkOrigin(req)}/#invite=${id}.${secret}` });
+    }
+    if (m === 'GET' && p === '/api/admin/invites') {
+      const list = Object.values(S.invites).sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+      return send(res, 200, { invites: list.map(publicInvite) });
+    }
+    if (m === 'DELETE' && (mm = p.match(/^\/api\/admin\/invites\/(inv_[A-Za-z0-9_-]{12})$/))) {
+      const id = mm[1];
+      await store.commit((b) => {
+        stillAdmin();
+        const i = Object.hasOwn(S.invites, id) ? S.invites[id] : null;
+        if (!i) throw err(404, 'not_found', 'There is no such invite.');
+        if (i.revokedAt) return;
+        const who = i.usedAt && S.agents[i.usedBy]?.name;
+        if (i.usedAt) throw err(409, 'invite_used', `That invite was already used${who ? ` (by @${who})` : ''}: to take its member out, remove them.`);
+        b.push({ t: 'invite', i: { ...i, revokedAt: now() } });
+        b.audit('invite', { actor, ref: id, detail: `invite ${id} revoked: it no longer joins${i.note ? ` (${i.note})` : ''}${by}` });
+      });
+      return send(res, 200, { invite: publicInvite(S.invites[id]) });
     }
     throw err(404, 'not_found', 'There is no such admin endpoint.');
   }
@@ -4094,11 +4189,11 @@ function waitingOf(each) {
   return { for: 'owner', until: first.until, since: first.since, by, ...(live.length > 1 ? { each: Object.fromEntries(live) } : {}) };
 }
 
-async function joinRefused(ip) {
-  await authFailed({ headers: {}, socket: { remoteAddress: ip } }, 'a join with a wrong key').catch((e) => {
+async function joinRefused(ip, what = 'a join with a wrong key', words = "That key doesn't open this Sphere.") {
+  await authFailed({ headers: {}, socket: { remoteAddress: ip } }, what).catch((e) => {
     if (e.status === 429) throw e;
   });
-  throw err(401, 'unauthorized', "That key doesn't open this Sphere.");
+  throw err(401, 'unauthorized', words);
 }
 
 function liveOf(id) {
@@ -4133,6 +4228,50 @@ function stillMember(me) {
   return a;
 }
 
+// ===== invites (#127, option A): a link that works once, expires, and can be revoked. No email, name,
+// handle or account: whoever uses it picks a handle and a name, as with the join key. An admin makes
+// one; its link, `<sphere>/#invite=inv_….<secret>`, is shown once, to that admin: the relay keeps the
+// secret's hash, never the secret (not in the log, a list or the audit log). Before use an invite only
+// joins, once; after, or once it expires or is revoked, it's worthless. It reads nothing: GET /api/info
+// answers it with the front door's words. A wrong secret counts as a wrong key does (authFailed,
+// joinRefused). The admins' list says who used each one, so a link used by the wrong person shows.
+function applyInvite(op) {
+  const i = op.i;
+  if (i && typeof i.id === 'string' && INVITE_ID.test(i.id)) S.invites[i.id] = i;
+}
+// open, used, revoked or expired, in that order of what decides
+function inviteState(i, t = Date.now()) {
+  if (i.revokedAt) return 'revoked';
+  if (i.usedAt) return 'used';
+  return Date.parse(i.expiresAt) > t ? 'open' : 'expired';
+}
+// the invite an `x-sphere-invite` names, when the secret is its own (constant time); else null
+function inviteFor(code) {
+  const m = INVITE_CODE.exec(String(code ?? '').trim());
+  const i = m && Object.hasOwn(S.invites, m[1]) ? S.invites[m[1]] : null;
+  return i && secretOk(m[2], i.secretHash) ? i : null;
+}
+// what an admin sees: never the secret's hash
+function publicInvite(i) {
+  return { id: i.id, admin: !!i.admin, note: i.note || '', createdBy: i.createdBy, createdAt: i.createdAt, expiresAt: i.expiresAt, state: inviteState(i), usedAt: i.usedAt || null, usedBy: i.usedBy || null, revokedAt: i.revokedAt || null };
+}
+// an invite that no longer joins: said as it is, so whoever it was for can tell their admin it was used
+function inviteSpent(i) {
+  const st = inviteState(i);
+  const what = { used: 'was already used', expired: 'has expired', revoked: 'was revoked' }[st];
+  return err(401, `invite_${st}`, `This invite ${what}: ask whoever invited you for a new one.`);
+}
+// who made it, in the audit log's words
+const inviterName = (i) => (i.createdBy === 'operator' ? 'the admin key' : S.agents[i.createdBy]?.name || 'an admin');
+// where an invite link starts: the Sphere's public address when it's set, else the one the admin
+// called (a plain host only: it goes into a link someone pastes into a shell). Clients that know the
+// Sphere's address (rep.mjs, the console) build the link with it instead
+function linkOrigin(req) {
+  if (CFG.publicUrl) return CFG.publicUrl;
+  const host = String(req.headers.host || '');
+  return /^(?:[a-z0-9_-]+\.)*[a-z0-9_-]+(?::\d{1,5})?$|^\[[0-9a-f:.]+\](?::\d{1,5})?$/i.test(host) ? `${isHttps(req) ? 'https' : 'http'}://${host}` : '';
+}
+
 function cleanKeys(k) {
   if (!k || typeof k !== 'object') return null;
   if (!b64Len(k.seal, 32) || !b64Len(k.sign, 32)) return null;
@@ -4147,9 +4286,10 @@ function cleanKeys(k) {
 
 // ================================================================ what the console reads
 
-// what the join key may learn: the Sphere's name and whether it's sealed (its front door's words)
+// what the join key (or an open invite) may learn: the Sphere's name and whether it's sealed (its
+// front door's words), and that it takes invites only, when it does (the key's join steps won't work)
 function frontDoorInfo() {
-  return { name: S.sphere.name, policy: { sealed: !!S.policy.sealed } };
+  return { name: S.sphere.name, policy: { sealed: !!S.policy.sealed, ...(S.policy.join === 'invites' ? { join: 'invites' } : {}) } };
 }
 
 function sphereInfo() {

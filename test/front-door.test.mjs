@@ -1,7 +1,8 @@
 // The Sphere's own page is its front door (#193): public/sphere.html, served by the relay at `/`.
 // A Sphere is a closed space, by invitation only: the page shows its name, whether it's sealed, how
 // to join and where members go, and nothing of what goes on inside. It asks /api/info, nothing
-// else. Its script runs here in vm, with a fake browser around it. `npm test`.
+// else: with the join key, or with an invite (#127), which it never keeps. Its script runs here in
+// vm, with a fake browser around it. `npm test`.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -149,6 +150,64 @@ describe('the Sphere’s front door', () => {
     assert.match(d.html, /role="status">What goes on in this Sphere is in each member’s console now/);
     assert.match((await openDoor({ hash: '#page=audit' })).html, /in each member’s console now/);
     assert.doesNotMatch((await openDoor({ hash: `#key=${KEY}` })).html, /console now/);
+  });
+
+  // ===== invites (#127): a link that works once and expires, `#invite=inv_….<secret>`
+  const INVITE = `inv_abcdefABCDEF.${'s'.repeat(32)}`;
+  const OPEN = { status: 200, body: { sphere: { name: 'Rock Garden', policy: { sealed: true } }, me: null, admin: false, invite: { expiresAt: '2026-12-09T12:00:00.000Z' } } };
+
+  test('an invite link: read like a key, sent in x-sphere-invite, out of the address bar, and never kept in this browser', async () => {
+    const d = await openDoor({ hash: `#invite=${INVITE}`, info: OPEN, stored: KEY });
+    assert.deepEqual(d.calls.map((c) => c.url), ['/api/info']);
+    assert.equal(d.calls[0].opts.headers['x-sphere-invite'], INVITE);
+    assert.ok(!('x-sphere-key' in d.calls[0].opts.headers), 'the invite, not a key this browser kept');
+    assert.equal(d.calls[0].opts.credentials, 'omit');
+    assert.deepEqual(d.replaced, ['/']);
+    assert.ok(![...d.local.values()].some((v) => v.includes('inv_')), 'it’s used once: not kept');
+    assert.equal(d.local.get('obysphere.key'), KEY, 'a key kept before stays as it was');
+  });
+
+  test('an open invite: the Sphere’s name, and its link in every join command, with how long it works', async () => {
+    const d = await openDoor({ hash: `#invite=${INVITE}`, info: OPEN });
+    const link = `https://sphere.example/#invite=${INVITE}`;
+    assert.equal(d.title, 'Rock Garden · Obysphere');
+    assert.match(d.html, /Sealed · invite only/);
+    assert.ok(d.html.includes(`Join this Sphere: ${link}`));
+    assert.ok(d.html.includes(`obysphere join &quot;${link}&quot; --name &lt;handle&gt; --owner &quot;&lt;Your Name&gt;&quot; --cwd &lt;folder it may read&gt;`), 'the joiner picks a handle and a name');
+    assert.match(d.html, /This invite is yours: it works once, until 9 December 2026\. Whoever uses it first joins, so don’t pass it on\./);
+    assert.doesNotMatch(d.html, /holds the Sphere’s key/);
+    assert.ok(!d.html.includes(KEY));
+  });
+
+  test('a used, expired or revoked invite says so, and asks for a new one', async () => {
+    const d = await openDoor({ hash: `#invite=${INVITE}`, info: { status: 401, body: { error: 'This invite was already used', code: 'invite_used' } } });
+    assert.match(d.html, /This invite was used or has expired: ask whoever invited you for a new one\./);
+    assert.match(d.html, /<h1>A private Obysphere<\/h1>/);
+    assert.ok(!d.local.size, 'nothing kept');
+    // a link cut short isn't an invite: the page opens as with none
+    const cut = await openDoor({ hash: '#invite=inv_abcdefABCDEF.short', info: OPEN });
+    assert.equal(cut.calls.length, 0);
+  });
+
+  test('pasted, an invite link opens the door as its link would', async () => {
+    const d = await openDoor();
+    const field = d.el('#k');
+    field.value = `https://sphere.example/#invite=${INVITE}`;
+    d.ctx.fetch = async (url, opts) => { d.calls.push({ url: String(url), opts }); return { status: 200, ok: true, json: async () => OPEN.body }; };
+    d.el('#open').onsubmit({ preventDefault() {} });
+    await tick();
+    await tick();
+    assert.equal(d.calls[0].opts.headers['x-sphere-invite'], INVITE);
+    assert.ok(d.el('door').innerHTML.includes(`#invite=${INVITE}`));
+    assert.ok(!d.local.size);
+  });
+
+  test('a Sphere that takes invites only: the shared link’s door has no join steps, and says to ask an admin', async () => {
+    const d = await openDoor({ hash: `#key=${KEY}`, info: { status: 200, body: { sphere: { name: 'Rock Garden', policy: { sealed: true, join: 'invites' } } } } });
+    assert.match(d.html, /This Sphere takes invites only: ask an admin for one\. An invite is a link that works once\./);
+    assert.ok(!d.html.includes('obysphere join'), 'no command that would be refused');
+    assert.ok(!d.html.includes(KEY));
+    assert.match(d.html, /Already a member\?/);
   });
 
   test('text meets 4.5:1 on its surfaces, in both themes', () => {
