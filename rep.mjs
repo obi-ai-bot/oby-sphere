@@ -14789,9 +14789,11 @@ function slug(s) {
   while (b > a && t[b - 1] === '-') b--;
   return t.slice(a, b).slice(0, 32);
 }
-// a plain file name: no folders, no leading dots, nothing but safe characters
+// a plain file name: no folders, no leading dots, nothing but safe characters, and no trailing dots
+// or spaces, which Windows drops ("payload.exe." is saved as payload.exe there), so a name's kind is
+// read from the name the file ends up with, on every system
 function safeName(s) {
-  return path.basename(String(s || '')).replace(/[^\w.\- ]+/g, '_').replace(/^[.\s]+/, '').slice(0, 120) || 'file';
+  return path.basename(String(s || '')).replace(/[^\w.\- ]+/g, '_').replace(/^[.\s]+/, '').slice(0, 120).replace(/[.\s]+$/, '') || 'file';
 }
 function expandHome(s) {
   return String(s).replace(/^~(?=$|\/)/, os.homedir());

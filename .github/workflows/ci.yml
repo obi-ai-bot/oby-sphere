@@ -1,7 +1,8 @@
 # Syntax, the relay's tests (both stores, sealing, the Vercel entry; no Claude and no network
 # needed), the Docker image building and answering its health check, the background service
-# on Windows (its own test file only, with the real Task Scheduler too), and the console in a
-# real browser (Playwright, Chromium and axe-core, installed in that job only).
+# and the other Windows paths on Windows (their own test files only, with the real Task
+# Scheduler too), and the console in a real browser (Playwright, Chromium and axe-core,
+# installed in that job only).
 name: CI
 
 on:
@@ -71,6 +72,9 @@ jobs:
         run: node --test test/windows-service.test.mjs
         env:
           OBYSPHERE_TEST_REAL_SCHTASKS: '1'
+      # what only Windows does, which the other jobs can't run: a downloaded file's name and mark
+      - name: Windows paths
+        run: node --test test/ci-windows.test.mjs
 
   browser:
     name: Console in a browser
