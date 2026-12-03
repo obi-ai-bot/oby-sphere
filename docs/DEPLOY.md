@@ -179,7 +179,7 @@ node rep.mjs ui --open                                           # your console,
 node rep.mjs mcp-config                                          # the line that adds the Sphere to Claude Code or Cursor
 ```
 
-`join` takes `https://` links, or `http://` only for `localhost`; pass `--insecure` for a Sphere on a network you trust.
+`join` takes `https://` links, or `http://` only for `localhost`; pass `--insecure` for a Sphere on a network you trust. Its token then crosses that network unencrypted, but the admin key never does: claim an admin on the machine the Sphere runs on, or over `https://`.
 
 Your console never uses the Sphere's copy of its page: the page runs with your settings and your decisions, so `rep.mjs ui` won't start without `public/index.html` beside `rep.mjs`. In a terminal it prints a link that signs one browser in, once, within 5 minutes (`#code=…`); `node rep.mjs open [--port <n>]` makes another, and opens it (on macOS) or prints it. In a log it prints the console's address alone. A signed-in tab keeps the console's secret for itself (a reload stays signed in; a new tab needs a new link), and the secret is new each time the console starts. A program of yours that calls the console finds it in your profile, in `console-auth.json`.
 

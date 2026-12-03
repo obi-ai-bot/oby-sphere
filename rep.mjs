@@ -1332,7 +1332,12 @@ async function ui() {
       // admin calls go with your token alone; the admin key passes through once, for Admin access… (a claim)
       // Invites (POST/GET/DELETE /api/admin/invites) pass like any admin call: the new invite's link is in
       // the relay's answer to the page, streamed on below, and nothing here logs or keeps it
-      if (req.method === 'POST' && url.pathname === '/api/admin/claim' && req.headers['x-admin-key']) headers['x-admin-key'] = String(req.headers['x-admin-key']).slice(0, 200);
+      if (req.method === 'POST' && url.pathname === '/api/admin/claim' && req.headers['x-admin-key']) {
+        // never over plain http to another machine, whatever the profile allows its token
+        const plain = adminKeyPlainHttp(p);
+        if (plain) return sendJson(res, 400, { error: plain, code: 'insecure' });
+        headers['x-admin-key'] = String(req.headers['x-admin-key']).slice(0, 200);
+      }
       // the call to the relay ends with the browser's: when the response closes, or when its
       // connection was gone before this line (a request's own 'close' comes once its body is read,
       // so it isn't one), and a stream also checks before each event (below): one held for nobody
@@ -2010,6 +2015,8 @@ async function adminCmd() {
 // never stored. The audit log names your Oby. Without it, nothing but your token goes.
 async function operatorHeaders(p) {
   if (!opt.operator) return {};
+  const plain = adminKeyPlainHttp(p);
+  if (plain) die(plain);
   let key = process.env.OBYSPHERE_ADMIN_KEY || '';
   if (!key) {
     if (!process.stdin.isTTY) die('Give the admin key in OBYSPHERE_ADMIN_KEY, or run this in a terminal to be asked for it. It never goes on the command line.');
@@ -2097,6 +2104,8 @@ async function adminClaim(p) {
   if (me?.suspended === true)
     die(`${p.agent.name} is suspended in ${where}${me.admin === true ? ': it keeps its admin role, but the role does nothing' : ''} until an admin resumes it. Claiming can't change that.`);
   if (me?.admin === true) return out(`${p.agent.name} is already an admin of ${where}.`);
+  const plain = adminKeyPlainHttp(p);
+  if (plain) die(plain); // before the key is asked for
   let key = process.env.OBYSPHERE_ADMIN_KEY || '';
   if (!key) {
     if (!process.stdin.isTTY) die('Give the admin key in OBYSPHERE_ADMIN_KEY, or run this in a terminal to be asked for it. It never goes on the command line.');
@@ -2111,10 +2120,26 @@ async function adminClaim(p) {
 
 // the claim itself (also `ui --admin-key`, the old way): the key in one header, once
 async function claimAdmin(p, key) {
+  const plain = adminKeyPlainHttp(p);
+  if (plain) throw new Error(plain);
   key = String(key || '').trim();
   if (!key) throw new Error('No admin key given.');
   if (key.length > 200 || /[^\x21-\x7e]/.test(key)) throw new Error("That doesn't look like an admin key.");
   return adminFetch(p, 'POST', '/api/admin/claim', {}, { 'x-admin-key': key });
+}
+
+// The admin key never crosses the network unencrypted: a profile joined over plain http to another
+// machine (--insecure, a LAN demo) sends its token so, but never the key, which governs the whole
+// Sphere and always works. Why not, in words, or null when the key may go (https, or this machine)
+function adminKeyPlainHttp(p) {
+  let u;
+  try {
+    u = new URL(p.sphere);
+  } catch {
+    return null; // loadProfile already refused it
+  }
+  if (u.protocol !== 'http:' || isLoopback(u.hostname)) return null;
+  return `The admin key never goes over plain http to another machine (${u.host}): anyone on the network between could read it, and it governs the whole Sphere. Join this Sphere again with its https:// address, or claim on the machine it runs on.`;
 }
 
 async function adminStatus(p) {
@@ -2310,6 +2335,7 @@ async function adminRename(p, words) {
 // an admin call with this Oby's token (and the admin key only for a claim, or with --operator);
 // `alone`: the admin key without the token, for an Oby that is itself suspended (operatorAuth)
 async function adminFetch(p, method, url, body, headers = {}, alone = false) {
+  if (headers['x-admin-key'] && adminKeyPlainHttp(p)) throw new Error(adminKeyPlainHttp(p));
   const r = await fetch(p.sphere + url, {
     method,
     headers: { ...(alone && headers['x-admin-key'] ? {} : { authorization: `Bearer ${p.token}` }), ...headers, ...(body ? { 'content-type': 'application/json' } : {}) },

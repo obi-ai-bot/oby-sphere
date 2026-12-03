@@ -1,3 +1,4 @@
 ### Security
 
 - **The admin key's field in *Admin access…* is one browsers don't offer to save.** It was a password field with `autocomplete="off"`, which browsers ignore for passwords: they offered to keep the admin key in their password manager (and its sync). It now says `autocomplete="one-time-code"`, so a browser neither saves nor fills it.
+- **The admin key never goes over plain http to another machine.** A profile joined with `--insecure` (a Sphere on a LAN, at `http://`) sends its token that way, as its owner said it may, and `admin claim`, `--operator` and *Admin access…* sent the admin key the same way, without a word: anyone on the network between could read the key that governs the whole Sphere and always works. Now each refuses before it asks for the key, and says why; over `http://` the key goes only to a Sphere on this machine.
