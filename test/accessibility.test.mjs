@@ -136,16 +136,19 @@ describe('dialogs', () => {
   const dialogs = tags(TEMPLATE, ['div']).filter((t) => attr(t.tag, 'role') === 'dialog');
 
   test('each is a modal dialog with a name, inside its own backdrop', () => {
-    assert.equal(dialogs.length, 4, 'Invite member, New exchange, Admin access, New channel');
-    assert.equal((TEMPLATE.match(/class="modal-backdrop"/g) || []).length, dialogs.length);
+    assert.equal(dialogs.length, 5, "Invite member, New exchange, Admin access, New channel, an Oby's profile");
+    assert.equal((TEMPLATE.match(/class="modal-backdrop[" ]/g) || []).length, dialogs.length);
     for (const d of dialogs) {
       assert.equal(attr(d.tag, 'aria-modal'), 'true', d.tag);
       const by = attr(d.tag, 'aria-labelledby');
-      assert.ok(by && TEMPLATE.includes(`id="${by}"`), `${d.tag}: named by a heading in it`);
-      assert.match(TEMPLATE.slice(d.end, d.end + 300), new RegExp(`<h2 id="${by}">`));
+      // a profile's heading (whose Oby it is) and its line (whether it can answer now) are drawn with the rest of it
+      const drawn = by === 'prof-title' ? fnSource('profileHtml') : '';
+      assert.ok(by && (TEMPLATE.includes(`id="${by}"`) || drawn.includes(`id="${by}"`)), `${d.tag}: named by a heading in it`);
+      if (drawn) assert.match(drawn, /<h2 id="prof-title">/);
+      else assert.match(TEMPLATE.slice(d.end, d.end + 300), new RegExp(`<h2 id="${by}">`));
       assert.equal(attr(d.tag, 'tabindex'), '-1', 'it can take the focus itself when nothing in it can');
       const desc = attr(d.tag, 'aria-describedby');
-      if (desc) assert.ok(TEMPLATE.includes(`id="${desc}"`), desc);
+      if (desc) assert.ok(TEMPLATE.includes(`id="${desc}"`) || drawn.includes(`id="${desc}"`), desc);
       assert.ok(d.at > windowEnd, 'outside the page, so the page can go inert behind it');
     }
   });

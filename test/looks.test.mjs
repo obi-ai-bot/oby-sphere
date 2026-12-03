@@ -320,13 +320,13 @@ describe('a look in the console', () => {
 
   test('in a conversation each Oby’s rock is big, in a gutter beside its words, once for a run of its messages', () => {
     const m = fnSource('messageHtml');
-    assert.match(m, /const pic = cont \? '' : `<span class="room-pic">\$\{picture\(a, 44\)\}<\/span>`;/);
+    assert.match(m, /const pic = cont \? '' : `<span class="room-pic"\$\{profAttr\(a\)\}>\$\{picture\(a, 44\)\}<\/span>`;/); // its rock opens its profile (profile.test.mjs)
     assert.match(m, /\$\{pic\}\$\{by\}/);
     assert.doesNotMatch(m, /peer-by">\$\{picture/, 'not a small one beside its name');
     const page = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
     assert.match(page, /\.msg\.is-oby \{ display: grid; grid-template-columns: 44px minmax\(0, 1fr\);/);
     // the map's are bigger too: 52 px, smaller only on a crowded ring (the review, P2)
-    assert.match(page, /<span class="pic">\$\{picture\(a, rock\)\}<\/span>/, 'the map’s are bigger too');
+    assert.match(page, /<span class="pic"\$\{profAttr\(a\)\}>\$\{picture\(a, rock\)\}<\/span>/, 'the map’s are bigger too');
     assert.match(page, /rock: crowded \? Math\.max\(30, Math\.min\(52, Math\.round\(gap \* 0\.6\)\)\) : 52/);
   });
 

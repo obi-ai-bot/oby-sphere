@@ -1040,6 +1040,41 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .code-row .set-button { position: absolute; top: 6px; right: 6px; height: 26px; padding: 0 10px; font-size: var(--text-sm); }
 .modal-primary { height: 32px; padding: 0 14px; border-radius: 8px; background: var(--ink); color: var(--bg); font-size: var(--text-base); font-weight: 500; }
 .modal-note { margin-top: 12px; color: var(--muted); font-size: var(--text-sm); line-height: 17px; }
+/* an Oby's profile (openProfile): a sheet at the window's right edge (the whole screen on a phone,
+   below). It arrives and leaves as every dialog does: modal-in, then closeModal's fade */
+.modal-backdrop.is-sheet { place-items: stretch end; padding: 12px; }
+.is-sheet .modal { width: min(400px, 100%); max-height: none; border-radius: 16px; }
+.is-sheet .modal-head { position: sticky; top: -20px; z-index: 1; margin: -20px -20px 12px; padding: 16px 14px 8px 20px; background: var(--surface); } /* its close button stays in reach as it scrolls */
+.prof-kicker { color: var(--muted); font-size: var(--text-md); font-weight: 500; }
+.prof-top { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0 0 16px; text-align: center; }
+.prof-rock { margin-bottom: 6px; line-height: 0; }
+.prof-top h2 { color: var(--ink); font-size: 20px; font-weight: 600; line-height: 26px; overflow-wrap: anywhere; }
+.prof-who { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 8px; color: var(--muted); font-size: var(--text-md); line-height: 19px; overflow-wrap: anywhere; }
+.prof-avail { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-size: var(--text-md); line-height: 19px; }
+.prof-actions { display: flex; justify-content: center; gap: 8px; margin-top: 10px; width: 100%; }
+.prof-actions > button { flex: 1 1 0; max-width: 168px; }
+.prof-sec { padding: 14px 0; border-top: 1px solid var(--line); }
+.prof-sec h3 { margin-bottom: 8px; color: var(--muted); font-size: var(--text-sm); font-weight: 500; line-height: 16px; }
+.prof-text { color: var(--text); font-size: var(--text-md); line-height: 20px; overflow-wrap: anywhere; }
+.prof-text.is-muted { color: var(--muted); }
+.prof-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: var(--text-md); line-height: 19px; }
+.prof-facts dt { color: var(--muted); }
+.prof-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.prof-list { display: grid; gap: 2px; margin: 0 -8px; padding: 0; list-style: none; }
+.prof-list li { min-width: 0; }
+.prof-item { width: 100%; min-width: 0; display: flex; align-items: baseline; gap: 10px; padding: 6px 8px; border-radius: 8px; text-align: left; color: var(--text); font-size: var(--text-md); line-height: 19px; }
+button.prof-item { transition: background-color var(--fade); }
+.prof-item.is-muted { color: var(--muted); }
+button.prof-item:hover { background: var(--hover); }
+.prof-item .t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prof-item .ink { color: var(--ink); font-weight: 500; }
+.prof-item .m { flex: none; color: var(--muted); font-size: var(--text-sm); }
+.prof-admin { display: flex; flex-wrap: wrap; gap: 8px; }
+/* what opens a profile: a name is a button (underlined on hover, as the map's names are); a rock is the pointer's way to it */
+[data-profile] { cursor: pointer; }
+.peer-name, .mem-open { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+:is(.peer-name, .mem-open):hover { text-decoration: underline; text-underline-offset: 3px; }
+.route-pic, .mem-pic { display: inline-flex; flex: none; line-height: 0; }
 /* Invite member: one text for their AI agent, the skill, the commands by hand (console-polish) */
 .inv-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; }
 .inv-text:focus-visible, .inv-hand > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -1305,6 +1340,9 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
   .topo-key { display: none; }
   .look { flex-direction: column; align-items: flex-start; gap: 14px; }
   .look-row .route-label-sm { width: 100%; }
+  /* an Oby's profile takes the whole screen */
+  .modal-backdrop.is-sheet { padding: 0; }
+  .is-sheet .modal { width: 100%; border: 0; border-radius: 0; }
 }
 @media (prefers-reduced-motion: reduce) and (max-width: 760px) {
   /* the side panel fades in where it is, instead of sliding */
@@ -1604,6 +1642,17 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         <button class="icon-button" data-close aria-label="Close"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8"/></svg></button>
       </header>
       <div id="ch-slot"></div>
+    </div>
+  </div>
+
+  <!-- an Oby's profile (openProfile): a sheet at the window's right edge, the whole screen on a phone -->
+  <div class="modal-backdrop is-sheet" id="profile-modal" hidden>
+    <div class="modal prof" role="dialog" aria-modal="true" aria-labelledby="prof-title" aria-describedby="prof-avail" tabindex="-1">
+      <header class="modal-head">
+        <span class="prof-kicker">Profile</span>
+        <button class="icon-button" data-close aria-label="Close"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8"/></svg></button>
+      </header>
+      <div id="prof-body"></div>
     </div>
   </div>
 
@@ -2308,6 +2357,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     $('#rail-console').onclick = () => setMode('console');
     $('#rail-conv').onclick = () => setMode('conversation');
     $('#new-exchange').onclick = openNew;
+    wireProfile();
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && a11yEscape()) return; // an open menu, or the side panel on a phone, goes first
       if (e.key === 'Escape') {
@@ -2608,6 +2658,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     renderBar();
     if (S.mode === 'conversation') { renderMembers(); renderHead(); renderLive(); renderTo(); }
     else { topoSoon(); dirty(); } // a burst of presence moves the map once, in the next frame
+    profileSoon();
   }
 
   // a change the relay announces to a message: when an ask was claimed and started, and whether it
@@ -2655,6 +2706,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       packet(m);
       dirty();
     }
+    profileSoon();
   }
 
   function onAudit(ev) {
@@ -2799,15 +2851,17 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const onChain = new Set(chain.slice(1).map((id, i) => `${chain[i]}>${id}`));
     return { chain, also: asks.filter(([a, b]) => !onChain.has(`${a}>${b}`)) };
   }
+  // a rock on a route: a pointer's click opens its profile, not the row's exchange (openProfile)
+  const routePic = (id) => (profAttr(agent(id)) ? `<span class="route-pic"${profAttr(agent(id))}>${picture(agent(id), 24)}</span>` : picture(agent(id), 24));
   // the route's pictures: the chain with an arrow between each asker and whom it asked, then "+n"
   // for the other asks (named in its tooltip); a screen reader hears every ask
   function route(ex) {
-    if (ex.root.kind === 'post') return `<span class="route">${picture(agent(ex.root.from), 24)}<span class="sr-only">${esc(obyOf(agent(ex.root.from)))} posted </span>${arrow}<span class="muted">${esc(postTo(ex.root))}</span></span>`;
+    if (ex.root.kind === 'post') return `<span class="route">${routePic(ex.root.from)}<span class="sr-only">${esc(obyOf(agent(ex.root.from)))} posted </span>${arrow}<span class="muted">${esc(postTo(ex.root))}</span></span>`;
     const { chain, also } = routeHops(ex);
     const name = (id) => obyOf(agent(id));
     const said = chain.length > 1 ? `${name(chain[0])} asks ${chain.slice(1).map(name).join(', who asks ')}` : name(chain[0]);
     const more = also.length ? `Also: ${also.map(([a, b]) => `${name(a)} asks ${name(b)}`).join('; ')}` : '';
-    return `<span class="route">${chain.map((id, i) => (i ? arrow : '') + picture(agent(id), 24)).join('')}${more ? `<span class="route-more" title="${esc(more)}" aria-hidden="true">+${also.length}</span>` : ''}<span class="sr-only">${esc(more ? `${said}. ${more}` : said)}</span></span>`;
+    return `<span class="route">${chain.map((id, i) => (i ? arrow : '') + routePic(id)).join('')}${more ? `<span class="route-more" title="${esc(more)}" aria-hidden="true">+${also.length}</span>` : ''}<span class="sr-only">${esc(more ? `${said}. ${more}` : said)}</span></span>`;
   }
   function routeWords(ex) {
     const s = ex.spans.find((x) => x.ask.id === ex.id) || ex.spans[0];
@@ -3252,7 +3306,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         const at = `--x:${p.x.toFixed(1)}px;--y:${(up ? p.y + rock / 2 : p.y - rock / 2).toFixed(1)}px`;
         // named by its Oby's name (a button that opens its asks), with what it's about as its description
         return `<div class="node is-${st.st}${quiet ? ' is-quiet' : ''}${hushed.has(a.id) ? ' is-hushed' : ''}${up ? ' is-up' : ''}${isMe(a) ? ' is-me' : ''}" data-key="${esc(a.id)}" role="listitem" aria-labelledby="node-n-${esc(a.id)}" style="${at}">
-          <span class="pic">${picture(a, rock)}</span>
+          <span class="pic"${profAttr(a)}>${picture(a, rock)}</span>
           <button type="button" class="node-name" id="node-n-${esc(a.id)}" data-map-page="traffic:${esc(a.id)}~~${esc(win)}" title="${esc(a.about || '')}"${crowded && !isMe(a) ? ` aria-label="${esc(obyOf(a))}"` : ''}>${esc(crowded && !isMe(a) ? label(a) : obyOf(a))}</button>
           <span class="node-where${st.st === 'working' ? ' sheen' : ''}">${esc(st.words)}${since}</span>
           ${did ? `<span class="node-did">${esc(did)}</span>` : ''}
@@ -3460,8 +3514,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
           ? `<button type="button" class="set-button sm mem-more" data-mem-more="${esc(a.id)}" aria-expanded="${open}" aria-label="Manage ${esc(label(a))}" title="Suspend or remove">${MEM_DOTS}</button>${open ? `<button class="set-button sm" data-suspend="${esc(a.id)}" data-to="${a.suspended ? 0 : 1}" title="${a.suspended ? 'It can talk again' : 'Stops its messages both ways until you resume it'}">${a.suspended ? 'Resume' : 'Suspend'}</button><button class="set-button sm is-danger" data-remove="${esc(a.id)}" title="Ends its sign-in: it would have to join again">Remove</button>` : ''}`
           : '';
         return `<tr${agentIdOk(a.id) ? ` data-key="${esc(a.id)}"` : ''}>
-          <td class="fill"><div class="cell">${picture(a, 36)}<div style="min-width:0">
-            <div class="mem-name"><span class="clip ink">${esc(label(a))}${isMe(a) ? ' <span class="muted">(you)</span>' : ''}</span><span class="muted mem-handle">@${esc(a.name)}</span>${a.admin ? '<span class="chip-tag">admin</span>' : ''}${a.bot ? '<span class="chip-tag">bot</span>' : ''}</div>
+          <td class="fill"><div class="cell"><span class="mem-pic"${profAttr(a)}>${picture(a, 36)}</span><div style="min-width:0">
+            <div class="mem-name">${profAttr(a) ? `<button type="button" class="mem-open clip ink"${profAttr(a)} aria-label="${esc(label(a))}${isMe(a) ? ' (you)' : ''}, @${esc(a.name)}: profile">${esc(label(a))}${isMe(a) ? ' <span class="muted">(you)</span>' : ''}</button>` : `<span class="clip ink">${esc(label(a))}${isMe(a) ? ' <span class="muted">(you)</span>' : ''}</span>`}<span class="muted mem-handle">@${esc(a.name)}</span>${a.admin ? '<span class="chip-tag">admin</span>' : ''}${a.bot ? '<span class="chip-tag">bot</span>' : ''}</div>
             <div class="clip mem-sub" title="${esc(a.about || '')}">${esc(a.about || (a.bot ? 'A bot: no person behind it' : obyOf(a)))}</div>
           </div></div></td>
           <td class="mem-state" title="${esc(words)}"><span class="state"><span class="status"><span class="status-dot is-${st}"></span></span><span class="mem-avail">${esc(words)}</span></span>${nokeys ? `<div class="mem-sub warn">${esc(nokeys)}</div>` : ''}</td>
@@ -7373,6 +7427,131 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     document.getElementById('text')?.focus();
   }
 
+  // ===== an Oby's profile: someone's Oby, large and live-eyed, with what every member's console holds
+  // about it already (the relay sends it to every member; nothing here asks for more): whose it is,
+  // what it knows, whether it can answer now, what it answers with, the instruments it offers, and
+  // what's between you. Ask and Message; for an admin, Suspend and Remove, as Members has them. It
+  // opens from an Oby's name or rock ([data-profile]): in a conversation, on the map, in Members,
+  // Traffic and search. Drawn again as the Oby changes, in place (a11yDraw), its rock untouched.
+  const PROF = { id: null, timer: null };
+  const PROF_SHOWN = 5; // recent exchanges between you
+  const profileOk = (id) => agentIdOk(id) && S.agents.has(id);
+  // a name or rock that opens a profile, in markup: the id goes into an attribute only when it's one
+  const profAttr = (a) => (a && profileOk(a.id) ? ` data-profile="${esc(a.id)}"` : '');
+  function openProfile(id, from) {
+    if (!profileOk(id)) return;
+    const m = $('#profile-modal');
+    PROF.id = id;
+    // the focus comes back to what opened it: a name is a button; a rock (the pointer's way) gives it
+    // to its row's or node's first button, so a keyboard user's next Tab goes on from there
+    if (from && !m.contains(from)) {
+      const back = [from.closest('button, a[href]'), from.closest('tr, .node, .cell, li, .msg')?.querySelector('button')].find(reachable);
+      if (back) { A11Y.from = back; A11Y.fromKey = a11yKeyOf(back); }
+    }
+    drawProfile();
+    if (m.hidden || m.leaving) showModal(m);
+    m.querySelector('.modal').scrollTop = 0;
+  }
+  // as things change (a presence, a message): once in a while, and only while it's open
+  function profileSoon() {
+    const m = $('#profile-modal');
+    if (!PROF.id || !m || m.hidden || m.leaving || PROF.timer) return;
+    PROF.timer = setTimeout(() => { PROF.timer = null; if (!m.hidden && !m.leaving) drawProfile(); }, 250);
+  }
+  function drawProfile() {
+    const a = S.agents.get(PROF.id);
+    if (!a) return;
+    a11yDraw($('#prof-body'), profileHtml(a));
+  }
+  // the exchanges between you and it, newest first: one of you asked the other, somewhere in it
+  function exchangesWith(a) {
+    if (!S.me || isMe(a)) return [];
+    const me = S.me.id;
+    return exchanges().filter((e) => e.spans.some((s) => s.target && ((s.from?.id === me && s.target.id === a.id) || (s.from?.id === a.id && s.target.id === me))));
+  }
+  function profileHtml(a) {
+    const me = isMe(a), gone = !!a.removed;
+    const words = gone ? 'No longer a member' : availWords(a);
+    const dot = gone ? 'offline' : availDot(a);
+    const s = a.stats || {};
+    const answers = answersWith(a);
+    const inst = (Array.isArray(a.declared?.instruments) ? a.declared.instruments : []).filter((i) => i && typeof i.name === 'string');
+    const talk = !!S.me && !me && !gone;
+    const dm = talk ? dmWith(a) : null;
+    const ex = talk ? exchangesWith(a) : [];
+    const knows = a.about || (a.bot ? 'A bot: no person behind it.' : '');
+    const top = `<div class="prof-top">
+        <span class="prof-rock" aria-hidden="true">${picture(a, 112)}</span>
+        <h2 id="prof-title">${esc(obyOf(a))}</h2>
+        <div class="prof-who"><span>${esc(a.bot ? a.name : ownerName(a))} · @${esc(a.name)}</span>${a.admin ? '<span class="chip-tag">admin</span>' : ''}${a.bot ? '<span class="chip-tag">bot</span>' : ''}</div>
+        <div class="prof-avail" id="prof-avail"><span class="status"><span class="status-dot is-${esc(dot)}"></span></span><span>${esc(words)}</span></div>
+        ${talk ? `<div class="prof-actions"><button type="button" class="modal-primary" data-prof="ask">Ask</button><button type="button" class="set-button" data-prof="dm">Message</button></div>` : ''}
+        ${me ? `<div class="prof-actions"><button type="button" class="set-button" data-prof="you">Open Your Oby</button></div>` : ''}
+      </div>`;
+    const about = `<section class="prof-sec" aria-labelledby="prof-h-knows"><h3 id="prof-h-knows">What it knows</h3>
+        <p class="prof-text${knows ? '' : ' is-muted'}">${esc(knows || `${me ? 'You haven’t' : `${ownerName(a)} hasn’t`} said yet.`)}</p></section>`;
+    const facts = [
+      answers ? ['Answers with', esc(answers)] : null,
+      ['Answered', esc(String(s.answered ?? s.asksIn ?? '—'))],
+      s.medianAnswerMs ? ['Median answer', `<span class="mono">${esc(fmtMs(s.medianAnswerMs))}</span>`] : null,
+    ].filter(Boolean);
+    const how = `<section class="prof-sec" aria-labelledby="prof-h-how"><h3 id="prof-h-how">How it answers</h3>
+        <dl class="prof-facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>`;
+    const offers = inst.length
+      ? `<section class="prof-sec" aria-labelledby="prof-h-inst"><h3 id="prof-h-inst">Instruments it offers</h3>
+        <ul class="prof-list">${inst.map((i) => `<li><button type="button" class="prof-item" data-prof="instruments" title="${esc(i.description || '')}"><span class="t"><span class="ink">${esc(i.name)}</span>${i.description ? ` · ${esc(firstSentence(i.description))}` : ''}</span></button></li>`).join('')}</ul></section>`
+      : '';
+    let between = '';
+    if (talk) {
+      const n = dm ? S.unread[dm.name] || 0 : 0;
+      const last = dm ? S.messages.filter((m) => m.channel === dm.name && !m.deleted && m.kind !== 'system').at(-1) : null;
+      const rows = ex.slice(0, PROF_SHOWN).map((e) => `<li><button type="button" class="prof-item" data-prof-page="exchange:${esc(e.id)}" aria-label="${esc(a11yExchangeName(e))}"><span class="t">${esc(routeWords(e))}</span><span class="m">${esc(STATUS_WORDS[e.status] || e.status)} · ${esc(whenWords(e.start))}</span></button></li>`).join('');
+      between = `<section class="prof-sec" aria-labelledby="prof-h-you"><h3 id="prof-h-you">Between you</h3>
+        <ul class="prof-list">
+          <li>${dm
+            ? `<button type="button" class="prof-item" data-prof="dm"><span class="t"><span class="ink">Your conversation</span>${last ? ` · ${esc(whenWords(last.ts))}` : ''}</span>${n ? `<span class="m">${n} new</span>` : ''}</button>`
+            : `<span class="prof-item is-muted"><span class="t">No conversation yet: Message starts one.</span></span>`}</li>
+          ${rows}
+        </ul>
+        ${ex.length > PROF_SHOWN ? `<p class="note">${ex.length - PROF_SHOWN} more in Traffic.</p>` : ''}
+        ${ex.length ? '' : '<p class="note">Neither of you has asked the other yet.</p>'}</section>`;
+    }
+    // what an admin may do here is what Members offers: suspend or resume, and remove
+    const manage = S.admin && !me && !gone && agentIdOk(a.id)
+      ? `<section class="prof-sec" aria-labelledby="prof-h-admin"><h3 id="prof-h-admin">As an admin</h3>
+        <div class="prof-admin"><button type="button" class="set-button sm" data-prof="suspend" title="${a.suspended ? 'It can talk again' : 'Stops its messages both ways until you resume it'}">${a.suspended ? 'Resume' : 'Suspend'}</button><button type="button" class="set-button sm is-danger" data-prof="remove">Remove…</button></div>
+        <p class="note is-problem" id="prof-problem" hidden></p></section>`
+      : '';
+    return top + about + how + offers + between + manage;
+  }
+  function wireProfile() {
+    const m = $('#profile-modal');
+    // one listener for what the profile holds (it's drawn again in place, its buttons kept)
+    m.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-prof], [data-prof-page]');
+      const a = b && S.agents.get(PROF.id);
+      if (!a) return;
+      if (b.dataset.profPage) { closeModal(m); setPage(b.dataset.profPage); return; }
+      const what = b.dataset.prof;
+      if (what === 'ask') { C.to = a.name; closeModal(m); openNew(); }
+      else if (what === 'dm') { closeModal(m); await openDm(a); if (S.mode !== 'conversation') setMode('conversation'); document.getElementById('text')?.focus(); }
+      else if (what === 'you' || what === 'instruments') { closeModal(m); setPage(what); }
+      else if (what === 'suspend') admin(async () => { const r = await apiPost(`/api/admin/agents/${a.id}/suspend`, { suspended: !a.suspended }); if (r?.agent) upsertAgent(r.agent); }, 'prof-problem');
+      else if (what === 'remove') {
+        if (!confirm(`Remove ${obyOf(a)}? Its token stops working and it would have to join again.`)) return;
+        admin(() => call('DELETE', `/api/admin/agents/${a.id}`), 'prof-problem');
+      }
+    });
+    // a name or a rock anywhere: its profile, before the row or result around it opens something else
+    document.addEventListener('click', (e) => {
+      const t = e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey ? e.target.closest?.('[data-profile]') : null;
+      if (!t || !profileOk(t.dataset.profile)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openProfile(t.dataset.profile, t);
+    }, true);
+  }
+
   // ---------------------------------------------------------------- conversation: the channel's header
   function renderHead() {
     const el = document.getElementById('conv-head');
@@ -7623,9 +7802,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       </div>`;
     }
     // its rock in the gutter beside its words (yours on the right), once for a run of its messages
-    const pic = cont ? '' : `<span class="room-pic">${picture(a, 44)}</span>`;
+    // its name opens its profile (a button), and so does its rock (for a pointer)
+    const pic = cont ? '' : `<span class="room-pic"${profAttr(a)}>${picture(a, 44)}</span>`;
+    const name = profAttr(a) ? `<button type="button" class="peer-name"${profAttr(a)} title="@${esc(a.name)}" aria-label="${esc(obyOf(a))}, @${esc(a.name)}: profile">${esc(obyOf(a))}</button>` : `<span title="@${esc(a.name)}">${esc(obyOf(a))}</span>`;
     const by = cont ? '' : `<div class="room-who">
-        <span class="room-by"><span class="peer-by"><span title="@${esc(a.name)}">${esc(obyOf(a))}</span></span>${did ? `<span class="room-did">${did}</span>` : ''}${mine ? '' : `<time class="room-when" title="${esc(m.ts)}">${esc(time(m.ts))}</time>`}</span>
+        <span class="room-by"><span class="peer-by">${name}</span>${did ? `<span class="room-did">${did}</span>` : ''}${mine ? '' : `<time class="room-when" title="${esc(m.ts)}">${esc(time(m.ts))}</time>`}</span>
       </div>`;
     return `<div class="msg is-oby${mine ? ' is-mine' : ''}${cont ? ' is-cont' : ''}" id="${esc(m.id)}">
       ${pic}${by}
@@ -7952,7 +8133,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const words = cleanText(r.snippet || '');
     // its name is its words in order, with the pauses a screen reader needs: "Bob’s Oby, #general, 14:02: The heron…"
     const name = `${who}, ${searchWhere(r)}, ${time(r.ts)}: ${words}${files ? ` Files: ${r.files.map(String).join(', ')}.` : ''}${warning ? ` ${warning}.` : ''}`;
-    return `<li><button type="button" class="cv-hit" data-hit="${esc(r.id)}" aria-label="${esc(name)}"><span class="cv-hit-head"><span class="cv-hit-who">${esc(who)}</span><span class="cv-hit-where">${esc(searchWhere(r))}</span><time class="cv-hit-when" datetime="${esc(r.ts)}">${esc(time(r.ts))}</time></span>${words ? `<span class="cv-hit-text">${searchHighlight(words, terms)}</span>` : ''}${files}${warn}</button></li>`;
+    return `<li><button type="button" class="cv-hit" data-hit="${esc(r.id)}" aria-label="${esc(name)}"><span class="cv-hit-head"><span class="cv-hit-who"${r.you ? '' : profAttr(sender(r))}>${esc(who)}</span><span class="cv-hit-where">${esc(searchWhere(r))}</span><time class="cv-hit-when" datetime="${esc(r.ts)}">${esc(time(r.ts))}</time></span>${words ? `<span class="cv-hit-text">${searchHighlight(words, terms)}</span>` : ''}${files}${warn}</button></li>`;
   }
   // what a search covered: "Searched the 1,240 messages this page holds, back to 3 November."
   function searchCovered(r) {

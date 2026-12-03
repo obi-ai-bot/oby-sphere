@@ -761,6 +761,67 @@ if (!chromium) {
           });
         });
 
+        test("An Oby's profile: its name or rock opens it; Ask, Message and an admin's Suspend from it; the focus comes back", EACH, async (t) => {
+          await run(t, alice.url, vp, async (page) => {
+            await title(page, 'Overview').waitFor();
+            // from the map: Carol's rock, a pointer's way to it
+            const id = await page.evaluate(() => [...document.querySelectorAll('#nodes .node')].find((n) => /Carol Test/.test(n.textContent))?.querySelector('.pic')?.dataset.profile);
+            assert.match(id || '', /^a_/, "Carol's rock opens her profile");
+            await page.locator(`#nodes .pic[data-profile="${id}"]`).click();
+            const carol = page.getByRole('dialog', { name: 'Carol Test’s Oby' });
+            await carol.getByText('Carol Test · @carol').waitFor();
+            await carol.getByText(/^Offline/).first().waitFor(); // her Oby doesn't run
+            await carol.getByText('Knows the design system').waitFor();
+            assert.equal(await carol.getByRole('button', { name: 'Suspend' }).count(), 0, "an admin's buttons, for admins only");
+            // its layout box (as it arrives it grows from --pop-scale)
+            const box = await carol.evaluate((el) => ({ left: el.offsetLeft, width: el.offsetWidth, height: el.offsetHeight }));
+            if (vp.isMobile) assert.deepEqual([box.left, box.width, box.height], [0, vp.viewport.width, vp.viewport.height], 'the whole screen on a phone');
+            else assert.ok(box.width <= 400 && box.left + box.width > vp.viewport.width - 20 && box.height > vp.viewport.height - 40, 'a sheet at the right edge, the window’s height');
+            await noSidewaysScroll(page, vp, 'a profile');
+            // Message: your conversation with her
+            await carol.getByRole('button', { name: 'Message', exact: true }).click();
+            await carol.waitFor({ state: 'hidden' });
+            await page.getByText('Your conversation with Carol Test and their Oby.').waitFor();
+
+            // Members: a name is a button; the focus goes into the profile, and back to the name
+            await switchView(page, 'Dashboard');
+            await goTo(page, 'Members');
+            const name = page.getByRole('button', { name: 'Bob Test, @bob: profile' });
+            await name.click();
+            const bob = page.getByRole('dialog', { name: 'Bob Test’s Oby' });
+            await bob.getByText('Knows the payments service').waitFor();
+            await bob.getByText('admin', { exact: true }).waitFor();
+            await page.waitForFunction(() => document.getElementById('profile-modal').contains(document.activeElement), null, { timeout: 2000 });
+            assert.equal(await page.evaluate(() => document.querySelector('.window').inert), true, 'the page behind it is inert');
+            await page.keyboard.press('Escape');
+            await bob.waitFor({ state: 'hidden' });
+            assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Bob Test, @bob: profile', 'the focus is back on the name');
+            // Ask: New exchange, to Bob's Oby
+            await name.click();
+            await bob.getByRole('button', { name: 'Ask', exact: true }).click();
+            const ask = page.getByRole('dialog', { name: 'New exchange' });
+            await ask.locator('.composer-tag').filter({ hasText: 'Bob Test’s Oby' }).waitFor();
+            await page.keyboard.press('Escape');
+            await ask.waitFor({ state: 'hidden' });
+            // your own: the way to Your Oby
+            await page.getByRole('button', { name: 'Alice Test (you), @alice: profile' }).click();
+            await page.getByRole('dialog', { name: 'Your Oby' }).getByRole('button', { name: 'Open Your Oby' }).click();
+            await title(page, 'Your Oby').waitFor();
+          });
+          // an admin's profile: Suspend and Remove, as Members has them
+          await run(t, bob.url, vp, async (page) => {
+            await goTo(page, 'Members');
+            await page.getByRole('button', { name: 'Carol Test, @carol: profile' }).click();
+            const carol = page.getByRole('dialog', { name: 'Carol Test’s Oby' });
+            await carol.getByRole('button', { name: 'Remove…' }).waitFor();
+            await carol.getByRole('button', { name: 'Suspend' }).click();
+            await carol.getByText('Suspended', { exact: true }).waitFor();
+            await carol.getByRole('button', { name: 'Resume' }).click();
+            await carol.getByRole('button', { name: 'Suspend' }).waitFor();
+            await carol.getByText(/^Offline/).first().waitFor();
+          });
+        });
+
         test('A new channel, with the people and Obys picked for it', EACH, async (t) => {
           const name = `launch-${vp.name}`;
           const words = `Launch checklist is in the doc. (${vp.name})`;
@@ -1109,6 +1170,15 @@ if (!chromium) {
               await check(page, 'Admin access');
               await page.keyboard.press('Escape');
               await claim.waitFor({ state: 'hidden' });
+
+              // an Oby's profile (Bob's: online, an admin, with exchanges between you)
+              await goTo(page, 'Members');
+              await page.getByRole('button', { name: 'Bob Test, @bob: profile' }).click();
+              const prof = page.getByRole('dialog', { name: 'Bob Test’s Oby' });
+              await prof.getByRole('button', { name: 'Ask', exact: true }).waitFor();
+              await check(page, "Bob's profile");
+              await page.keyboard.press('Escape');
+              await prof.waitFor({ state: 'hidden' });
 
               await switchView(page, 'Conversation');
               await page.getByRole('log', { name: 'Messages' }).getByText(`The notes, as a file (${vp.name})`).waitFor();

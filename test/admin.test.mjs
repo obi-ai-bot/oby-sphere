@@ -668,6 +668,7 @@ describe("the console page's admin markup", () => {
       // the member rows whose "…" is open (Suspend and Remove show then)
       MEM: { open: new Set(S?.open || []) },
       MEM_DOTS: '',
+      profAttr: () => '', // what opens an Oby's profile: profile.test.mjs checks it
     };
     vm.createContext(ctx);
     return vm.runInContext(`${fnSource('agentIdOk')}; ${fnSource(fn)}; ${fn}()`, ctx);
