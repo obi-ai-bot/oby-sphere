@@ -235,7 +235,7 @@ describe('the Sphere’s front door', () => {
     const block = (src, start, end) => { const a = src.indexOf(start); assert.ok(a >= 0, start); return src.slice(a, src.indexOf(end, a) + end.length); };
     assert.equal(block(SCRIPT, '  const ROCK = (() => {', '\n  })();'), block(CONSOLE, '  const ROCK = (() => {', '\n  })();'), 'ROCK: the same as the console’s');
     assert.equal(block(SCRIPT, '  function rockEyes() {', '\n  }\n'), block(CONSOLE, '  function rockEyes() {', '\n  }\n'), 'rockEyes: the same as the console’s');
-    for (const rule of ['.rock {', '.rock > svg {', '.rock-eyes {', '@keyframes rock-blink', '@keyframes rock-sway']) {
+    for (const rule of ['.rock {', '.rock > svg {', '.rock-eyes {', '@keyframes rock-sway']) {
       const line = (css) => css.split('\n').find((l) => l.startsWith(rule));
       assert.equal(line(STYLE), line(/<style>([\s\S]*?)<\/style>/.exec(CONSOLE)[1]), rule);
     }

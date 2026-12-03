@@ -218,8 +218,11 @@ describe('a look in the console', () => {
     assert.notEqual(beat(a), beat(b));
     assert.equal(beat(a), beat(pic('k3f9')), 'the same rock, the same beat');
     const page = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-    assert.match(page, /\.rock-eyes \{ will-change: transform; translate: var\(--lx, 0\) var\(--ly, 0\);/);
-    assert.match(page, /@media \(prefers-reduced-motion: reduce\) \{ \.look-face \.rock-sway, \.rock-eyes \{ animation: none; transition: none; \} \}/);
+    // a transform, not translate: on an SVG the compositor runs a transform's transition, not translate's
+    assert.match(page, /\.rock-eyes \{ will-change: transform; transform: translate\(var\(--lx, 0\), var\(--ly, 0\)\); transition: transform 280ms cubic-bezier\(0\.22, 1, 0\.36, 1\); transform-origin: 50% var\(--ey, 50%\); \}/);
+    // its blink is the page's (rockEyes), one short animation at a time: no loop runs in CSS
+    assert.doesNotMatch(page, /rock-blink|\.rock-eyes \{[^}]*animation/);
+    assert.match(page, /@media \(prefers-reduced-motion: reduce\) \{ \.look-face \.rock-sway \{ animation: none; \} \}/);
     assert.match(page, /\n  ctlInit\(\);\n  rockEyes\(\);\n/, 'started with the page');
   });
 
@@ -236,10 +239,70 @@ describe('a look in the console', () => {
     assert.ok(parseFloat(left.style.v['--lx']) > 0, 'the one on the left looks right');
     assert.ok(parseFloat(right.style.v['--lx']) < 0, 'the one on the right looks left');
     assert.deepEqual(away.style.v, {}, 'one out of sight is left alone');
+    // a second frame: they keep turning toward it (a spring), and stop when they get there
+    const first = parseFloat(left.style.v['--lx']);
+    listeners.pointermove({ clientX: 300, clientY: 118 });
+    frames.shift()();
+    assert.ok(parseFloat(left.style.v['--lx']) > first, 'still turning');
+    for (let i = 0; i < 200 && frames.length; i++) frames.shift()();
+    assert.equal(frames.length, 0, 'settled: no frame asked for');
     // reduced motion: nothing listens
     const none = {};
     run(['rockEyes'], 'rockEyes()', { matchMedia: () => ({ matches: true }), addEventListener: (k, f) => { none[k] = f; } });
     assert.deepEqual(Object.keys(none), []);
+  });
+
+  test('each Oby blinks on its own beat, by the page’s clock: one timer for all, none out of sight or on a hidden page', () => {
+    let now = 0, io = null, onVisible = null;
+    const timers = [], blinked = [];
+    const rock = (name, beat, at) => {
+      const el = { name, nodeType: 1, matches: (s) => s === '.rock-eyes', parentElement: { style: { getPropertyValue: (k) => (k === '--beat' ? `${beat}ms` : k === '--at' ? `-${at}ms` : '') } }, style: { setProperty() {}, getPropertyValue: () => '' }, getBoundingClientRect: () => ({ left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 }), animate: (k, o) => { blinked.push([name, now]); assert.match(k[1].transform, /^translate\(0%, 0%\) scale\(1, 0\.08\)$/, 'a blink closes the eyes, where they look'); assert.ok(o.duration <= 200); } };
+      return el;
+    };
+    const a = rock('a', 6000, 1000), b = rock('b', 7000, 0);
+    const doc = { hidden: false, body: { nodeType: 1, matches: () => false, querySelectorAll: () => [a, b] }, addEventListener: (k, f) => { if (k === 'visibilitychange') onVisible = f; }, querySelectorAll: () => [] };
+    run(['rockEyes'], 'rockEyes()', {
+      matchMedia: () => ({ matches: false }), addEventListener: () => {}, setInterval: () => 0, requestAnimationFrame: () => 0, innerWidth: 1200, innerHeight: 800, document: doc,
+      performance: { now: () => now },
+      setTimeout: (f, ms) => timers.push({ f, at: now + ms }), clearTimeout: (i) => { if (timers[i - 1]) timers[i - 1].f = null; },
+      IntersectionObserver: class { constructor(cb) { io = cb; } observe() {} unobserve() {} },
+      MutationObserver: class { observe() {} },
+    });
+    const next = () => { const t = timers.filter((x) => x.f).pop(); return t; };
+    const fire = () => { const t = next(); now = t.at; const f = t.f; t.f = null; f(); };
+    assert.equal(next(), undefined, 'nothing is timed before a rock is in sight');
+    io([{ target: a, isIntersecting: true }, { target: b, isIntersecting: true }]);
+    assert.equal(timers.filter((x) => x.f).length, 1, 'one timer for all of them');
+    // a: every 6s, 1s into its beat at the start, so due at 4.892s (98.2% of its beat); b: every 7s, due at
+    // 6.874s. Blinks start on 400ms ticks, those due together in one frame: a at 5.2s, b at 7.2s
+    fire();
+    assert.deepEqual(blinked, [['a', 5200]]);
+    fire();
+    assert.deepEqual(blinked, [['a', 5200], ['b', 7200]]);
+    fire();
+    assert.deepEqual(blinked.at(-1), ['a', 11200], 'a again, a beat later');
+    // the same rock drawn again keeps its rhythm: its blinks are timed by the page's clock, not by when it was drawn
+    io([{ target: a, isIntersecting: false }]);
+    const a2 = rock('a2', 6000, 1000);
+    io([{ target: a2, isIntersecting: true }]);
+    while (next().at < 17200) fire();
+    assert.deepEqual(blinked.filter(([n]) => n === 'a2').map(([, t]) => t), [], 'not yet');
+    fire();
+    assert.deepEqual(blinked.at(-1), ['a2', 17200], 'on a’s beat');
+    // out of sight: no blink; a hidden page: no timer at all, until it shows again
+    doc.hidden = true;
+    onVisible();
+    assert.equal(next(), undefined, 'nothing waits while the page is hidden');
+    doc.hidden = false;
+    onVisible();
+    assert.ok(next(), 'timed again when the page shows');
+    // a crowd in sight (54 rocks): each beat is longer, so the page blinks about three times a second at most
+    const crowd = Array.from({ length: 54 }, (_, i) => rock(`c${i}`, 5000 + (i * 61) % 3000, (i * 997) % 5000));
+    io([{ target: b, isIntersecting: false }, { target: a2, isIntersecting: false }, ...crowd.map((target) => ({ target, isIntersecting: true }))]);
+    const from = now, count = blinked.length;
+    while (next().at < from + 60000) fire();
+    assert.ok((blinked.length - count) / 60 <= 3.2, `${((blinked.length - count) / 60).toFixed(1)} blinks a second`);
+    assert.ok((blinked.length - count) / 60 >= 2, 'and still blinks');
   });
 
   test('a dark rock keeps a light edge and a halo, so it shows on a dark page; a light one needs neither', () => {
