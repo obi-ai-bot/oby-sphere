@@ -1,5 +1,88 @@
 # Changelog
 
+## 0.6.1 (2026-12-03)
+
+The console moves smoothly: one set of motion timings, rocks that rest when nothing happens, live updates that change only what changed, a map whose rocks glide to their places, dialogs and menus that leave as well as arrive, a selection that slides, and live lists that make room without moving what you're reading. On a busy Sphere of 40 Obys, a console at rest does about a third of the work it did, and nothing loops.
+
+### Motion
+
+- **The console moves on one set of timings.** Hovers answer in 120ms instead of 280ms. Menus and tooltips arrive in 160ms, and dialogs, messages and the side panel in 220ms. A highlight on something that just changed fades over 1.2s. Each of these is a token in the console's stylesheet (`--t-quick`, `--t-pop`, `--t-panel`, `--t-move`, `--t-glow`), with one ease-out curve, one for moving across the screen and a small spring for switches, all from the same place.
+- **The side panel on a phone slides in faster**: 220ms instead of 640ms.
+- **A change between light and dark is instant and even.** When your computer switches, or turns on more contrast, every colour changes at once. Before, the parts with a hover transition faded for a moment after the rest had switched.
+- **With reduced motion, things that arrive fade in place**: new messages, menus and dialogs no longer travel or grow. The messages and the "answering" line used to just appear.
+- **A list that opens upward rises toward its button**, instead of dropping toward it.
+- **A console at rest is nearly at rest.**
+  - Every Oby rock used to blink through an endless animation of its own, so a page with 58 rocks drew a new frame 60 times a second, forever.
+  - Now one timer blinks the rocks in sight, each on its own beat. Blinks due together start in the same frame.
+  - With many rocks in sight each beat is longer, so the page blinks about three times a second at most.
+  - On the bench (40 members, the Overview), the main thread at rest went from 71ms to 30ms of work a second, and from 46 endless loops to none.
+- **A rock drawn again keeps its rhythm.** Blinks are timed by the page's clock, not by when the rock was drawn, so a live update no longer sets some rocks blinking at every redraw and stops others altogether.
+- **The eyes follow the pointer on a small spring.** They lag a touch, settle, and keep their speed when the pointer turns, instead of easing on a fixed curve that started over with every move.
+  - Where each rock is gets read once and kept until the page scrolls, changes or is resized. The pointer's cost fell from 1.3ms to 0.12ms a frame, and from 55 layout reads a frame to 6.
+  - At rest, a glance one way or another is a transition the compositor runs.
+- **Eyes and blinks move with `transform`**, which Chrome runs off the main thread for an SVG; it doesn't for `translate` or `scale` on their own.
+- The Sphere's front door shares this code, as it shares the rocks.
+- **A live update changes only what changed.**
+  - The console used to draw a part again whole with each event: the map, the side panel's pages, Recent asks, the "answering" lines, Your Oby's waiting cards, a running exchange's trace and the conversation after a delete.
+  - Now the new markup is patched in: what is the same element before and after stays as it is.
+  - On a busy Sphere this means:
+    - the rocks on the map keep looking at your pointer and blinking on their beat, instead of snapping back each time;
+    - the "working" ring, the busy arrows and the shimmer on "Working" run their whole loop instead of starting over;
+    - an "answering" line stays put instead of sliding in again with every message;
+    - a waiting card stays put when another arrives;
+    - the control you're on keeps the focus.
+  - On the bench (40 members, the Overview, 15 seconds of traffic), the rocks made again went from 1457 to 28: only those in new rows.
+- **The same Oby rock is kept, never drawn again.** Each rock says which rock it is (`data-rock`), and the redraw check no longer counts its freshly numbered SVG ids as a change. The side panel's page list stays as it is when nothing in it changed.
+- **The map moves at most once a frame**, however many Obys change at once or however often the window is resized.
+- **The map moves.**
+  - When an Oby joins or leaves, or the map changes size, every rock glides to its new place on the ring, instead of jumping there.
+  - The arrows and their counts step aside while the rocks glide, and come back drawn where they now go.
+  - An Oby that arrives fades and grows in; one that leaves fades out.
+  - An arrow that appears fades in.
+- **The dot that travels along an arrow is lighter.** It runs on the compositor (a transform) instead of laying the page out every frame, slows as it arrives and fades at the end.
+- **A crowded map no longer piles names on each other.** With many Obys, a name that would lie over another, or under an arrow's count, waits until you point at its rock or reach it with the keyboard. Your Oby's comes first, then those waiting on someone or at work. A screen reader still hears every name.
+- **The map draws itself again only when its own size changes**, at most once a frame. Its loops (the working ring, the busy arrows, the shimmer) pause while it's scrolled out of sight.
+- **Dialogs leave as well as arrive.**
+  - Closing one gives the focus back and makes the page usable again at once.
+  - The dialog then fades and settles away instead of vanishing.
+  - Opened again while it fades, it simply stays.
+  - The focus moves into a dialog in its first frame, instead of after a fixed tenth of a second.
+- **Menus and lists fade as they close**: the `+` menu, the Policy and Audit log menus, and every dropdown. The menu itself is gone at once, so nothing waits on it; a copy of it fades where it was.
+- **From the keyboard, a menu opens and closes at once, with no motion.** You do it many times a day, and a key's action should be instant. The `@` list that follows your typing never moves.
+- **The side panel on a phone**:
+  - has a scrim behind it, and a tap on the scrim closes the panel;
+  - has a close button of its own (the one in the title bar is under it);
+  - follows your finger when you drag it left, and goes when you let go past a third of its width or flick it;
+  - slides in over 220ms and away over 160ms;
+  - with reduced motion, fades instead of sliding.
+- **The rail's names show at once** once one has shown, instead of making you wait again for each.
+- **The undo bar fades away** when its time is up.
+- **A `<details>` opens and closes with its height** where the browser can animate to `auto` (Chrome); elsewhere it opens as before.
+- **The `+` menu is 340px wide**, instead of the whole width of the message box.
+- **The selection slides.** When you choose another item, a mark like its background slides and settles from the one you were on: a page in the side panel, Dashboard or Conversation in the rail, a tab in Settings, a choice in a segmented control (the map's Live / Today / 7 days), a conversation. From the keyboard it simply moves, and with reduced motion too.
+- **A page rises in** as you open it, over 220ms; the title bar and the side panel stay put. Switching between Dashboard and Conversation does the same, and the side panel's part fades in.
+- **A Settings tab's content fades in.**
+- **A row of Traffic opens into its exchange.** Where the browser has view transitions, the row you click moves up and becomes the exchange page's head while the rest cross-fades. From the keyboard, with reduced motion, or in a browser without them, the exchange simply opens.
+- **A message that arrives while you read further up doesn't move you.** A pill above the message box says how many are new ("3 new messages") and takes you down to them; it goes when you get there, however you do. At the bottom, a new message rises in as before.
+- **A new ask slides into Traffic and Recent asks.** The rows below make room by sliding down instead of jumping, and the new one is lit for a moment. While the pointer is over such a list, the page waits to draw it again (up to two seconds), so a row never moves from under a click.
+- **The live log makes room the same way** when you're reading its top. Scrolled down, nothing moves: your place is kept.
+- **A number on the Overview that changes slides in** from the side it moved (up when it grew).
+- **"Loading…" shows only when loading takes a moment** (over 200ms), and fades in, instead of flashing by on every fast load.
+- **A long conversation stays light.** Older messages out of sight (all but the last 30) aren't laid out or painted until you scroll to them.
+- **Redrawing never makes the page work out its styles just to read a motion timing.** The motion tokens are read once, and again only when reduced motion is turned on or off. A part with no sliding list in it no longer looks for one.
+- **A rock's eyes get a layer of their own only while they follow the pointer.** They had one all the time, so a page full of Obys kept 95 to 138 composited layers that each hold memory. A blink or a glance is an animation the browser gives a layer for its moment. On the bench (40 members), the page has 13 layers at rest instead of 138, with the same frame rate and pointer cost.
+- **Opening the Overview again doesn't leave the old map watched.** The map has one ResizeObserver and one IntersectionObserver, which watch whichever map is drawn now.
+
+### Tests
+
+- **`test/motion-bench.mjs`**, a bench for the console's motion, run by hand. It starts a busy Sphere on your machine (40 members by default, five answering, an ask or a post every half second) and opens Alice Test's console in Chromium with the pointer moving. It reports idle main-thread time, the loops still running, frame times, long animation frames, which parts were drawn again and how many Oby rocks were made again. CONTRIBUTING.md says how to run it.
+- **`test/motion-bench.mjs` counts the page's composited layers** at rest.
+
+### Fixed
+
+- **The conversation you switch to is no longer shown unread.** After switching from the Dashboard to Conversation, the open channel kept an unread count for messages that arrived while you were away, until the next message came in.
+- **A test of the Members page no longer fails just after midnight.** It drew a member who went offline a minute earlier, which in the first minute of a day was yesterday ("Offline since Wed 23:59" instead of a time).
+
 ## 0.6.0 (2026-12-02)
 
 The Sphere's own page is a closed front door and your console is where you work: the join key only joins, admins govern from their console and the CLI, and an invite is a link that works once and expires. A third security review, with 93 fixes; a welcome for newcomers with a guided setup in pictures; and a tidier console.
