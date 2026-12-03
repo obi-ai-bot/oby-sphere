@@ -462,8 +462,9 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
       const halo = dark ? `<path d="${G.d}" fill="#fff" opacity="${full ? 0.09 : 0.14}" filter="url(#${id}s)"/>` : '';
       const body = `${halo}<g filter="url(#${id}g)"><path d="${G.d}" fill="${tone.c}"/><g clip-path="url(#${id}c)">${plain ? '' : marks(G, st, tone, spec.seed, full, id)}</g></g>`;
       // two layers: the stone, lit and still, and its eyes over it, which move on their own (rockEyes):
-      // a glance or a blink moves that layer alone, so the stone and its filter are never drawn again
-      return `<span class="rock" style="width:${size}px;height:${size}px;--ey:${n(((G.eyes.y - by) / side) * 100)}%;--beat:${beat}ms;--at:-${at}ms" aria-hidden="true"><svg class="rock-body" viewBox="${box}" overflow="visible" aria-hidden="true"><defs>${defs}</defs>${body}${over(G, spec.stone, tone, spec.seed, full, id, dark)}${cover(G, spec, full, id)}${topper(G, spec, tone, id)}</svg><svg class="rock-eyes" viewBox="${box}" overflow="visible" aria-hidden="true">${eyes(G, kind, !full, dark, dot, big)}</svg></span>`;
+      // a glance or a blink moves that layer alone, so the stone and its filter are never drawn again.
+      // data-rock says which rock it is, so a page drawn again keeps a rock that is still the same one
+      return `<span class="rock" style="width:${size}px;height:${size}px;--ey:${n(((G.eyes.y - by) / side) * 100)}%;--beat:${beat}ms;--at:-${at}ms" aria-hidden="true" data-rock="${[spec.stone, spec.tone, spec.shape, spec.cover, spec.top, spec.seed, size, kind, dot ? 1 : 0, plain ? 1 : 0, big].join('.')}"><svg class="rock-body" viewBox="${box}" overflow="visible" aria-hidden="true"><defs>${defs}</defs>${body}${over(G, spec.stone, tone, spec.seed, full, id, dark)}${cover(G, spec, full, id)}${topper(G, spec, tone, id)}</svg><svg class="rock-eyes" viewBox="${box}" overflow="visible" aria-hidden="true">${eyes(G, kind, !full, dark, dot, big)}</svg></span>`;
     }
     // Oby’s mark: one lopsided white pebble with the two eyes, lit as every Oby is (the favicon, the
     // gate, the README’s logo, the plugin’s icon; only the menu bar’s is flat, as macOS draws it)

@@ -313,7 +313,7 @@ describe('live updates', () => {
     // the arrows are drawn, and said by their numbers: buttons, in a named list (test/map.test.mjs)
     assert.match(fn('buildTopo'), /<div id="topo-links" class="topo-links" role="list"><\/div>/);
     assert.match(fn('updateTopo'), /<button type="button" class="topo-count \$\{a\.cls\}"[^`]*aria-label="\$\{esc\(words\)\}\. Show them">/);
-    assert.match(fn('updateTopo'), /<div class="node is-\$\{st\.st\}[^"]*" role="listitem" aria-labelledby="node-n-\$\{esc\(a\.id\)\}"/);
+    assert.match(fn('updateTopo'), /<div class="node is-\$\{st\.st\}[^"]*" data-key="\$\{esc\(a\.id\)\}" role="listitem" aria-labelledby="node-n-\$\{esc\(a\.id\)\}"/);
     // the log: a named log that keyboard users can scroll; its rows aren't read one by one
     assert.match(ov, /id="log" role="log" aria-labelledby="log-title" aria-live="off" tabindex="0"/);
     // the thread: a log too (browser tests find it by that role), quiet for the same reason
@@ -682,7 +682,7 @@ describe('the markup, rendered', () => {
     const els = {};
     const el = (k) => (els[k] ||= { innerHTML: '', setAttribute() {} });
     const html = render(['updateTopo', 'mapRing', 'mapFit'], '(updateTopo(), EL("#nodes").innerHTML)', {
-      EL: el, $: el, document: { getElementById: () => ({ clientWidth: 600, clientHeight: 360, classList: { toggle() {} }, style: { setProperty() {} } }) }, S: { byId: new Map() },
+      EL: el, $: el, a11yDraw: (e, h) => { e.innerHTML = h; return true; }, document: { getElementById: () => ({ clientWidth: 600, clientHeight: 360, classList: { toggle() {} }, style: { setProperty() {} } }) }, S: { byId: new Map() },
       members: () => [{ id: 'a_bob', name: 'bob', owner: 'Bob Test', about: 'the mobile app', online: true }],
       isMe: () => false, ownerName: (a) => a.owner, obyOf: (a) => `${a.owner}’s Oby`, mapWindow: 'today',
       spansIn: () => [], mapLinks: () => [], mapState: () => ({ st: 'online', words: 'Online' }),
@@ -690,7 +690,7 @@ describe('the markup, rendered', () => {
     });
     // its name is its button's (which opens its asks); what it's about is that button's title, so it
     // isn't its name ("the mobile app"); its state is read inside it ("Bob Test’s Oby Online")
-    assert.match(html, /<div class="node is-online" role="listitem" aria-labelledby="node-n-a_bob" style="[^"]*">/);
+    assert.match(html, /<div class="node is-online" data-key="a_bob" role="listitem" aria-labelledby="node-n-a_bob" style="[^"]*">/);
     assert.match(html, /<button type="button" class="node-name" id="node-n-a_bob" data-map-page="traffic:a_bob~~today" title="the mobile app">Bob Test’s Oby<\/button>\s*<span class="node-where">Online<\/span>/);
     assert.deepEqual(idsFound(html), []);
   });
@@ -974,8 +974,8 @@ describe('focus, found again after a redraw', () => {
   });
 
   test('a part drawn again with the same markup is left as it is; anything else drawing there is noticed', () => {
-    const ctx = vm.createContext({ A11Y: { drawn: new WeakMap() } });
-    vm.runInContext(`${fn('a11yDraw')}; this.draw = a11yDraw;`, ctx);
+    const ctx = vm.createContext({ A11Y: { drawn: new WeakMap() }, patch: (e, html) => { e.innerHTML = html; } });
+    vm.runInContext(`${/\n  const RK_IDS = [^\n]*/.exec(SCRIPT)[0]}\n${fn('a11yDraw')}; this.draw = a11yDraw;`, ctx);
     let made = 0;
     const el = { firstChild: null, set innerHTML(html) { this.html = html; this.firstChild = html ? { made: ++made } : null; } };
     assert.equal(ctx.draw(el, '<button data-suspend="a_bob">Suspend</button>'), true);
@@ -986,6 +986,12 @@ describe('focus, found again after a redraw', () => {
     el.innerHTML = '<p>Loading…</p>'; // another part of the page drew here
     assert.equal(ctx.draw(el, '<button data-suspend="a_bob">Resume</button>'), true, 'drawn again over what was put there meanwhile');
     assert.equal(el.html, '<button data-suspend="a_bob">Resume</button>');
+    // an Oby rock's ids are numbered anew each time it's drawn: the same rocks are the same markup
+    const rock = (n) => `<span class="rock" data-rock="marble.0"><svg><clipPath id="rk${n}c"></clipPath><g clip-path="url(#rk${n}c)"></g></svg></span>`;
+    assert.equal(ctx.draw(el, rock('1a')), true);
+    assert.equal(ctx.draw(el, rock('2f')), false, 'only its ids differ');
+    // a change is patched in (the same elements stay, with their focus, hover and animations), not replaced
+    assert.match(fn('a11yDraw'), /\n    patch\(el, html\);\n/);
 
     // where the console redraws as the Sphere moves (Members every 3 seconds, the rest with each message)
     assert.match(fn('renderNav'), /if \(!a11yDraw\(\$\('#nav'\), /);
