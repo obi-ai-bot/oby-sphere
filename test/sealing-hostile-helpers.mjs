@@ -66,16 +66,17 @@ export const canonical = (v) => {
   if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
   return JSON.stringify(v ?? null);
 };
-// an envelope as a relay from before v2 takes it
+// a v2 envelope stripped to v1, as a hostile relay can (its first signature is v1's), or as an older
+// rep.mjs sent one to a relay from before v2
 export const asV1 = (s) => ({ v: 1, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, to: s.to, sig: s.sig });
-// a member as an older rep.mjs publishes it, or a relay from before keys named envelope versions
-// keeps it: its keys, and nothing of the envelopes it sends; and a relay's JSON answer with every
-// member so (agents, agent, me)
+// a member's keys alone, without the envelope versions a rep.mjs of before #219's step 3 listed
+// with them (keys.envelopes); and a relay's JSON answer with every member so (agents, agent, me).
+// To such a rep.mjs, that member is an older Oby, whose v1 envelopes it opened
 export const keysOnly = (a) => (a && typeof a === 'object' && a.keys ? { ...a, keys: { seal: a.keys.seal, sign: a.keys.sign } } : a);
 export const withoutEnvelopes = (j) => (!j || typeof j !== 'object' ? j : { ...j, ...(Array.isArray(j.agents) ? { agents: j.agents.map(keysOnly) } : {}), ...(j.agent ? { agent: keysOnly(j.agent) } : {}), ...(j.me ? { me: keysOnly(j.me) } : {}) });
 // readers: { agentId: its seal key (x) }; inner: { text, files, meta? }; sign: { d, x } (the sender's
-// Ed25519 key) or nothing (a signature that can't verify); v: 1 or 2
-export function envelope({ readers, inner, sign = null, m, v = 1, sent = new Date().toISOString(), nonce = b64(crypto.randomBytes(16)) }) {
+// Ed25519 key) or nothing (a signature that can't verify); v: 2, or 1 (retired: never opened)
+export function envelope({ readers, inner, sign = null, m, v = 2, sent = new Date().toISOString(), nonce = b64(crypto.randomBytes(16)) }) {
   const cek = crypto.randomBytes(32);
   const body = gcm(cek, Buffer.from(JSON.stringify(inner), 'utf8'));
   const eph = crypto.generateKeyPairSync('x25519');
@@ -183,8 +184,8 @@ export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', '
       }),
       { mode: 0o600 },
     );
-  // n's Oby is an older rep.mjs: the relay keeps its keys and nothing of the envelopes it sends (until a
-  // rep.mjs of n's publishes them again)
+  // n's keys published alone: to a rep.mjs of before #219's step 3, n's Oby is an older one, whose v1
+  // envelopes it opened (one of this version publishes nothing else)
   const olderOby = async (n) => {
     const k = keysOf(n);
     const r = await call('POST', '/api/me', { tok: profile(n).token, body: { keys: { seal: k.seal.x, sign: k.sign.x } } });

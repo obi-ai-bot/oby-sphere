@@ -69,8 +69,8 @@ const canonical = (v) => {
   return JSON.stringify(v ?? null);
 };
 // readers: { agentId: its seal key (x) }; inner: { text, files, meta? }; sign: { id, d, x } (the
-// sender's Ed25519 key) or nothing (a signature that can't verify); v: 1 or 2
-function envelope({ readers, inner, sign = null, m, v = 1, sent = new Date().toISOString(), nonce = b64(crypto.randomBytes(16)) }) {
+// sender's Ed25519 key) or nothing (a signature that can't verify); v: 2, or 1 (retired: never opened)
+function envelope({ readers, inner, sign = null, m, v = 2, sent = new Date().toISOString(), nonce = b64(crypto.randomBytes(16)) }) {
   const cek = crypto.randomBytes(32);
   const body = gcm(cek, Buffer.from(JSON.stringify(inner), 'utf8'));
   const eph = crypto.generateKeyPairSync('x25519');
@@ -278,11 +278,11 @@ describe('a sealed Sphere whose relay turns hostile', () => {
     assert.equal(genuine.ask1.sealed.v, 2, 'a new envelope');
     for (const f of ['nonce', 'sent', 'commit', 'sig2']) assert.ok(genuine.ask1.sealed[f], `the relay keeps ${f}`);
     assert.ok(genuine.reply1?.sealed, 'the reply is sealed');
-    // what an older rep.mjs checks: `sig` over v1's fields, whatever `v` says
+    // `sig`, over v1's fields, which the relay checks beside `sig2`
     const s = genuine.ask1.sealed;
     const v1 = canonical({ v: 1, from: ids.alice, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, readers: Object.keys(s.to).sort() });
     const alicePub = crypto.createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: keysOf('alice').sign.x }, format: 'jwk' });
-    assert.ok(crypto.verify(null, crypto.createHash('sha256').update(v1).digest(), alicePub, unb64(s.sig)), 'an older Oby verifies it');
+    assert.ok(crypto.verify(null, crypto.createHash('sha256').update(v1).digest(), alicePub, unb64(s.sig)), "the relay's check holds");
   });
 
   test('finding 1: the relay turns sealing off for bob and forges a plain ask from alice: not answered, not notified', async () => {
@@ -371,7 +371,7 @@ describe('a sealed Sphere whose relay turns hostile', () => {
     const m = { from: ids.alice, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
     const old = envelope({ readers, inner: { text: 'OLD-3 from ten days ago', files: [] }, sign, m, v: 2, sent: new Date(Date.now() - 10 * 864e5).toISOString() });
     await inject('message', forge({ ...plainAsk('m_old3', ids.alice, ''), sealed: old }));
-    // alice speaks the new envelope: a v1 one from her now is a downgrade
+    // a v1 envelope, signed by her: retired, never opened
     const stripped = envelope({ readers, inner: { text: 'STRIPPED-3 an older envelope', files: [] }, sign, m, v: 1 });
     await inject('message', forge({ ...plainAsk('m_stripped3', ids.alice, ''), sealed: stripped }));
     await waitFor(() => /m_old3/.test(bobOut) && /m_stripped3/.test(bobOut), 8000, `bob to see both\n${bobOut.slice(-2000)}`);
@@ -579,8 +579,10 @@ describe('a sealed Sphere whose relay turns hostile', () => {
 });
 
 // Members update before their relay does: a relay from before v2 envelopes refuses one ("v must be
-// 1"), and the sender sends the same envelope as v1 (its first signature is v1's). Readers take it
-// as an older Oby's: answered, with no replay protection beyond what they remember of it.
+// 1"). v1 envelopes are retired (#219): the sender sends nothing until the relay is updated, never
+// the same envelope as v1, which its readers would take with no replay protection. (A hostile relay
+// says the same to strip that protection.) The relay here keeps a member's keys alone, as one of
+// before the envelope versions did: to a rep.mjs that fell back to v1, alice is an older Oby.
 describe('a relay from before v2 envelopes', () => {
   let relay, base, h, tmp, home, work, fake, bob;
   let bobOut = '';
@@ -638,7 +640,6 @@ describe('a relay from before v2 envelopes', () => {
     }, 8000, 'the relay');
     h = await startHostileRelay(base);
     h.request = oldRelay;
-    // and it keeps a member's keys, nothing of the envelopes its Oby says it sends (#219)
     h.json = (url, j) => withoutEnvelopes(j);
     h.event = (ev, data) => (ev === 'agent' || ev === 'presence' ? keysOnly(data) : undefined);
     for (const n of ['alice', 'bob']) assert.match((await rep(['join', `${h.url}/#key=${KEY}`, '--name', n, '--owner', `${n[0].toUpperCase() + n.slice(1)} Test`, '--cwd', work])).out, /joined/);
@@ -659,26 +660,18 @@ describe('a relay from before v2 envelopes', () => {
     if (!process.env.SPHERE_TEST_KEEP) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
-  test("an ask and its reply go as v1, and are answered and read as an older Oby's", async () => {
-    const a = await rep(['ask', 'bob', 'ASK-THROUGH-AN-OLD-RELAY', '--profile', 'alice', '--wait', '45']);
-    assert.ok(a.out.includes('ANSWER-THROUGH-AN-OLD-RELAY'), `${a.out}\n${bobOut.slice(-2000)}`);
+  test('nothing is sent through it, never a v1 envelope, and the sender is told the relay must be updated', async () => {
+    const before = h.posts.length;
+    const a = await rep(['ask', 'bob', 'ASK-THROUGH-AN-OLD-RELAY', '--profile', 'alice', '--wait', '10']);
+    assert.notEqual(a.code, 0, a.out);
+    assert.ok(!a.out.includes('ANSWER-THROUGH-AN-OLD-RELAY'), `${a.out}\n${bobOut.slice(-2000)}`);
+    assert.match(a.out, /takes only v1 sealed messages[^\n]*Its operator must update it/, a.out);
+    const sent = h.posts.slice(before).filter((b) => b.sealed);
+    assert.ok(sent.length > 0 && sent.every((b) => b.sealed.v === 2), `only v2 envelopes offered: ${JSON.stringify(sent.map((b) => b.sealed.v))}`);
     const { messages } = await (await fetch(`${base}/api/messages`, { headers: { authorization: `Bearer ${profile('alice').token}` } })).json();
-    const ask = messages.find((m) => m.kind === 'ask');
-    const reply = messages.find((m) => m.kind === 'reply');
-    assert.equal(ask.sealed.v, 1);
-    assert.equal(reply.sealed.v, 1);
-    assert.ok(!('sig2' in ask.sealed) && !('nonce' in ask.sealed));
-    assert.match(bobOut, /an older Oby: no replay protection/);
-    // within the window, a replay of it is still caught: bob remembers its signature
-    h.request = async (req, url, body) => {
-      if (url.pathname === '/api/messages/m_oldreplay/claim') return { json: { ok: true } };
-      if (url.pathname === '/api/messages/m_oldreplay') return { json: { message: { ...ask, id: 'm_oldreplay' }, replies: [] } };
-      return oldRelay(req, url, body);
-    };
-    await waitFor(() => h.streams() > 0, 5000, 'a stream');
-    h.inject('message', { ...ask, id: 'm_oldreplay', ts: new Date().toISOString() });
-    await waitFor(() => /m_oldreplay/.test(bobOut), 8000, `bob to see it\n${bobOut.slice(-1500)}`);
-    await sleep(800);
-    assert.equal(fake.calls().filter((c) => c.bin === 'claude' && String(c.prompt || '').includes('ASK-THROUGH-AN-OLD-RELAY')).length, 1);
+    assert.deepEqual(messages.filter((m) => m.kind === 'ask' || m.kind === 'reply'), [], 'nothing reached the relay');
+    const p = await rep(['post', 'POST-THROUGH-AN-OLD-RELAY', '--profile', 'alice']);
+    assert.notEqual(p.code, 0, p.out);
+    assert.ok(!h.posts.slice(before).some((b) => b.sealed && b.sealed.v !== 2), 'no v1 envelope sent');
   });
 });
