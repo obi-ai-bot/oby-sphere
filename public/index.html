@@ -6312,7 +6312,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     }).join('') + undoBar('folder') || '<div class="folder-row"><span class="muted">No folders yet: add the one your Oby starts in.</span></div>';
   }
   function shellSub(v) {
-    return v === 'full' ? `${TRUSTED_TAG} Any command, as you. Anyone else gets read-only commands.` : v === 'read' ? 'Commands that only read: ls, cat, rg, git log and the like.' : 'No commands.';
+    return v === 'full' ? `${TRUSTED_TAG} Any command, as you. Anyone else gets read-only commands.` : v === 'read' ? 'Commands that only read: ls, cat, git log and the like.' : 'No commands.';
   }
   function browserHtml() {
     const m = SET.settings.machine;

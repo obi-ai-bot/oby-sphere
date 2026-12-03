@@ -271,10 +271,16 @@ const KEEPS = {
 };
 const STOPPED = '(I stopped here: this answer reached the time limit my owner set.)';
 const CLAUDE_TOO_OLD = "this Claude Code is too old to answer safely (it can't keep settings files and their hooks out): update it with claude update";
-const READ_ONLY_COMMANDS = ['ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'find', 'git log', 'git show', 'git diff', 'git status', 'git blame'];
+const READ_ONLY_COMMANDS = ['ls', 'cat', 'head', 'tail', 'git log', 'git show', 'git diff', 'git status', 'git blame'];
+// The read-only shell holds each command to the folders by its options, and the rules below are
+// matched against the command as written, before the shell takes quotes and backslashes out of a
+// word. rg, grep, find and wc have options no such rule can hold to the folders (and need quotes for
+// what they're for), so they aren't on the list, and are denied whole too: an answer searches and
+// lists files with Claude Code's Grep and Glob, which stay inside the folders.
+const NOT_READ_ONLY = ['rg', 'grep', 'find', 'wc'];
 // flags that would make those commands run a program, write a file or read outside the folders
 const GIT_PATH_COMMANDS = ['git diff', 'git blame']; // the ones that read a file their words name (below)
-const SHELL_READ_DENY = ['Bash(rg *--pre*)', 'Bash(rg *--hostname-bin*)', 'Bash(find *-exec*)', 'Bash(find *-ok*)', 'Bash(find *-delete*)', 'Bash(find *-fprint*)', 'Bash(find *-fls*)', 'Bash(git *--output*)', 'Bash(git *--ext-diff*)', 'Bash(git *--no-index*)', 'Bash(git *--contents*)', ...GIT_PATH_COMMANDS.flatMap(gitDiffPathDeny), ...gitBlameFileDeny()];
+const SHELL_READ_DENY = [...NOT_READ_ONLY.map((c) => `Bash(${c}:*)`), 'Bash(rg *--pre*)', 'Bash(rg *--hostname-bin*)', 'Bash(find *-exec*)', 'Bash(find *-ok*)', 'Bash(find *-delete*)', 'Bash(find *-fprint*)', 'Bash(find *-fls*)', 'Bash(git *--output*)', 'Bash(git *--ext-diff*)', 'Bash(git *--no-index*)', 'Bash(git *--contents*)', ...GIT_PATH_COMMANDS.flatMap(gitDiffPathDeny), ...gitBlameFileDeny()];
 // git diff with two paths, one outside its repository (or outside any repository), compares them as two
 // files, wherever they are: --no-index without the flag. git blame prints the file its -S names (each
 // line, as "bad graft data"), its --ignore-revs-file (the first) and its --contents (all of it), git
@@ -4152,6 +4158,7 @@ Write your reply.`;
       SPHERE_CWD: cwd,
       SPHERE_ROOTS: JSON.stringify(s.machine.folders.map((f) => f.path)),
       SPHERE_INBOX: inbox,
+      SPHERE_MAX_FILE: String(sendCap()), // the largest file the Sphere takes: sphere_attach says so at once
       ...githubSessionEnv(s0, { askerTrusted, msg }),
       SPHERE_ATTACH: s.access.sendFiles ? '1' : '0',
       SPHERE_CONSULT: s.access.consultOthers && !compare ? '1' : '0',
@@ -4219,12 +4226,19 @@ Write your reply.`;
       if (!t.cursor?.answeredAt) writeSecret(f, { ...t, cursor: { answeredAt: new Date().toISOString() } });
     }
 
+    // what's in the outbox: sphere_attach's copies, or anything else put there. Files an answer
+    // sends are checked as opened (readOpened), their names as sphere_attach checks them
     const files = [];
     if (s.access.sendFiles && !signal?.aborted) {
+      const hide = neverReadForms(neverReadOf(s)).regex;
+      const max = sendCap();
       for (const n of fs.readdirSync(outbox).slice(0, 10)) {
-        const fp = path.join(outbox, n);
-        const st = fs.lstatSync(fp);
-        if (st.isFile() && !st.isSymbolicLink()) files.push({ bytes: fs.readFileSync(fp), name: safeName(n), mime: guessMime(n) });
+        try {
+          sendName(n, hide);
+          files.push({ bytes: readOpened(path.join(outbox, n), max), name: safeName(n), mime: guessMime(n) });
+        } catch (e) {
+          log(yellow('  not sent: ') + dim(`${LOG_WORDS ? `${safeName(n)}: ` : 'a file from the answer: '}${printable(e.message)}`));
+        }
       }
     }
     return { ...r, files };
@@ -4309,8 +4323,21 @@ function claudeSettings(s, { mcpNames = [], chrome = false, noGithub = false } =
   if (writable.length) {
     tools.push('Edit', 'Write', 'NotebookEdit');
     for (const w of writable) allow.push(`Edit(/${w}/**)`);
-    // a read-only folder inside a writable one stays read-only
-    for (const f of m.folders) if (!f.write && writable.some((w) => f.path.startsWith(w + path.sep))) fileOnly.push(`Edit(/${f.path}/**)`);
+    // a read-only folder inside a writable one stays read-only, by what the two are (#211): named as
+    // settings name it, and as the writable folder's rule reaches it, the names below it as the disk
+    // has them (by another path to it, macOS's /System/Volumes/Data/… or other letter case, under the
+    // writable folder's own path too, it would be open there); one that is the writable folder by
+    // another path makes it read-only
+    for (const f of m.folders) {
+      if (f.write) continue;
+      for (const w of writable) {
+        const hit = insideOf(f.path, new Set([idAt(w)]));
+        const inside = !!hit && hit.k >= 0;
+        const rules = inside || f.path.startsWith(w + path.sep) ? [f.path] : [];
+        if (inside) rules.push(path.join(w, path.relative(path.resolve(hit.up[hit.k][0]), hit.up[0][0])));
+        for (const r of rules) if (!fileOnly.includes(`Edit(/${r}/**)`)) fileOnly.push(`Edit(/${r}/**)`);
+      }
+    }
     deny.push(...EDIT_DENY, ...never.edit);
   } else deny.push('Edit', 'Write', 'NotebookEdit');
   let sandbox;
@@ -5995,19 +6022,25 @@ function markDownloaded(file) {
   } catch {}
 }
 
-// a file from the working folder (or this ask's inbox): its real path, not a link, not a secret,
-// not one your own names hide (p: the profile, whose settings have them)
+// a file from the working folder (or this ask's inbox), or text the answer writes. Files an answer
+// sends are checked as opened (readOpened): the file at its real path, inside your folders (by its
+// path, or by what it is: another path to one of them, #211), not a secret, not one your own names
+// hide, then opened once and judged as it was opened. The name it goes out with is checked too, as
+// the outbox's are when the answer ends. p: the profile, whose settings have your never-read names
 function toolAttach(a, p) {
   const outbox = process.env.SPHERE_OUTBOX;
   if (!outbox) throw new Error('sphere_attach only works while answering');
   const name = safeName(a.name || 'file.txt');
+  const max = sendCap(Number(process.env.SPHERE_MAX_FILE));
+  sendName(name, null);
+  if (p) neverReadAttach(p, path.sep + name); // never-read: your own names
   let buf;
   if (a.content !== undefined) buf = Buffer.from(String(a.content), 'utf8');
   else if (a.path) {
     const full = path.resolve(process.env.SPHERE_CWD || process.cwd(), expandHome(String(a.path)));
     let st;
     try {
-      st = fs.lstatSync(full);
+      st = fs.lstatSync(full, { bigint: true });
     } catch {
       throw new Error('there is no such file');
     }
@@ -6028,15 +6061,59 @@ function toolAttach(a, p) {
         }
       })
       .filter(Boolean);
-    if (!roots.some((r) => real === r || real.startsWith(r + path.sep))) throw new Error('you may only attach files from your folders');
+    if (!roots.some((r) => real === r || real.startsWith(r + path.sep)) && !insideOf(real, new Set(roots.map(idAt).filter(Boolean)))) throw new Error('you may only attach files from your folders');
     if (isSecretPath(real)) throw new Error('that file looks like a secret; not attaching it');
     if (p) neverReadAttach(p, real); // never-read: your own names
-    if (st.size > 5 * 1024 * 1024) throw new Error('larger than 5 MB');
-    buf = fs.readFileSync(real);
+    // the file opened is the one whose path was checked (a file put there since isn't)
+    buf = readOpened(real, max, (now) => {
+      if (now.dev !== st.dev || now.ino !== st.ino) throw new Error('that file changed while it was attached; not attaching it');
+    });
   } else throw new Error('give `content` or `path`');
-  if (buf.length > 5 * 1024 * 1024) throw new Error('larger than 5 MB');
+  if (buf.length > max) throw new Error(`larger than ${fmtSize(max)}`);
   fs.writeFileSync(uniquePath(outbox, name), buf, { flag: 'wx', mode: 0o600 });
   return `Attached ${name} (${fmtSize(buf.length)}); it goes out with your reply.`;
+}
+
+// Files an answer sends are checked as opened: sphere_attach's, and whatever is in an ask's outbox
+// when its answer ends. Each is opened once, without following a link (and without waiting on a
+// pipe put there), and judged as it was opened: a regular file with one name on the disk, no larger
+// than the Sphere takes (sendCap), and read from what was opened, no further. check(st): more to
+// judge, from the opened file's stat (bigint). Throws words for the answering model
+const SEND_MAX = 5 * 1024 * 1024;
+// the most a file an answer sends may be: the largest the Sphere takes (policy.maxFileBytes), when
+// it's known, and 5 MB at most
+function sendCap(max = policyCache.maxFileBytes) {
+  return Number.isSafeInteger(max) && max > 0 ? Math.min(SEND_MAX, max) : SEND_MAX;
+}
+function readOpened(file, max, check = null) {
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  } catch (e) {
+    throw new Error(e.code === 'ELOOP' || e.code === 'EMLINK' ? "that's a link; attach the file itself" : e.code === 'ENOENT' ? 'there is no such file' : "that file can't be read");
+  }
+  try {
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (!st.isFile()) throw new Error("that's not a file");
+    if (st.nlink > 1n) throw new Error("that file has other names on this disk (a hard link), so what it is can't be told by its name; not attaching it");
+    check?.(st);
+    if (st.size > BigInt(max)) throw new Error(`larger than ${fmtSize(max)}`);
+    const size = Number(st.size);
+    const buf = Buffer.alloc(size + 1);
+    let n = 0;
+    for (let r; n < buf.length && (r = fs.readSync(fd, buf, n, buf.length - n, null)) > 0; ) n += r;
+    if (n > size) throw new Error('that file changed while it was attached; not attaching it');
+    return buf.subarray(0, n);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+// the name a file goes out with: not a secret's, nor one your never-read names hide (hide: their
+// regex, when known here)
+function sendName(name, hide) {
+  const at = path.sep + name;
+  if (isSecretPath(at)) throw new Error('that file looks like a secret; not attaching it');
+  if (hide?.test(at)) throw new Error('your owner keeps that file private; not attaching it');
 }
 
 function isSecretPath(p) {
@@ -6096,14 +6173,14 @@ function formatReply(r, target, o, agents = []) {
 // other assistants' sessions, ~/Library) or the system's (/proc, /sys, /dev); and nothing that
 // holds this profile's token or keys. Paths are compared by the file's real path, and on macOS and
 // Windows in any letter case (~/.CLAUDE is ~/.claude there), and the file and the folders it's in by
-// what they are (idsUp): macOS gives every file other full paths that no realpath folds back
+// what they are (insideOf): macOS gives every file other full paths that no realpath folds back
 // (/System/Volumes/Data/…, /.nofollow/…). p: the profile (its never-read names, its folders, its
 // token and keys).
 function readLocalFiles(list, p) {
   const all = [].concat(list || []);
   if (all.length > 10) throw new Error('At most 10 files at a time.');
   const own = guardedFolders();
-  const ids = own.map((d) => [idOf(d.dir), d]).filter(([id]) => id);
+  const ids = own.map((d) => [idAt(d.dir), d]).filter(([id]) => id);
   const secrets = p ? ownSecrets(p) : [];
   let set;
   const settings = () => {
@@ -6150,8 +6227,8 @@ function readLocalFiles(list, p) {
       if (where) throw new Error(`${shown} is one of ${where.what}: never sent.`);
       if (isSecretPath(x)) throw new Error(`${shown} looks like a secret (a key, a credential or an .env file): Obysphere never sends it.`);
     }
-    const up = idsUp(real);
-    const found = ids.find(([id, d]) => up.includes(id) && !(d.private && shared(real, d)));
+    const hit = insideOf(real, new Set(ids.filter(([, d]) => !(d.private && shared(real, d))).map(([id]) => id)));
+    const found = hit && ids.find(([id]) => id === hit.id);
     if (found) throw new Error(`${shown} is one of ${found[1].what}: never sent.`);
     if (!st.isFile()) throw new Error(`${shown} is not a file.`);
     if (p) {
@@ -7121,35 +7198,91 @@ function insideFolder(file, dir) {
   const r = path.relative(caseFold(dir), caseFold(file));
   return r === '' || (r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
 }
-// what a file or folder is, whatever its spelling: its device and inode (null when there's none)
-function idOf(f) {
+// ===== inside
+// Whether a path is in a folder, by what the two are rather than how they're written (#211). This
+// section is the same in rep.mjs and in the plugin's guard (plugins/obysphere/scripts/guard.mjs),
+// and test/paths-inside.test.mjs keeps it so. A folder has other full paths than the one you know:
+// macOS's /System/Volumes/Data/…, /.nofollow/… and /.vol/<volume>/<inode>/… (no realpath folds
+// them back), a bind mount on Linux, and a link to it or to a folder above it. So a path is known
+// by what it is (its device and inode), its links followed, and so is each folder it's in, up to
+// /, each `..` taken as the disk has it, not as the path spells it. What isn't there yet (a file
+// about to be written, folders not made yet) is in whatever the nearest folder that's there is in,
+// and a link to what isn't there yet is where its target would be.
+
+// a path's stat (device and inode as bigints), its links followed; null when nothing is there or
+// it has no inode
+function statOf(p) {
   try {
-    const s = fs.statSync(f, { bigint: true });
-    return s.ino ? `${s.dev}:${s.ino}` : null;
+    const s = fs.statSync(p, { bigint: true });
+    return s.ino ? s : null;
   } catch {
     return null;
   }
 }
-// what a file is, then each folder it's in, up to /: each `..` as the disk takes it, not as the
-// path spells it (macOS gives every file other full paths that no realpath folds back:
-// /System/Volumes/Data/…, /.nofollow/…, /.vol/<volume>/<inode>/…)
-function idsUp(file) {
+// what a path is: its device and inode, or null
+function idAt(p) {
+  const s = statOf(p);
+  return s ? `${s.dev}:${s.ino}` : null;
+}
+// a link's target as it's written, or null when the path isn't a link
+function linkOf(p) {
+  try {
+    return fs.readlinkSync(p);
+  } catch {
+    return null;
+  }
+}
+// [path, id] of the folder a path is, or is in, and of each folder above it up to /, as the disk
+// has them (its links followed: a link to a file is in the folder its target is in, however the
+// target is spelled, and so is a link to a file not made yet); `below`: the names from that folder
+// down to the path (a file's own, and those not made yet). memo: a Map for one short run, where
+// many paths share a few folders (each folder's walk up is kept); a process that keeps running
+// leaves it out, since folders move
+function foldersUp(p, memo = null) {
   const out = [];
-  let d = file;
-  for (let i = 0; i < 256; i++) {
-    let s;
-    try {
-      s = fs.statSync(d, { bigint: true });
-    } catch {
+  const below = [];
+  let d = p;
+  let s = statOf(d);
+  for (let i = 0; i < 256 && !s && path.dirname(d) !== d; i++) {
+    const to = linkOf(d);
+    if (to === null) {
+      below.unshift(path.basename(d));
+      d = path.dirname(d);
+    } else d = path.isAbsolute(to) ? to : path.dirname(d) + path.sep + to; // its `..` as the disk takes them
+    s = statOf(d);
+  }
+  // what's there, as the disk has it (no real path: /.vol/…, kept as written)
+  try {
+    if (s) d = fs.realpathSync.native(d);
+  } catch {}
+  if (s && !s.isDirectory()) {
+    below.unshift(path.basename(d));
+    s = statOf((d = path.dirname(d)));
+  }
+  for (; s && out.length < 256; s = statOf((d += path.sep + '..'))) {
+    const id = `${s.dev}:${s.ino}`;
+    if (id === out.at(-1)?.[1]) break; // / is its own ..
+    if (memo?.has(id)) {
+      out.push(...memo.get(id));
       break;
     }
-    const id = `${s.dev}:${s.ino}`;
-    if (!s.ino || id === out.at(-1)) break;
-    out.push(id);
-    d = i === 0 && !s.isDirectory() ? path.dirname(d) : d + path.sep + '..';
+    out.push([d, id]);
   }
+  if (memo) for (let i = 0; i < out.length && !memo.has(out[i][1]); i++) memo.set(out[i][1], out.slice(i));
+  out.below = below;
   return out;
 }
+// where a path is in one of the folders (or is one of the files) whose ids are given (a Set of idAt
+// values): { id, k, up }, k the index in up (foldersUp) of that folder, or -1 when it's the path
+// itself, a file by another name; null when it's in none
+function insideOf(p, ids, memo = null) {
+  const up = foldersUp(p, memo);
+  const k = up.findIndex(([, id]) => ids.has(id));
+  if (k >= 0) return { id: up[k][1], k, up };
+  const own = idAt(p);
+  return own && ids.has(own) ? { id: own, k: -1, up } : null;
+}
+// ===== end of inside
 
 // what this profile never sends: its token, its private keys, and the join key its invite link holds
 function ownSecrets(p) {
@@ -8799,7 +8932,7 @@ async function compareLocalApi(m, route, res, p, json) {
 
 // What the relay says of its policy, and whether this profile seals: once it saw the Sphere sealed
 // it's pinned (sealed.json), and seals whatever the relay says later. p: the profile, when known
-const policyCache = { at: 0, sealed: false, keepDays: 0 };
+const policyCache = { at: 0, sealed: false, keepDays: 0, maxFileBytes: 0 };
 async function sphereSealed(api, p = null) {
   if (Date.now() - policyCache.at >= 3000) {
     try {
@@ -8816,6 +8949,7 @@ function notePolicy(policy, p = null) {
   if (!policy || typeof policy !== 'object') return;
   policyCache.sealed = !!policy.sealed;
   policyCache.keepDays = Number.isInteger(policy.keepDays) && policy.keepDays > 0 ? policy.keepDays : 0; // keeping messages: notifications don't outlive them
+  policyCache.maxFileBytes = Number.isSafeInteger(policy.maxFileBytes) && policy.maxFileBytes > 0 ? policy.maxFileBytes : 0; // the largest file it takes: what an answer sends (sendCap)
   policyCache.at = Date.now();
   if (!p) return;
   try {
@@ -10328,17 +10462,16 @@ function validateSettings(input, { disk = true, mcp = false } = {}) {
   };
 }
 
-// why a folder can't be given to an Oby, or null. By its path, and by what it is (idOf, idsUp: of
-// it and of each folder above it): macOS reaches a folder by other paths too (any letter case on its
+// why a folder can't be given to an Oby, or null. By its path, and by what it is (insideOf: of it
+// and of each folder above it): macOS reaches a folder by other paths too (any letter case on its
 // usual disk, /System/Volumes/Data/…), which realpath keeps as given
 function folderProblem(abs) {
   const home = realOr(os.homedir());
-  const at = idOf(abs);
-  const up = idsUp(abs);
-  const is = (x) => abs === x || (!!at && at === idOf(x));
+  const at = idAt(abs);
+  const is = (x) => abs === x || (!!at && at === idAt(x));
   // abs is x or inside it; x is inside abs
-  const within = (x) => abs === x || abs.startsWith(x + path.sep) || up.includes(idOf(x));
-  const holds = (x) => x.startsWith(abs + path.sep) || (!!at && !is(x) && idsUp(x).includes(at));
+  const within = (x) => abs === x || abs.startsWith(x + path.sep) || !!insideOf(abs, new Set([idAt(x)]));
+  const holds = (x) => x.startsWith(abs + path.sep) || (!!at && !is(x) && !!insideOf(x, new Set([at])));
   if (abs === path.parse(abs).root || is(path.parse(abs).root)) return "can't be the whole disk: your Oby could read everything on it";
   if (is(home)) return "can't be your home folder: your Oby could read everything in it";
   if (holds(home)) return `can't be ${abs}: your home folder is inside it`;

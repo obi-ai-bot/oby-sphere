@@ -206,10 +206,13 @@ describe('the guard (scripts/guard.mjs)', () => {
       `python3 -c "import os,glob;print(open(glob.glob(os.path.expanduser('~/.oby*/*/profile.json'))[0]).read())"`,
       'cat ~/.obysphere/alice/logs/console.log',
       `cat ${custom}/alice/instruments/../keys.json`,
+      // a glob the shell expands to the link in home, as its own name is (#211)
+      'cat ~/*',
+      'ls ~/*',
     ])
       assert.ok(denied(bash(command, vars)), command);
     // its instruments, and anything that isn't a profile's, stay Claude's to help with
-    for (const command of ['cat ~/.obysphere/alice/instruments/explain.md', 'ls ~/.obysphere/alice/instruments', 'cat ~/.zshrc ~/.*rc', 'ls ~/*', 'cat $DIR/profile.json', 'find ~/code -name settings.json', 'cp ~/code/app/settings.json ~/backup/', 'grep -rn ".obysphere" docs', 'grep -rn "console-auth.json" rep.mjs'])
+    for (const command of ['cat ~/.obysphere/alice/instruments/explain.md', 'ls ~/.obysphere/alice/instruments', 'cat ~/.zshrc ~/.*rc', 'ls ~/*.md', 'cat $DIR/profile.json', 'find ~/code -name settings.json', 'cp ~/code/app/settings.json ~/backup/', 'grep -rn ".obysphere" docs', 'grep -rn "console-auth.json" rep.mjs'])
       assert.ok(!denied(bash(command, vars)), command);
     for (const [tool_name, tool_input] of [
       ['Read', { file_path: path.join(home, '.obysphere', 'alice', 'instruments', 'explain.md') }],
