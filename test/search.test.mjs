@@ -51,7 +51,7 @@ const pageConst = (name) => new RegExp(`\\n  const ${name} = [^\\n]*`).exec(SCRI
 
 describe('what a search matches (the page and rep.mjs, the same functions)', () => {
   const ctx = vm.createContext({});
-  vm.runInContext([pageConst('esc'), ...SHARED.map(pageFn), pageFn('searchList'), pageFn('searchHighlight'), 'this.f = { searchFold, searchParse, searchNothing, searchMarks, searchSnippet, searchList, searchHighlight };'].join('\n'), ctx);
+  vm.runInContext([pageConst('esc'), ...SHARED.map(pageFn), pageFn('msgMarks'), pageFn('searchList'), pageFn('searchHighlight'), 'this.f = { searchFold, searchParse, searchNothing, searchMarks, searchSnippet, searchList, searchHighlight };'].join('\n'), ctx);
   const f = ctx.f;
   const AGENTS = [
     { id: 'a_alice', name: 'alice', owner: 'Alice Test' },

@@ -1091,59 +1091,22 @@ async function ui() {
     }
     return agentsById;
   };
-  // open, verified, unsealed and who wrote it are this console's to say: whatever the relay put
-  // there goes first. One rep.mjs wouldn't take as a message isn't passed on (null; a deleted
-  // one's tombstone is). Its sender: fromPinned, the handle and owner's name first seen for its id
-  // (the page names it so, whatever the relay calls it later), and fromUnsure when the relay calls
-  // it otherwise now. A sealed message it can't open shows no words (the relay's beside an envelope
-  // aren't its sender's); a plain one from a member, where this profile seals, is marked unsealed
-  // (the page says the relay could have written it). A sealed message's meta is what its sender
-  // put inside it, signed (the relay's beside it is relayMeta, which the page doesn't show).
-  // narrowed: readNarrowed's record (#206, reachForPage)
-  const openForPage = (m, amap, pinned = sealPinned(p), narrowed = readNarrowed(p)) => {
+  // what the page shows of a message is this console's view of it (messageView, as the page takes it:
+  // pageMessage), whatever the relay put in the fields only this console sets. One rep.mjs wouldn't
+  // take as a message isn't passed on (null; a deleted one's tombstone is). A sealed message that
+  // verifies gives its files' keys here. opts.narrowed: readNarrowed's record (#206, narrowedFor)
+  const openForPage = (m, amap, opts = {}) => {
     if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
-    const { open: _open, verified: _verified, unsealed: _unsealed, fromPinned: _fp, fromUnsure: _fu, relayMeta: _rm, answering: _an, narrowed: _nw, ...rest } = m;
+    const rest = Object.fromEntries(Object.entries(m).filter(([k]) => !PAGE_ONLY.includes(k)));
     if (!validMessage(rest)) return validTombstone(rest) ? rest : null;
-    const named = namedFor(rest, amap);
-    if (!rest.sealed) return { ...rest, ...named, ...(plainInSealed(p, rest, pinned) ? { unsealed: true } : {}), ...reachForPage(rest, { sealed: false }, amap, narrowed) };
-    const relayMeta = isMap(rest.meta) && Object.keys(rest.meta).length ? { relayMeta: rest.meta } : {};
-    const o = sec.open(rest, amap);
-    if (!o.readable) return { ...rest, ...named, text: '', meta: {}, ...relayMeta };
-    if (o.verified && o.files.length) keepKeys(rest.id, o.files);
-    return {
-      ...rest,
-      ...named,
-      text: o.text,
-      files: o.files.map(({ id, name, mime, size }) => ({ id, name, mime, size, sha256: rest.files.find((x) => x.id === id)?.sha256 })),
-      meta: (o.verified && o.meta) || {},
-      ...relayMeta,
-      open: true,
-      verified: o.verified,
-      ...(o.verified ? reachForPage(rest, o, amap, narrowed) : {}),
-    };
-  };
-  // #206, what the page says of reach: answering, whose ask an answering session's message answered
-  // ({ name, owner, hop }; name null when it doesn't say), by the handle first seen for that id and,
-  // sealed, from what its sender signed; narrowed, why an answer of your Oby's ran without the risky
-  // reach (only this machine knows)
-  const reachForPage = (m, o, amap, narrowed) => {
-    const w = answeringOf(m, o);
-    const a = !w?.asker ? null : w.asker === p.agent.id ? { name: p.agent.name, owner: p.agent.owner } : amap.get(w.asker);
-    const who = a ? { name: (w.asker !== p.agent.id && sec.identity(a).pinned) || slug(a.name), owner: cleanLine(a.owner, 60) } : { name: null, owner: null };
-    const why = w && m.from === p.agent.id && m.replyTo && isMap(narrowed[m.replyTo]) && typeof narrowed[m.replyTo].why === 'string' ? narrowed[m.replyTo].why : null;
-    return { ...(w ? { answering: { ...who, hop: w.hop } } : {}), ...(why ? { narrowed: cleanLine(why, 400) } : {}) };
-  };
-  const namedFor = (m, amap) => {
-    if (!m.from || m.from === p.agent.id || !amap.has(m.from)) return {};
-    const w = sec.identity(amap.get(m.from));
-    const a = amap.get(m.from);
-    return { fromPinned: { name: w.pinned || slug(a.name), owner: cleanLine(w.owner ?? a.owner, 60) }, ...(w.ok ? {} : { fromUnsure: cleanLine(w.why, 200) }) };
+    const v = messageView(p, rest, amap, opts);
+    if (v.sealed && v.verified && v.files.length) keepKeys(rest.id, v.files);
+    return { ...pageMessage(v), ...narrowedFor(p, v, opts.narrowed ?? readNarrowed(p)) };
   };
   const openAll = async (list) => {
     const amap = await agentsMap(list.some((m) => m?.sealed && m.from && !agentsById.get(m.from)?.keys));
-    const pinned = sealPinned(p);
-    const narrowed = readNarrowed(p);
-    return list.map((m) => openForPage(m, amap, pinned, narrowed)).filter((m) => m !== null);
+    const opts = { pinned: sealPinned(p), senders: new Map(), narrowed: readNarrowed(p) };
+    return list.map((m) => openForPage(m, amap, opts)).filter((m) => m !== null);
   };
   // ===== search (#138): the index your Oby searches, in this process's memory only (see searchIndex)
   const search = searchIndex(p, api, { open: (m, amap) => sec.open(m, amap), agents: agentsMap, known: () => agentsById, onFiles: keepKeys, onGone: (ids) => ids.forEach(forgetKeys) });
@@ -4174,7 +4137,6 @@ function sweepAsks(p) {
 // askerTrusted: your settings trust the asker, so its own words count as trusted. Read once for an
 // answer: what's checked is what the prompt holds
 async function askHistory(p, api, msg, agentsById, s, { askerTrusted = false } = {}) {
-  const sec = getSec(p);
   const who = (id) => {
     const a = agentsById.get(id);
     return a ? `${slug(a.name)} (for ${cleanLine(a.owner, 60)})` : id ? 'unknown' : 'sphere';
@@ -4183,24 +4145,26 @@ async function askHistory(p, api, msg, agentsById, s, { askerTrusted = false } =
   const closed = hop && (await closedMembers(api, msg.channel)) !== null;
   const { messages: ctx } = closed ? { messages: [] } : await api.get(`/api/messages?channel=${encodeURIComponent(msg.channel)}&before=${msg.id}&limit=12`);
   const hidden = askerView(p, hop ? null : msg.from, s);
-  const pinned = sealPinned(p); // a plain message where this profile seals: the relay could have written it
+  const opts = { pinned: sealPinned(p), senders: new Map() };
   const untrusted = [];
   let marked = false;
-  // one JSON object per message, as sphere_read gives them: a line break in one can't start another
+  // one JSON object per message, as sphere_read gives them: a line break in one can't start another.
+  // Each as this Oby views it (messageView): its sender by the handle first seen for its id, and its
+  // marks (a plain message where this profile seals: the relay could have written it)
   const context = (ctx || [])
     .filter((m) => validMessage(m) && m.kind !== 'system')
     .map((m) => {
-      const o = sec.open(m, agentsById);
-      const marker = hidden(m, o, agentsById.get(m.from));
+      const v = messageView(p, m, agentsById, opts);
+      const marker = hidden(m, v.o, agentsById.get(m.from));
       if (marker === null) {
-        const why = reachOf(p, s, m, o, agentsById, askerTrusted ? msg.from : null, pinned);
+        const why = reachOf(p, s, m, v.o, agentsById, askerTrusted ? msg.from : null, opts.pinned);
         if (why) untrusted.push(why);
       }
       // an earlier compare ask is shown without its [compare] line, as this one is
-      const words = marker ?? compareOf(o.text).text + (plainInSealed(p, m, pinned) ? ' [not sealed: the relay could have written it]' : '');
-      const answering = marker === null ? answeringLine(answeringOf(m, o), who) : undefined;
+      const words = marker ?? compareOf(v.text).text + markWords(v).map((w) => ` [${w}]`).join('');
+      const answering = marker === null && v.answering ? answeringLine(v.answering, who) : undefined;
       marked ||= !!answering;
-      return JSON.stringify({ at: String(m.ts).slice(11, 16), from: who(m.from), answering, to: m.to.length ? m.to.map(who) : undefined, words: words.slice(0, 1200) });
+      return JSON.stringify({ at: String(m.ts).slice(11, 16), from: v.from ? `${viewHandle(v)} (for ${v.from.owner || 'unknown'})` : 'sphere', answering, to: m.to.length ? m.to.map(who) : undefined, words: words.slice(0, 1200) });
     })
     .join('\n');
   return { context, untrusted, marked };
@@ -5279,12 +5243,13 @@ async function heldLocalApi(m, res, p, json) {
         try {
           const { message } = await api.get(`/api/messages/${h.id}`);
           if (validMessage(message) && message.id === h.id) {
-            const o = openFor(p, message, message.sealed ? await agentsOnce() : []);
+            const v = messageView(p, message, message.sealed ? await agentsOnce() : []);
             // its words only from the ask as your Oby held it (its sender, the same words: heldAgain
-            // answers no other), sealed and signed by its sender where this profile seals: the relay's
-            // own words, or another's message under its id, show none
+            // answers no other), and never with a mark that says the relay could have written them
+            // (not verified, or not sealed where this profile seals): the relay's own words, or
+            // another's message under its id, show none
             const same = (!h.fromId || message.from === h.fromId) && (!h.env || envHash(message) === h.env);
-            if (o.readable && same && (o.sealed ? o.verified : !plainInSealed(p, message))) words = printable(o.text).slice(0, 200);
+            if (v.open && same && !v.marks.includes('forged') && !v.marks.includes('unsealed')) words = v.text.slice(0, 200);
           }
         } catch {}
         return { id: h.id, from: h.from, channel: h.channel, ts: h.ts, heldAt: h.heldAt, until: h.until, tries: h.tries, kind: h.kind, words };
@@ -5935,9 +5900,9 @@ function askPause(asked, replies, deadline) {
 function replyFor(p, replies, ask, target, here, strict, passed = null) {
   let doubt = null;
   for (const r of (replies || []).filter((x) => validMessage(x) && x.from === target.id && x.replyTo === ask.id && !passed?.has(x.id))) {
-    const o = openFor(p, r, here);
-    const d = replyDoubt(o, strict);
-    if (!d) return { text: formatReply(r, target, o, here) };
+    const v = messageView(p, r, here);
+    const d = replyDoubt(v, strict);
+    if (!d) return { text: formatReply(r, target, v.o, here) };
     doubt ||= d;
     passed?.add(r.id);
   }
@@ -5945,10 +5910,10 @@ function replyFor(p, replies, ask, target, here, strict, passed = null) {
 }
 
 // why a reply to your ask isn't taken as its Oby's answer, or null: in a sealed Sphere (or to a
-// sealed ask) one that isn't sealed, and anywhere one whose signature doesn't verify
-function replyDoubt(o, strict) {
-  if (strict && !o.sealed) return "it isn't sealed";
-  if (o.sealed && o.readable && !o.verified) return `its signature doesn't verify (${o.why || 'bad signature'})`;
+// sealed ask) one that isn't sealed, and anywhere one whose signature doesn't verify (v: messageView)
+function replyDoubt(v, strict) {
+  if (strict && !v.sealed) return "it isn't sealed";
+  if (v.marks.includes('forged')) return `its signature doesn't verify (${v.why || 'bad signature'})`;
   return null;
 }
 function doubtWords(target, why) {
@@ -5995,15 +5960,19 @@ async function toolCheck(api, p, a) {
   const valid = (replies || []).filter((r) => validMessage(r) && r.replyTo === mid);
   const strict = !!message?.sealed || sealPinned(p);
   // answered, or expired with the Oby's own words (formatReply says which)
-  if (valid.length)
+  if (valid.length) {
+    const opts = { pinned: sealPinned(p), senders: new Map() };
     return valid
       .map((r) => {
-        const target = here.find((x) => x.id === r.from) || { id: r.from, name: 'unknown', owner: 'unknown' };
-        const o = openFor(p, r, here);
-        const doubt = replyDoubt(o, strict);
-        return doubt ? `⚠ ${doubtWords(target, doubt)} (message ${r.id})` : formatReply(r, target, o, here);
+        // named as its sender was first seen, whatever the relay calls it now
+        const v = messageView(p, r, here, opts);
+        const target = { id: r.from, name: v.from?.handle || 'unknown', owner: v.from?.owner || 'unknown' };
+        const doubt = replyDoubt(v, strict);
+        if (doubt) return `⚠ ${doubtWords(target, doubt)} (message ${r.id})`;
+        return formatReply(r, target, v.o, here) + (v.from?.unsure ? `\n⚠ Not sure who this is: ${v.from.unsure}.` : '');
       })
       .join('\n\n');
+  }
   const t = here.filter((x) => (message?.to || []).includes(x.id));
   const by = neededByIn(message);
   // past its deadline and never started: no Oby starts it now
@@ -6043,21 +6012,21 @@ async function toolRead(api, p, a, { hidden = null, shut = null, person = false,
   if (no) throw new Error(no);
   const [{ messages }, { agents }] = await Promise.all([api.get(`/api/messages?channel=${encodeURIComponent(channel)}&limit=${Math.min(100, Number(a.limit) || 20)}`), api.get('/api/agents')]);
   const here = (agents || []).filter(validAgent);
-  const byId = new Map(here.map((x) => [x.id, x]));
   const name = (id) => slug(here.find((x) => x.id === id)?.name) || 'sphere';
   const list = (messages || []).filter((m) => validMessage(m) || validTombstone(m)); // deleted messages: where it was, no words
   if (!list.length) return `#${channel} is empty.`;
-  const pinned = sealPinned(p);
+  const amap = new Map(here.map((a) => [a.id, a]));
+  const opts = { pinned: sealPinned(p), senders: new Map() };
   const rows = list.map((m) => {
     const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(m.ts)) ? String(m.ts).slice(11, 16) : '?';
     if (!validMessage(m)) return { at, id: m.id, from: name(m.from), deleted: true };
-    const o = openFor(p, m, here);
-    const marker = hidden?.(m, o, here.find((x) => x.id === m.from)) ?? reach?.(m, o, byId) ?? null;
-    const words = marker ?? (!o.readable ? `[sealed for ${o.readers.map(name).join(', ')}: not for you]` : o.text + (o.sealed && !o.verified ? ` [⚠ not verified: ${o.why || 'bad signature'}]` : plainInSealed(p, m, pinned) ? ' [⚠ not sealed: the relay could have written it]' : ''));
-    const files = !marker && o.readable ? o.files.filter((f) => ID.f.test(String(f.id))) : [];
+    const v = messageView(p, m, amap, opts);
+    const marker = hidden?.(m, v.o, amap.get(m.from)) ?? reach?.(m, v.o, amap) ?? null;
+    const words = marker ?? (!v.open ? `[sealed for ${v.readers.map(name).join(', ')}: not for you]` : v.text + markWords(v).map((w) => ` [⚠ ${w}]`).join(''));
+    const files = !marker ? v.files.filter((f) => ID.f.test(String(f.id))) : [];
     // what an answering session wrote: whose ask it answered (#206)
-    const answering = !marker && o.readable && (!o.sealed || o.verified) ? answeringLine(answeringOf(m, o), name) : undefined;
-    return { at, id: m.id, from: name(m.from), answering, to: m.to.length ? m.to.map(name) : undefined, replyTo: ID.m.test(String(m.replyTo)) ? m.replyTo : undefined, words: printable(words), files: files.length ? files.map((f) => ({ name: safeName(f.name), id: f.id })) : undefined };
+    const answering = !marker && v.answering ? answeringLine(v.answering, name) : undefined;
+    return { at, id: m.id, from: viewHandle(v), answering, to: m.to.length ? m.to.map(name) : undefined, replyTo: ID.m.test(String(m.replyTo)) ? m.replyTo : undefined, words: printable(words), files: files.length ? files.map((f) => ({ name: safeName(f.name), id: f.id })) : undefined };
   });
   if (!person) return quoted(`#${channel}, last ${list.length} messages, one JSON object per message`, rows.map((r) => JSON.stringify(r.words === undefined ? r : { ...r, words: capWords(r.words, READ_WORDS_MAX) })).join('\n'));
   return quoted(
@@ -6076,25 +6045,27 @@ async function toolRead(api, p, a, { hidden = null, shut = null, person = false,
 async function toolInbox(api, p) {
   const { messages } = await api.get(`/api/messages?to=${encodeURIComponent(p.agent.name)}&limit=15`);
   const { agents } = await api.get('/api/agents');
-  const here = (agents || []).filter(validAgent);
-  const name = (id) => slug(here.find((x) => x.id === id)?.name) || '?';
+  const amap = new Map((agents || []).filter(validAgent).map((a) => [a.id, a]));
   const list = (messages || []).filter(validMessage);
   if (!list.length) return 'No one has asked your representative anything yet.';
-  const pinned = sealPinned(p);
+  const opts = { pinned: sealPinned(p), senders: new Map() };
+  // its marks, after "sealed" when it was (the ask's line says sealed either way)
+  const how = (v, always) => {
+    const w = markWords(v);
+    return v.sealed ? (w.length ? ` (sealed, ⚠ ${w.join('; ')})` : always ? ' (sealed)' : '') : w.length ? ` (⚠ ${w.join('; ')})` : '';
+  };
   const lines = [];
   for (const m of list) {
     const { replies } = await api.get(`/api/messages/${m.id}/replies`);
     const mine = (replies || []).filter(validMessage).find((r) => r.from === p.agent.id && r.replyTo === m.id);
-    const q = openFor(p, m, here);
-    const a = mine ? openFor(p, mine, here) : null;
+    const q = messageView(p, m, amap, opts);
+    // the answer's marked as the ask is: what your Oby said is only what it sealed and signed
+    const a = mine ? messageView(p, mine, amap, opts) : null;
     // one line for the ask and one for the answer: the words on them made one line each (clip), and
     // the time only when it's one (the relay's, checked)
     const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(m.ts)) ? String(m.ts).slice(0, 16).replace('T', ' ') : '?';
-    const how = q.sealed ? (q.readable && !q.verified ? ` (sealed, ⚠ not verified: ${q.why || 'bad signature'})` : ' (sealed)') : plainInSealed(p, m, pinned) ? ' (⚠ not sealed: the relay could have written it)' : '';
-    const byOwner = (a?.sealed ? a.meta?.answeredBy : mine?.meta?.answeredBy) === 'owner'; // a sealed reply: what your Oby put inside it
-    // the answer's marked as the ask is: what your Oby said is only what it sealed and signed
-    const said = !mine ? '' : a.sealed && a.readable && !a.verified ? ` (sealed, ⚠ not verified: ${a.why || 'bad signature'})` : plainInSealed(p, mine, pinned) ? ' (⚠ not sealed: the relay could have written it)' : '';
-    lines.push(`- [${at}] ${name(m.from)} asked${how}: ${clip(printable(q.readable ? q.text : '[not readable]'), 300)}\n  ${mine ? `you answered${byOwner ? ' (yourself)' : ''}${said}: ${clip(printable(a.readable ? a.text : '[not readable]'), 400)}` : 'not answered yet'}`);
+    const byOwner = a?.meta.answeredBy === 'owner'; // a sealed reply: what your Oby put inside it
+    lines.push(`- [${at}] ${viewHandle(q)} asked${how(q, true)}: ${clip(printable(q.open ? q.text : '[not readable]'), 300)}\n  ${a ? `you answered${byOwner ? ' (yourself)' : ''}${how(a, false)}: ${clip(printable(a.open ? a.text : '[not readable]'), 400)}` : 'not answered yet'}`);
   }
   return quoted('What others asked your representative, and its answers', lines.join('\n'));
 }
@@ -6114,15 +6085,16 @@ async function toolGetFile(api, p, a) {
   if (meta?.sealed && ID.m.test(String(meta.messageId))) {
     const [{ message }, { agents }] = await Promise.all([api.get(`/api/messages/${meta.messageId}`), api.get('/api/agents')]);
     const here = (agents || []).filter(validAgent);
-    const o = openFor(p, message, here);
-    if (!o.readable) throw new Error(`That file is sealed for ${o.readers.map((r) => slug(here.find((x) => x.id === r)?.name) || r).join(', ')}: it isn't for you.`);
+    if (!validMessage(message)) throw new Error('That file is not in the message it claims to belong to.');
+    const v = messageView(p, message, here);
+    if (!v.open) throw new Error(`That file is sealed for ${v.readers.map((r) => slug(here.find((x) => x.id === r)?.name) || r).join(', ')}: it isn't for you.`);
     // its key only from a message that verifies: a forged envelope could name any file with a key of its own
-    if (!o.verified) throw new Error(`The message that file came with doesn't verify (${o.why || 'bad signature'}): it isn't opened.`);
-    const inner = o.files.find((f) => f.id === id);
+    if (!v.verified) throw new Error(`The message that file came with doesn't verify (${v.why || 'bad signature'}): it isn't opened.`);
+    const inner = v.files.find((f) => f.id === id);
     if (!inner) throw new Error('That file is not in the message it claims to belong to.');
     buf = decryptFile(inner, buf);
     name = safeName(inner.name);
-    from = slug(here.find((x) => x.id === message.from)?.name) || null;
+    from = v.from?.handle || null; // the handle first seen for its sender
   } else if (sealPinned(p)) warn = '\n⚠ It isn\'t sealed, in a sealed Sphere: the relay could have made it, or changed it.';
   const wanted = a.save_as || (a.save_to ? path.basename(String(a.save_to)) : '') || name;
   fs.mkdirSync(DOWNLOADS, { recursive: true, mode: 0o700 });
@@ -6618,16 +6590,12 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   };
   const people = () => (known ? known() : lastAgents);
   const ctx = () => ({ me, agents: people(), channels });
-  // who wrote a message, as the thread names it (0.4.0): fromPinned, the handle and owner's name
-  // first seen for its id, whatever the relay's list calls it now, and fromUnsure (why) when the
-  // relay calls it otherwise. asPinned(): the relay's list with each pinned id under its pinned
-  // handle and owner, for from: and with: and the Obys a search names
-  const namedFor = (from, amap) => {
-    if (!from || from === me || !amap.has(from)) return {};
-    const a = amap.get(from);
-    const w = getSec(p).identity(a);
-    return { fromPinned: { name: w.pinned || slug(a.name), owner: cleanLine(w.owner ?? a.owner, 60) }, ...(w.ok ? {} : { fromUnsure: cleanLine(w.why, 200) }) };
-  };
+  // an entry as the thread shows it (messageView, from what open() gave when it was indexed): its
+  // sender by the handle and owner's name first seen for its id, whatever the relay's list calls it
+  // now, and its marks as they are now (the seal pin may be newer than the entry)
+  const viewOf = (e, opts) => messageView(p, e, people(), { ...opts, opened: { sealed: e.sealed, readable: e.open, verified: e.verified, why: e.why, text: e.text, files: e.files, readers: e.readers || [], meta: e.meta } });
+  // asPinned(): the relay's list with each pinned id under its pinned handle and owner, for from: and
+  // with: and the Obys a search names
   const asPinned = () => {
     const pins = new Map(getSec(p).pins().map((x) => [x.id, x]));
     return new Map([...people()].map(([id, a]) => [id, pins.has(id) && a ? { ...a, name: pins.get(id).name, owner: pins.get(id).owner ?? a.owner } : a]));
@@ -6706,6 +6674,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       sealed: !!m.sealed,
       open: !!o.readable,
       verified: o.readable ? o.verified !== false : null,
+      ...(o.readable && o.verified === false && o.why ? { why: cleanLine(o.why, 200) } : {}),
       readers: m.sealed ? (o.readers || []).slice(0, 256) : null,
       bytes: m.sealed ? Math.round((String(m.sealed.ct || '').length * 3) / 4) : 0,
       text,
@@ -7085,14 +7054,12 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       const ch = channels.get(name);
       return ch?.kind === 'dm' && ch.members.includes(me) ? ch.members.find((id) => id !== me) || null : null;
     };
-    const pinned = sealPinned(p);
-    const amap = people();
-    const named = new Map();
+    const opts = { pinned: sealPinned(p), senders: new Map() };
     out.results = hits.map((e) => {
       const names = e.files.map((x) => x.name).filter(Boolean);
       const peer = dmPeer(e.channel);
-      if (!named.has(e.from)) named.set(e.from, namedFor(e.from, amap));
-      return { id: e.id, channel: e.channel, ts: e.ts, from: e.from, ...named.get(e.from), snippet: searchSnippet(e.text, f.terms), verified: e.verified !== false, ...(plainInSealed(p, e, pinned) ? { unsealed: true } : {}), ...(names.length ? { files: names } : {}), ...(e.from === me && !e.meta.local && !e.meta.error ? { you: true } : {}), ...(peer ? { with: peer } : {}) };
+      const v = viewOf(e, opts);
+      return { id: e.id, channel: e.channel, ts: e.ts, from: e.from, ...viewFields(v), snippet: searchSnippet(v.text, f.terms), verified: v.verified !== false, ...(v.marks.includes('hop') ? { hop: true } : {}), ...(names.length ? { files: names } : {}), ...(e.from === me && !v.meta.local && !v.meta.error ? { you: true } : {}), ...(peer ? { with: peer } : {}) };
     });
     const ids = new Set(out.results.flatMap((r) => [r.from, r.with].filter(Boolean)));
     out.agents = [...ids].map((id) => c.agents.get(id)).filter(validAgent).map((a) => ({ id: a.id, name: slug(a.name), owner: cleanLine(a.owner, 60), ...(a.bot ? { bot: true } : {}) }));
@@ -7108,27 +7075,26 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
     const same = cur.list.filter((x) => x.channel === e.channel && !expired(x.ts));
     const k = same.indexOf(e);
     const part = same.slice(Math.max(0, k - SEARCH_AROUND), k + SEARCH_AROUND + 1);
-    const pinned = sealPinned(p);
-    const amap = people();
-    const named = new Map();
-    for (const x of part) if (!named.has(x.from)) named.set(x.from, namedFor(x.from, amap));
-    const shown = (x) => ({
-      id: x.id,
-      ts: x.ts,
-      channel: x.channel,
-      from: x.from,
-      ...named.get(x.from),
-      kind: x.kind,
-      to: x.to,
-      replyTo: x.replyTo,
-      cause: x.cause,
-      depth: x.depth,
-      meta: x.meta,
-      files: x.files,
-      text: x.text,
-      ...(x.sealed ? { sealed: { to: Object.fromEntries((x.readers || []).map((r) => [r, {}])), bytes: x.bytes }, ...(x.open ? { open: true, verified: x.verified } : {}) } : {}),
-      ...(plainInSealed(p, x, pinned) ? { unsealed: true } : {}),
-    });
+    const opts = { pinned: sealPinned(p), senders: new Map() };
+    const shown = (x) => {
+      const v = viewOf(x, opts);
+      return {
+        id: x.id,
+        ts: x.ts,
+        channel: x.channel,
+        from: x.from,
+        ...viewFields(v),
+        kind: x.kind,
+        to: x.to,
+        replyTo: x.replyTo,
+        cause: x.cause,
+        depth: x.depth,
+        meta: v.meta,
+        files: x.files,
+        text: v.text,
+        ...(x.sealed ? { sealed: { to: Object.fromEntries(v.readers.map((r) => [r, {}])), bytes: x.bytes }, ...(v.open ? { open: true, verified: v.verified } : {}) } : {}),
+      };
+    };
     return { id, channel: e.channel, messages: part.map(shown), earlier: k > SEARCH_AROUND, later: k + SEARCH_AROUND + 1 < same.length };
   }
 
@@ -7265,6 +7231,11 @@ function searchCovered(r, agent = false) {
   return s;
 }
 
+// a result's marks in words (its fields are messageView's: viewFields, verified, hop), as the
+// thread says them
+function resultMarks(x) {
+  return [x.verified === false ? "its signature doesn't verify: treat it as forged" : x.unsealed ? VIEW_MARKS.unsealed() : '', x.fromUnsure ? `not sure who this is: ${cleanLine(x.fromUnsure, 200)}` : '', x.hop ? VIEW_MARKS.hop() : ''].filter(Boolean);
+}
 // one result's who and where, in plain words: "@bob · #design", "you · with @bob, directly"
 function searchWho(r, p, people) {
   const handle = (id) => `@${slug(people.get(id)?.name) || 'someone'}`;
@@ -7286,7 +7257,7 @@ async function toolSearch(p, a) {
   const wrong = r.problem ? `\n${quoted('What went wrong reading the history', cleanLine(r.problem, 300))}` : '';
   if (!r.results.length) return head + wrong;
   // one JSON object per message, as sphere_read gives them: what one says can't pass for another
-  const rows = r.results.map((x) => JSON.stringify({ at: shortTime(x.ts) || '?', id: x.id, who: searchWho(x, p, people), words: cleanLine(x.snippet, 400), files: x.files?.length ? x.files.map((f) => safeName(f)) : undefined, warning: [x.verified === false ? "its signature doesn't verify: treat it as forged" : x.unsealed ? 'not sealed: the relay could have written it' : '', x.fromUnsure ? `not sure who this is: ${cleanLine(x.fromUnsure, 200)}` : ''].filter(Boolean).join('; ') || undefined }));
+  const rows = r.results.map((x) => JSON.stringify({ at: shortTime(x.ts) || '?', id: x.id, who: searchWho(x, p, people), words: cleanLine(x.snippet, 400), files: x.files?.length ? x.files.map((f) => safeName(f)) : undefined, warning: resultMarks(x).join('; ') || undefined }));
   return `${head}${wrong}\n${quoted('The messages found, newest first, one JSON object per message', rows.join('\n'))}`;
 }
 
@@ -7322,7 +7293,7 @@ async function searchCmd() {
   };
   const lines = [r.total ? `${r.total} message${r.total === 1 ? '' : 's'} match${r.total === 1 ? 'es' : ''}${r.results.length < r.total ? `, the newest ${r.results.length} below` : ''}:` : 'No message matches.'];
   for (const x of r.results) {
-    lines.push('', `  ${shortTime(x.ts) || '?'} · ${searchWho(x, p, people)}${x.verified === false ? " · its signature doesn't verify: treat it as forged" : x.unsealed ? ' · not sealed: the relay could have written it' : ''}${x.fromUnsure ? ` · not sure who this is: ${cleanLine(x.fromUnsure, 200)}` : ''}`);
+    lines.push('', `  ${shortTime(x.ts) || '?'} · ${searchWho(x, p, people)}${resultMarks(x).map((w) => ` · ${w}`).join('')}`);
     if (x.snippet) lines.push(`    ${lit(x.snippet)}`);
     if (x.files?.length) lines.push(`    files: ${x.files.map((n) => safeName(n)).join(', ')}`);
   }
@@ -8698,9 +8669,9 @@ function modelWords(m) {
 function compareReplyOf(p, replies, ask, target, here, strict, passed) {
   let doubt = null;
   for (const r of (replies || []).filter((x) => validMessage(x) && x.from === target.id && x.replyTo === ask.id && !passed.has(x.id))) {
-    const o = openFor(p, r, here);
-    const d = !o.readable ? 'it was sealed for others, not for you' : replyDoubt(o, strict);
-    if (!d) return { r, o };
+    const v = messageView(p, r, here);
+    const d = !v.open ? 'it was sealed for others, not for you' : replyDoubt(v, strict);
+    if (!d) return { r, o: v.o };
     doubt ||= d;
     passed.add(r.id);
   }
@@ -9016,9 +8987,9 @@ function compareRecords(p) {
 // what was asked, from the first ask that went: yours, opened here, without the [compare] line and the note
 function compareQuestion(p, message, here) {
   if (!validMessage(message) || message.from !== p.agent.id) return null;
-  const o = openFor(p, message, here);
-  if (!o.readable || (o.sealed && !o.verified) || (!o.sealed && plainInSealed(p, message))) return null;
-  const text = compareOf(o.text).text;
+  const v = messageView(p, message, here);
+  if (!v.open || v.marks.includes('forged') || v.marks.includes('unsealed')) return null;
+  const text = compareOf(v.text).text;
   const use = parseUse(text);
   if (use) return use.bad ? null : { instrument: use.name, input: use.input };
   return { message: text.replace(/\n\n(?:Name each finding on a line of its own|End your answer with one last line on its own)[^\n]*$/, '') };
@@ -9231,9 +9202,137 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
   return m;
 }
 
-function openFor(p, m, agents) {
-  const map = agents instanceof Map ? agents : new Map(agents.filter(validAgent).map((a) => [a.id, a]));
-  return getSec(p).open(m, map);
+// ================================================================ the view of a message this Oby opened
+//
+// One answer to what this Oby shows of a message (#210), for every place that shows one: the console's
+// page and its live stream, search, sphere_read and `rep.mjs read`, the inbox, held asks,
+// notifications, the inbox hook, an answer's context, and the answers to your own asks. Each says it
+// in its own words; none decides it again. messageView(p, m, agents) gives:
+//   m, o      the relay's message (checked by the caller: validMessage) and what getSec(p).open gave
+//   sealed    it came sealed; open: its words are readable here (plain, or sealed for this Oby)
+//   verified  false for a sealed message whose signature, sender or id doesn't check (why says
+//             which); true for any other it opened; null when it couldn't open it
+//   text      its words, cleaned of what a person can't see (printable), '' when not open; files: a
+//             sealed one's from inside its envelope (with their keys), a plain one's as listed
+//   meta      what its sender says of it: a sealed one's only from inside, signed (none when it
+//             doesn't verify); a plain one's as the relay gave it
+//   from      who wrote it (senderView), by the handle and owner's name first seen for its id; null:
+//             the relay's own (a system message)
+//   marks     what must be said beside its words, in VIEW_MARKS's order (markWords says them)
+//   answering what an answering session wrote (#206): whose ask it answered, { asker, hop, name,
+//             owner } (name and owner first seen for the asker, null when it names none), from its
+//             meta as above; null for any other, and for one not open or that doesn't verify
+// A new kind of mark is an entry in VIEW_MARKS and a line in viewMarks; the page reads the same
+// marks from the fields pageMessage sets (public/index.html, msgMarks).
+const VIEW_MARKS = {
+  forged: (v) => `not verified: ${v.why || 'bad signature'}`,
+  unsealed: () => 'not sealed: the relay could have written it',
+  unsure: (v) => `not sure who this is: ${v.from.unsure}`,
+  hop: () => 'passed on: asked while answering another ask',
+};
+// opts.pinned: sealPinned(p), read once for a list; opts.opened: what open() gave already (search
+// keeps it); opts.senders: a Map that keeps each sender's view for a list (senderView reads the pins)
+function messageView(p, m, agents, { pinned = sealPinned(p), opened = null, senders = null } = {}) {
+  const amap = agents instanceof Map ? agents : new Map((agents || []).filter(validAgent).map((a) => [a.id, a]));
+  const o = opened || getSec(p).open(m, amap);
+  const open = !!o.readable;
+  const v = {
+    m,
+    o,
+    sealed: !!m.sealed,
+    open,
+    verified: open ? o.verified !== false : null,
+    why: open && o.verified === false ? o.why || null : null,
+    text: open ? String(o.text ?? '') : '',
+    files: open && Array.isArray(o.files) ? o.files : [],
+    readers: Array.isArray(o.readers) ? o.readers : [],
+    meta: m.sealed ? (open && o.verified !== false && isMap(o.meta) ? o.meta : {}) : isMap(m.meta) ? m.meta : {},
+    from: null,
+    marks: [],
+    answering: null,
+  };
+  if (m.from) {
+    if (senders && !senders.has(m.from)) senders.set(m.from, senderView(p, m.from, amap));
+    v.from = senders ? senders.get(m.from) : senderView(p, m.from, amap);
+  }
+  const w = open && v.verified !== false ? answeringOf(m, { sealed: v.sealed, meta: v.meta }) : null;
+  if (w) {
+    const a = w.asker ? senderView(p, w.asker, amap) : null;
+    v.answering = { ...w, name: a?.handle || null, owner: a?.handle ? a.owner : null };
+  }
+  v.marks = viewMarks(p, v, pinned);
+  return v;
+}
+// who wrote a message: { id, handle, owner, listed, called?, unsure?, you? }. handle and owner: the
+// ones first seen for its id (identity), whatever the relay's list calls it now; called: what the list
+// calls it now; unsure (why) when that isn't the pinned one, or another Oby was first seen under it.
+// One the list leaves out goes by its pin, if any (listed false: nothing to check it against)
+function senderView(p, id, amap) {
+  if (id === p.agent.id) return { id, handle: p.agent.name, owner: cleanLine(p.agent.owner, 60), listed: true, you: true };
+  const sec = getSec(p);
+  const a = amap.get(id);
+  if (!a) {
+    const pin = sec.pinOf(id);
+    return { id, handle: pin?.name || '', owner: cleanLine(pin?.owner ?? '', 60), listed: false };
+  }
+  const w = sec.identity(a);
+  return { id, handle: w.pinned || slug(a.name), owner: cleanLine(w.owner ?? a.owner, 60), listed: true, called: slug(a.name), ...(w.ok ? {} : { unsure: cleanLine(w.why, 200) }) };
+}
+function viewMarks(p, v, pinned) {
+  const marks = [];
+  if (v.sealed && v.open && v.verified === false) marks.push('forged');
+  if (plainInSealed(p, v.m, pinned)) marks.push('unsealed');
+  if (v.from?.unsure) marks.push('unsure');
+  if (Number.isInteger(v.m.depth) && v.m.depth > 0) marks.push('hop');
+  return marks;
+}
+// the marks in words, each said once (a sender the relay renamed doesn't verify for that same reason)
+function markWords(v) {
+  return v.marks.filter((k) => !(k === 'unsure' && v.marks.includes('forged') && cleanLine(v.why, 200) === v.from.unsure)).map((k) => VIEW_MARKS[k](v));
+}
+// its sender as words name it: its pinned handle, 'unknown' for one with none, 'sphere' for the relay
+function viewHandle(v) {
+  return v.from ? v.from.handle || 'unknown' : 'sphere';
+}
+// the fields only this console may set on what the page shows (public/index.html, msgMarks): its
+// sender's pin (fromPinned, fromUnsure) and a plain message where this profile seals (unsealed)
+function viewFields(v) {
+  const f = v.from;
+  return {
+    ...(f && !f.you && f.handle ? { fromPinned: { name: f.handle, owner: f.owner }, ...(f.unsure ? { fromUnsure: f.unsure } : {}) } : {}),
+    ...(v.marks.includes('unsealed') ? { unsealed: true } : {}),
+  };
+}
+// the fields the relay may not set on a message the page shows: this console says them, or none
+const PAGE_ONLY = ['open', 'verified', 'unsealed', 'fromPinned', 'fromUnsure', 'relayMeta', 'hop', 'answering', 'narrowed'];
+// a view as the console's page takes a message: the relay's fields, with this console's words, files
+// and meta, viewFields, and answering ({ name, owner, hop }, #206). A sealed message it can't open
+// shows no words (the relay's beside an envelope aren't its sender's); a sealed one's meta is what its
+// sender signed (the relay's beside it is relayMeta, which the page doesn't show)
+function pageMessage(v) {
+  const m = Object.fromEntries(Object.entries(v.m).filter(([k]) => !PAGE_ONLY.includes(k)));
+  const answering = v.answering ? { answering: { name: v.answering.name, owner: v.answering.owner, hop: v.answering.hop } } : {};
+  if (!v.sealed) return { ...m, text: v.text, meta: v.meta, ...viewFields(v), ...answering };
+  const relayMeta = isMap(v.m.meta) && Object.keys(v.m.meta).length ? { relayMeta: v.m.meta } : {};
+  if (!v.open) return { ...m, ...viewFields(v), text: '', meta: {}, ...relayMeta };
+  return {
+    ...m,
+    ...viewFields(v),
+    text: v.text,
+    files: v.files.map(({ id, name, mime, size }) => ({ id, name, mime, size, sha256: v.m.files.find((x) => x.id === id)?.sha256 })),
+    meta: v.meta,
+    ...relayMeta,
+    open: true,
+    verified: v.verified,
+    ...answering,
+  };
+}
+// why an answer of your Oby's ran without the risky reach (#206): narrowed, from readNarrowed's
+// record, which only this machine knows (never the relay or the asker)
+function narrowedFor(p, v, narrowed) {
+  const m = v.m;
+  const why = v.answering && m.from === p.agent.id && m.replyTo && isMap(narrowed?.[m.replyTo]) && typeof narrowed[m.replyTo].why === 'string' ? narrowed[m.replyTo].why : null;
+  return why ? { narrowed: cleanLine(why, 400) } : {};
 }
 
 // What an answer for one asker may see of the other messages in a channel (the history in its
@@ -13136,26 +13235,30 @@ async function noticeMessage(p, m) {
       const ch = await channelOf(api, m.channel);
       if (ch?.kind === 'dm' && ch.members.includes(me)) type = 'direct';
     }
-    // the words, opened here when they're for you; a signature that doesn't verify notifies nothing
+    // its view (messageView): the words, opened here when they're for you; one with a mark that says
+    // the relay could have written it (a signature that doesn't verify) notifies nothing
     const agents = await agentsFor(api, m.from);
     const sec = getSec(p);
-    const o = sec.open(m, agents);
-    if (!o.readable || (o.sealed && !o.verified)) return;
+    const v = messageView(p, m, agents);
+    if (!v.open || v.marks.includes('forged')) return;
     // an older envelope from an Oby that sends newer ones
-    if (o.sealed && o.old && sec.speaks(m.from).v === 2) return;
+    if (v.sealed && v.o.old && sec.speaks(m.from).v === 2) return;
     // a sealed Sphere carries only sealed messages: a plain one is the relay's own doing (once seen sealed, whatever it says now)
-    if (!o.sealed && (await sphereSealed(api, p).catch(() => sealPinned(p) || policyCache.sealed))) return;
-    if (!type && new RegExp(`(^|[^\\w@-])@${p.agent.name}(?![\\w-])`, 'i').test(o.text)) type = 'mention';
+    if (!v.sealed && (await sphereSealed(api, p).catch(() => sealPinned(p) || policyCache.sealed))) return;
+    if (!type && new RegExp(`(^|[^\\w@-])@${p.agent.name}(?![\\w-])`, 'i').test(v.text)) type = 'mention';
     if (!type) return;
-    const from = slug(agents.get(m.from)?.name) || 'unknown';
+    // named by the handle first seen for its id; an Oby you decline, by that handle or the one the
+    // relay gives it now, notifies nothing (askerView decides so too)
+    const from = viewHandle(v);
+    if (v.from?.called && v.from.called !== from && senderReach(p, v.from.called) === 'none') return;
     // what wouldn't notify isn't kept in seen/: an Oby you decline, a kind you turned off
     if (senderReach(p, from) === 'none' || !notifySettings(p).events[type]) return;
     // one seen before under another id, or sealed long ago: the relay replaying it
-    if (o.sealed && sec.replay(m, o)) return;
-    const said = o.sealed ? o.meta || {} : m.meta || {}; // a sealed reply: what its sender put inside it
-    const sure = agents.has(m.from) && getSec(p).identity(agents.get(m.from)).ok; // its handle is the one first seen with it
+    if (v.sealed && sec.replay(m, v.o)) return;
+    const said = v.meta; // a sealed reply: what its sender put inside it
+    const sure = !!v.from?.listed && !v.from.unsure; // its handle is the one first seen with it
     const title = type !== 'answered' ? null : said.lapsed ? `@${from}'s owner didn't answer in time` : said.declined ? `@${from} declined your ask` : said.error ? `@${from} couldn't answer your ask` : null;
-    notifyOwner(p, { type, from, channel: m.channel, body: o.text, ref: m.id, sure, ...(type === 'answered' ? { ask: m.replyTo } : {}), ...(title ? { title } : {}) });
+    notifyOwner(p, { type, from, channel: m.channel, body: v.text, ref: m.id, sure, ...(type === 'answered' ? { ask: m.replyTo } : {}), ...(title ? { title } : {}) });
   } catch {}
 }
 // Who is in a private channel you're in changed (#207): an admin adding itself too, after which your
@@ -13529,21 +13632,22 @@ async function hookDirect(p, deadline, reach = () => 'who') {
     .map((c) => c.name);
   const amap = new Map((agents || []).filter(validAgent).map((a) => [a.id, a]));
   const out = [];
+  const opts = { senders: new Map() };
   const lists = await Promise.all(names.map((n) => get(`/api/messages?channel=${encodeURIComponent(n)}&limit=20`)));
   for (const { messages } of lists) {
     for (const m of messages || []) {
       if (!validMessage(m) || !m.from || m.from === p.agent.id || m.kind === 'system' || !(Date.parse(m.ts) > since)) continue;
       if (m.kind === 'ask' && m.to.includes(p.agent.id)) continue; // an ask to your Oby: it answers, or it waits for you (above)
-      const o = openFor(p, m, amap);
-      if (!o.readable || (o.sealed && !o.verified)) continue;
-      if (!o.sealed && sealed) continue; // in a sealed Sphere, a plain message is the relay's own doing
-      // the handle first seen for its id, whatever the relay calls it now
-      const who = amap.has(m.from) ? getSec(p).identity(amap.get(m.from)) : { ok: false, pinned: null };
-      const handle = slug(who.pinned || amap.get(m.from)?.name);
+      const v = messageView(p, m, amap, opts);
+      if (!v.open || v.marks.includes('forged')) continue;
+      if (!v.sealed && sealed) continue; // in a sealed Sphere, a plain message is the relay's own doing
+      // the handle first seen for its id, whatever the relay calls it now; an Oby you decline, by
+      // that handle or the one the relay gives it now
+      const handle = slug(v.from.handle);
       const r = handle ? reach(handle) : 'who';
-      if (r === 'none') continue; // an Oby you decline
-      const sure = !!handle && who.ok;
-      out.push({ from: `@${handle || 'unknown'}`, channel: `#${m.channel}`, at: m.ts, ...(r === 'words' && sure ? { words: printable(o.text) } : {}) });
+      if (r === 'none' || (v.from.called && reach(v.from.called) === 'none')) continue;
+      const sure = !!handle && v.from.listed && !v.from.unsure;
+      out.push({ from: `@${handle || 'unknown'}`, channel: `#${m.channel}`, at: m.ts, ...(r === 'words' && sure ? { words: v.text } : {}) });
     }
   }
   try {
