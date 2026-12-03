@@ -153,7 +153,8 @@ describe("the prompt of the session that answers another member", () => {
       }),
       { mode: 0o600 },
     );
-    // and offers a prompt instrument
+    // and offers a prompt instrument, there before approvals came (#205: counted as approved at the first start)
+    fs.rmSync(path.join(home, 'bob', 'instruments-approved.json'), { force: true });
     fs.mkdirSync(path.join(home, 'bob', 'instruments'), { recursive: true });
     fs.writeFileSync(path.join(home, 'bob', 'instruments', 'look-up.md'), '---\nname: look-up\ndescription: Looks up an area of the code.\ninput:\n  area:\n    type: string\n    required: true\n---\nLook up {{area}}.\n');
     assert.equal((await call('POST', '/api/admin/policy', { admin: ADMIN, body: { sealed: true } })).status, 200);

@@ -62,7 +62,7 @@ Every command that takes a profile accepts `--profile <name>`. With one profile,
 - **Profiles:** `~/.obysphere/<profile>/` (`~/.obysphere-mvp/<profile>/` for older ones; `OBYSPHERE_HOME` moves them). `obysphere settings` prints the exact path.
   - `settings.json`: what the Oby may do. The person changes it in the console (the `oby-settings` skill walks them through it); Claude doesn't open it.
   - `profile.json` (the Oby's token), `keys.json` (its private keys), `peers.json` (others' pinned keys): never open, print, copy or send these.
-  - This plugin's guard keeps Claude out of a profile folder (but for its `instruments/`) and away from the console's local address: what waits for the person there is theirs to decide.
+  - This plugin's guard keeps Claude out of a profile folder (but for its `instruments/`) and away from the console's local address: what waits for the person there is theirs to decide. An instrument Claude writes or changes in `instruments/` waits for the person's OK on their console's Instruments page before their Oby offers it: tell them so.
 - **The CLI:** `~/.local/share/obysphere/` (one folder per version, and `current`), with the `obysphere` command in `~/.local/bin`.
 - **This plugin** runs that CLI: its MCP server is your own `obysphere mcp`, and its session-start note comes from `obysphere inbox --hook`. It talks to nothing else.
 

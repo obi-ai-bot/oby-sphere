@@ -581,6 +581,8 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .inst-more dt { color: var(--muted); }
 .inst-more dd { margin: 0; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
 .inst-more .mono { color: var(--item); }
+.inst-more .inst-file { margin: 0 0 2px; max-height: 260px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.inst-more .note { margin-top: 6px; }
 .inst-who { display: inline-flex; align-items: center; gap: 6px; }
 .inst-make-button { height: 26px; padding: 0 10px 0 8px; display: inline-flex; align-items: center; gap: 6px; border-radius: var(--radius-pill); border: 1px solid var(--line); color: var(--text); font-size: var(--text-sm); transition: color var(--fade), background-color var(--fade), border-color var(--fade); }
 .inst-make-button:hover, .inst-make-button[aria-expanded="true"] { color: var(--ink); background: var(--active); border-color: transparent; }
@@ -3571,7 +3573,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // ---------------------------------------------------------------- Instruments: built in, offered by members, yours
   // Three lists of rows; a row opens on click to show its details. What's open (and what had the
   // keyboard) is kept across the page's re-renders, which come every few seconds with new numbers.
-  const INST = { open: new Set(), make: false, makeNew: false, focus: null };
+  const INST = { open: new Set(), make: false, makeNew: false, focus: null, approveError: null };
   // the built-in ones in a person's words, most used first (their descriptions are written for agents)
   const INST_PLAIN = {
     sphere_ask: 'Ask someone’s Oby, and wait for its answer.',
@@ -3691,6 +3693,25 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const HOW = { command: 'Runs a program on this computer. It waits for your OK unless you trust the Oby that asks.', prompt: 'Your Oby answers it, under your settings.' };
     const rows = (L?.instruments || []).filter((x) => x && typeof x.name === 'string').map((x) => {
       const desc = String(x.description || '');
+      // new or changed since you approved it (#205): its file and what it runs, then your OK
+      const w = x.ok && x.approved === false && x.waiting && typeof x.waiting === 'object' && /^[0-9a-f]{64}$/.test(String(x.waiting.hash)) ? x.waiting : null;
+      if (w) {
+        const code = (t, label) => `<pre class="ss-code inst-file" tabindex="0" role="region" aria-label="${esc(`${x.name}: ${label}`)}">${esc(String(t))}</pre>`;
+        const files = (Array.isArray(w.files) ? w.files : []).filter((f) => f && typeof f.name === 'string');
+        const err = INST.approveError?.name === x.name ? INST.approveError.text : '';
+        return instRow(`y:${x.name}`, {
+          name: x.name,
+          line: w.change === 'changed' ? 'Changed since you approved it. Not offered until you approve it again.' : 'New. Not offered until you approve it.',
+          meta: 'Waits for your OK',
+          more: [
+            ['Why', esc(`Your Oby offers an instrument, and runs it when someone uses it, only as you approved it. ${w.change === 'changed' ? 'This one changed since.' : 'This one is new.'} Anything that can write in your instruments folder can make one, a Claude Code session steered by someone’s words included: read it before you approve it.`)],
+            ['Its file', code(w.definition ?? '', 'its file')],
+            ...(Array.isArray(w.command) ? [['Runs', `<span class="mono">${esc(w.command.map(String).join(' '))}</span>${w.folder ? ` in <span class="mono">${esc(String(w.folder))}</span>` : ''}`]] : []),
+            ...files.map((f) => [f.name, typeof f.text === 'string' ? code(f.text, f.name) : esc(Number.isFinite(f.size) ? `${size(f.size)}: open it to read it before you approve.` : 'It isn’t there.')]),
+            ['Your OK', `<button class="set-button sm" type="button" data-inst-approve="${esc(x.name)}" data-inst-hash="${esc(w.hash)}" data-inst-f="approve:${esc(x.name)}">Approve ${esc(x.name)}</button>${err ? `<p class="note is-problem" role="alert">${esc(err)}</p>` : ''}`],
+          ],
+        });
+      }
       const more = [
         ...(x.ok && desc.trim() !== firstSentence(desc).trim() ? [['What it does', esc(desc)]] : []),
         ...(declared.get(x.name)?.inputSchema ? [['Inputs', `<span class="mono">${esc(instInputs(declared.get(x.name).inputSchema))}</span>`]] : []),
@@ -3736,6 +3757,23 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     }));
     const make = el.querySelector('[data-inst-make]');
     if (make) make.onclick = () => { INST.make = !INST.make; INST.makeNew = INST.make; renderPage(false); };
+    // your OK for one that waits, as this page showed it (its hash): one that changed since is shown again
+    el.querySelectorAll('[data-inst-approve]').forEach((b) => (b.onclick = async () => {
+      const name = b.dataset.instApprove;
+      b.disabled = true;
+      try {
+        S.localInstruments = await local('POST', '/local/instruments/approve', { name, hash: b.dataset.instHash });
+        localInstrumentsAt = Date.now();
+        INST.approveError = null;
+        a11ySay('note', `${name} approved: your Oby offers it`);
+      } catch (e) {
+        INST.approveError = { name, text: e.message };
+        localInstrumentsAt = 0;
+        try { S.localInstruments = await local('GET', '/local/instruments'); } catch {}
+      }
+      INST.focus = null;
+      renderPage(false);
+    }));
     INST.makeNew = false; // it comes in once, when opened: not again at every re-render
     // a re-render keeps the keyboard where it was
     if (INST.focus) [...el.querySelectorAll('[data-inst-f]')].find((b) => b.dataset.instF === INST.focus)?.focus({ preventScroll: true });

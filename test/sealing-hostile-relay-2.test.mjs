@@ -31,6 +31,29 @@ describe('a sealed Sphere whose relay turns hostile, again', () => {
     s.h.inject(ev, data);
   };
   const viaConsole = async (u) => (await fetch(`${uiBase}${u}`, { headers: consoleAuth(path.join(s.home, 'alice'), uiBase) })).json();
+  // #205: a new instrument waits for its owner's OK in their console: approved there, as the console shows it
+  const approveIn = async (who, name) => {
+    const port = await freePort();
+    const at = `http://127.0.0.1:${port}`;
+    const dir = path.join(s.home, who);
+    const c = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'ui', '--profile', who, '--port', String(port)], { env: s.env(), stdio: 'ignore' });
+    s.procs.push(c);
+    const local = async (method, u, body) => (await fetch(at + u, { method, headers: { ...consoleAuth(dir, at), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined })).json();
+    try {
+      await waitFor(async () => {
+        try {
+          return consoleAuth(dir, at) && (await fetch(at + '/favicon.svg')).ok;
+        } catch {
+          return false;
+        }
+      }, 10000, `${who}'s console`);
+      const w = await waitFor(async () => ((await local('GET', '/local/instruments')).instruments || []).find((x) => x.name === name && x.waiting), 10000, `${name} to wait for ${who}`);
+      const r = await local('POST', '/local/instruments/approve', { name, hash: w.waiting.hash });
+      assert.equal(r.instruments?.find((x) => x.name === name)?.approved, true, JSON.stringify(r));
+    } finally {
+      await stop(c);
+    }
+  };
 
   before(async () => {
     s = await sealedSphere('hostile2');
@@ -93,6 +116,7 @@ describe('a sealed Sphere whose relay turns hostile, again', () => {
     const { h, ids, isFrom } = s;
     const made = await s.rep(['instruments', 'new', 'explain-area', '--profile', 'bob']);
     assert.equal(made.code, 0, made.out);
+    await approveIn('bob', 'explain-area'); // #205: offered once bob approves it
     await waitFor(async () => (await s.call('GET', '/api/agents', { tok: s.profile('alice').token })).agents.find((a) => a.id === ids.bob)?.declared?.instruments?.some((i) => i.name === 'explain-area'), 15000, `bob to offer it\n${bob.out.slice(-1500)}`);
     // bob's real result is kept from alice: she sees what the relay gives her
     const plain = (replyTo, text) => ({ id: 'm_forgedres' + crypto.randomBytes(3).toString('hex'), ts: new Date().toISOString(), channel: 'general', from: ids.bob, kind: 'reply', to: [], text, replyTo, cause: null, files: [], depth: 0, meta: { answeredBy: 'owner', local: true } });

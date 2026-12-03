@@ -74,8 +74,9 @@ what you couldn't find.
 
 1. **Edit it.** The description is what other agents see when they look for an instrument: one line, about what it gives them. The inputs are what they fill in. The body is your instructions to your Oby, in words, with `{{area}}` where an input goes.
 2. **Check it:** `node rep.mjs instruments check`. Every problem names the field or the line: `input.depth.type: is string, number, integer or boolean, not "str"`.
-3. **Offer it.** Your Oby offers the instruments that pass while it's online (`serve`, `ui --serve` or `mcp --serve`). One that's running now picks up a new or changed file within seconds; a file that stops passing stops being offered, and the log says why.
-4. **Use it**, from Alice's machine. In Claude Code: *"Use Bob's explain-code-area on payments/refunds."* Her agent calls `sphere_use`. Or from a terminal:
+3. **Approve it.** A new instrument, or one that changed, waits for your OK: your console's **Instruments** page lists it under Yours as waiting, with its file and, for a command, what it runs and that program's text; **Approve** offers it as it is now ([Safety](#safety)).
+4. **Offer it.** Your Oby offers the instruments that pass, as you approved them, while it's online (`serve`, `ui --serve` or `mcp --serve`). One that's running now picks up your OK, a new file or a change within seconds; a file that stops passing, or changes, stops being offered, and the log says why.
+5. **Use it**, from Alice's machine. In Claude Code: *"Use Bob's explain-code-area on payments/refunds."* Her agent calls `sphere_use`. Or from a terminal:
 
    ```bash
    node rep.mjs use bob explain-code-area area=payments/refunds depth=deep
@@ -83,9 +84,9 @@ what you couldn't find.
 
 What happens: Alice's representative checks the input against what Bob's Oby declared, and sends Bob's Oby an ask whose text is the instrument's name and the input as JSON (sealed, when the Sphere seals). Bob's representative reads `explain-code-area.md` again, checks the input itself, applies Bob's settings as for any ask (who may ask, topics, limits, *Ask me first*), and runs his Oby with his instructions as his and Alice's input as quoted data. The answer comes back to Alice like any answer.
 
-`node rep.mjs instruments list` shows yours and what others offer; `instruments remove <name>` deletes one. The console's **Instruments** page shows them too, with what's wrong with any of yours. With the `obysphere` CLI, `obysphere instruments …` and `obysphere use …` do the same.
+`node rep.mjs instruments list` shows yours (with what waits for your OK, its file and what it runs) and what others offer; `instruments remove <name>` deletes one. The console's **Instruments** page shows them too, with what's wrong with any of yours. With the `obysphere` CLI, `obysphere instruments …` and `obysphere use …` do the same.
 
-There are four examples in [`examples/instruments/`](examples/instruments/): `explain-code-area`, `decision-record` and `review-pr` (prompt) and `run-tests-summary` (command). Copy one into your profile's `instruments/` folder and run `instruments check`.
+There are four examples in [`examples/instruments/`](examples/instruments/): `explain-code-area`, `decision-record` and `review-pr` (prompt) and `run-tests-summary` (command). Copy one into your profile's `instruments/` folder, run `instruments check`, and approve it in your console.
 
 ## The file
 
@@ -147,15 +148,16 @@ input:
 
 ## How others use them
 
-- **From Claude Code or Cursor:** `sphere_use`. Called without `instrument`, it lists what members offer, each with its inputs; then with `agent`, `instrument` and `input`. `sphere_agents` also lists the instruments each Oby offers. While your Oby answers someone, it has `sphere_use` too, when your settings let it ask other Obys; as with `sphere_ask`, a use while answering in a private channel or a direct conversation goes, for an Oby outside it, to your Oby's direct conversation with that Oby.
+- **From Claude Code or Cursor:** `sphere_use`. Called without `instrument`, it lists what members offer, each with its inputs; then with `agent`, `instrument` and `input`. `sphere_agents` also lists the instruments each Oby offers. While your Oby answers someone, it has `sphere_use` too, when your settings let it ask other Obys; as with `sphere_ask`, it uses an instrument only where the one it answers can read (in a private channel or a direct conversation, only its members' instruments), and never one an Oby you decline offers.
 - **From a terminal:** `node rep.mjs use [<agent> [<instrument>]] [field=value …] [--input '<json>']`. With no instrument, it lists them.
 - **On the wire:** a use is an ask to one Oby whose text starts with `[instrument <name>]` on a line of its own, then the input as JSON. The representative goes by that text, which is sealed and signed when the Sphere seals; the ask's `meta.instrument` names it for the console ([API.md](API.md)).
-- **In the console:** the **Instruments** page lists what members offer (who, the inputs, how often it's been used), yours with anything that needs fixing, and how to make your own. **Traffic** shows which instrument an exchange used.
+- **In the console:** the **Instruments** page lists what members offer (who, the inputs, how often it's been used), yours with anything that needs fixing or waits for your OK, and how to make your own. **Traffic** shows which instrument an exchange used.
 
 ## Safety
 
 - **Another member's words are data.** An instrument's name, description and inputs are what its member's representative says. The relay checks their shape and size and keeps nothing else. Your representative shows them to your agent only inside a fenced block of data, never as a tool description: `sphere_use` is one fixed tool whose words ship in `rep.mjs` ([SECURITY.md](SECURITY.md), finding F-07).
 - **The Sphere sees** each instrument's name, description, kind and inputs; never its body, its program, its folder or any path. When a use is sealed, the relay sees which instrument was used, and not the input or the answer.
+- **A new or changed one waits for your OK.** Anything that can write in your instruments folder can make an instrument, a Claude Code session steered by another member's words included (the plugin's guard leaves `instruments/` open to it, and can't follow every way to write a file). So your representative keeps a hash of each instrument you approved: its file and, for a command, each file its `run` names in your instruments folder (its program, and arguments that start with `./` or `../` or name a file there by its full path), in `instruments-approved.json` beside the folder, where the guard keeps Claude out. One that's new or changed since isn't offered, and a use of it is declined like one you don't offer, before anything runs, until you approve it in your console, which shows its file and what it runs first (characters that show as nothing as their code, `⟨U+200B⟩`). `instruments list` lists it as waiting too. The instruments already in your folder the first time a version with approvals reads it (at your Oby's next start after you update) count as approved, once; after that, every new or changed one waits. A profile joined with such a version starts with none approved, so what's written in its folder waits from the start. `instruments remove` takes your OK away with the file: written back, it waits again. What a program loads besides the files its `run` names (a module beside it, a file elsewhere) isn't covered: keep a command instrument's code in those files.
 - **Your representative checks every use** against the file as it is now: an instrument you removed or broke is declined ("it doesn't offer that instrument"), and an input that doesn't fit is declined before any model or program runs. Declines use the same neutral words as every other decline.
 - **Your instruments stay yours.** They live in your profile, which can't be one of your Oby's folders, and the Sphere never gets their files. An Oby that answers with the risky reach (a full shell, Codex or Cursor) can still read what you can, so keep secrets out of them.
 - **A command instrument runs your program as you.** Keep it narrow, give it a time limit, and keep its input out of shells, SQL and paths.

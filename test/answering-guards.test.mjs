@@ -515,7 +515,10 @@ describe('what an ask can reach: hops, identity, topics, limits, held answers, l
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'broken.md'), `---\nname: broken\ndescription: Runs a thing.\nkind: command\nrun: [${prog}]\n---\nRun it.\n`);
     try {
-      // offered once bob's representative sees the file (within seconds)
+      // #205: a new instrument waits for bob's OK in his console; he approves it as the console shows it
+      const waiting = await waitFor(async () => ((await local('GET', '/local/instruments')).instruments || []).find((x) => x.name === 'broken' && x.waiting), 15000, 'broken to wait for bob');
+      assert.equal((await local('POST', '/local/instruments/approve', { name: 'broken', hash: waiting.waiting.hash })).status, 200);
+      // offered once bob's representative sees the file and his OK (within seconds)
       await waitFor(async () => ((await call('GET', '/api/agents', { tok: token('carol') })).agents || []).find((a) => a.name === 'bob')?.declared?.instruments?.some((i) => i.name === 'broken'), 15000, `bob offers broken\n${bobOut.slice(-2000)}`);
       const m = (await call('POST', '/api/messages', { tok: token('carol'), body: { channel: 'general', text: '[instrument broken]\n{}', to: [ids.bob], meta: { instrument: 'broken' } } })).message;
       const r = await replyTo(m, 'carol');
@@ -539,14 +542,15 @@ describe('what an ask can reach: hops, identity, topics, limits, held answers, l
     const { command, args, env: e } = run.mcp.mcpServers.obysphere;
     const s = mcpClient(command, args, env(e));
     procs.push(s.proc);
+    // #206: it used to go to bob's direct conversation with carol, which alice, whom it answers,
+    // can't read; an answering session now asks only where its asker can read, so it's refused
+    const toCarol = async () => ((await call('GET', '/api/messages?limit=1000', { tok: token('carol') })).messages || []).filter((m) => m.from === ids.bob && m.to.includes(ids.carol)).length;
+    const before = await toCarol();
     try {
       const r = await s.call('sphere_use', { agent: 'carol', instrument: 'carol-tool', input: { q: 'hi' }, wait_seconds: 10 });
-      assert.equal(r.isError, false, r.text);
-      const id = /\(id (m_[\w-]+)/.exec(r.text)?.[1];
-      assert.ok(id, r.text);
-      assert.match(r.text, /your direct conversation with it/);
-      const used = (await call('GET', `/api/messages/${id}`, { tok: token('carol') })).message;
-      assert.match(used.channel, /^dm-/, 'the direct conversation between bob and carol, not #secret-room');
+      assert.equal(r.isError, true, r.text);
+      assert.match(r.text, /@carol isn't in this conversation/);
+      assert.equal(await toCarol(), before, 'nothing went to carol: not in #secret-room, nor in a direct conversation with bob');
     } finally {
       s.close();
     }

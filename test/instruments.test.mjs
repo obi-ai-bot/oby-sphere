@@ -108,6 +108,9 @@ function harness(state) {
   const join = async (n, cwd) => {
     const r = await rep(['join', `${state.base}/#key=${KEY}`, '--name', n, '--owner', `${n[0].toUpperCase() + n.slice(1)} Test`, '--cwd', cwd]);
     assert.match(r.out, /joined/, r.out);
+    // a profile from before approvals (#205): what its owner puts in instruments/ before its first start
+    // counts as approved then. A profile joined now approves nothing (answering-instruments.test.mjs)
+    fs.rmSync(path.join(state.home, n, 'instruments-approved.json'), { force: true });
   };
   // a long-running rep.mjs (serve, ui), its output kept
   const start = async (args, ready) => {
@@ -413,11 +416,14 @@ input:
     const said = JSON.stringify(agents.find((a) => a.name === 'bob').declared);
     for (const never of [BODY_MARK, 'env-report.mjs', proj, state.home, '"run"', '"folder":"/', 'askFirst', 'timeLimitSec']) assert.ok(!said.includes(never), `the Sphere never gets ${never}`);
 
-    // a new file is offered within seconds, and a removed one stops being offered
+    // a new file waits for bob's OK in his console (#205): the running representative sees it within
+    // seconds and doesn't offer it (answering-instruments.test.mjs approves one); then it's removed
+    const mark = bobServe.out.length;
     assert.equal((await h.rep(['instruments', 'new', 'quick-one', '--profile', 'bob'])).code, 0);
-    await until(async () => (await offered()).some((o) => o.name === 'quick-one'), 'quick-one offered');
+    await until(async () => /quick-one is new, and waits for your OK/.test(bobServe.out.slice(mark)), 'quick-one to wait for bob');
+    assert.ok(!(await offered()).some((o) => o.name === 'quick-one'), 'quick-one is not offered while it waits');
     await h.rep(['instruments', 'remove', 'quick-one', '--profile', 'bob']);
-    await until(async () => !(await offered()).some((o) => o.name === 'quick-one'), 'quick-one gone');
+    assert.ok(!fs.existsSync(path.join(bobDir(), 'quick-one.md')));
   });
 
   test('sphere_use: our own description, and what members offer only as fenced data', async () => {
@@ -618,6 +624,28 @@ describe('instruments: review fixes', () => {
     fs.writeFileSync(path.join(benDir(), name), text, { mode: 0o600 });
   };
   const offeredBy = async (who) => ((await h.call('GET', '/api/instruments', { admin: ADMIN })).offered || []).filter((o) => o.agent.name === who);
+  // #205: a new instrument waits for ben's OK: approved in his console (started the first time), as it shows it
+  let benUi = null;
+  const approve = async (name) => {
+    if (!benUi) {
+      const port = await freePort();
+      benUi = `http://127.0.0.1:${port}`;
+      await h.start(['ui', '--profile', 'ben', '--port', String(port)], () => true);
+    }
+    const local = async (method, u, body) => {
+      const r = await fetch(benUi + u, { method, headers: { ...consoleAuth(path.join(state.home, 'ben'), benUi), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+      return r.json();
+    };
+    const w = await until(async () => {
+      try {
+        return ((await local('GET', '/local/instruments')).instruments || []).find((x) => x.name === name && x.waiting);
+      } catch {
+        return false;
+      }
+    }, `${name} to wait for ben`);
+    const r = await local('POST', '/local/instruments/approve', { name, hash: w.waiting.hash });
+    assert.equal(r.instruments?.find((x) => x.name === name)?.approved, true, JSON.stringify(r));
+  };
   const until = async (fn, what, ms = 10000) => {
     const end = Date.now() + ms;
     for (;;) {
@@ -709,6 +737,7 @@ describe('instruments: review fixes', () => {
   test("a command's script removed or added: what's offered follows within seconds", async () => {
     put('tick.md', fm('name: tick\ndescription: Says tick.\nkind: command\nrun: [node, ./tick.mjs]'));
     put('tick.mjs', 'console.log("tick")');
+    await approve('tick'); // #205: as it is, with its script
     await until(async () => (await offeredBy('ben')).some((o) => o.name === 'tick'), 'tick offered');
     fs.rmSync(path.join(benDir(), 'tick.mjs'));
     await until(async () => !(await offeredBy('ben')).some((o) => o.name === 'tick'), 'tick gone with its script');
@@ -719,6 +748,7 @@ describe('instruments: review fixes', () => {
   test("a command's output keeps a character that arrives split across two reads", async () => {
     put('split-char.md', fm('name: split-char\ndescription: Prints one accented letter, in two writes.\nkind: command\nrun: [node, ./split-char.mjs]'));
     put('split-char.mjs', 'process.stdout.write(Buffer.from([0x78, 0xc3])); setTimeout(() => process.stdout.write(Buffer.from([0xa9, 0x0a])), 300);');
+    await approve('split-char'); // #205
     await until(async () => (await offeredBy('ben')).some((o) => o.name === 'split-char'), 'split-char offered');
     const m = (await h.call('POST', '/api/messages', { tok: h.token('ann'), body: { text: '[instrument split-char]\n{}', to: [ids.ben], meta: { instrument: 'split-char' } } })).message;
     const r = await h.replyTo(m, 'ann', ids.ben);
