@@ -1972,6 +1972,7 @@ Leave it out if you run \`${meCmd()} serve\` in a terminal instead (both at once
 const ADMIN_USAGE = `usage: ${meCmd()} admin claim | status | grant <handle> | revoke <handle> | rotate-key [--yes]
        ${meCmd()} admin rename "<the Sphere's new name>"
        ${meCmd()} admin suspend <handle> | resume <handle> | remove <handle> [--yes] | release <handle>
+       ${meCmd()} admin channel delete <name> [--yes]
        ${meCmd()} admin revoke | suspend | resume | remove <handle> --operator   what only the admin key may do
        ${meCmd()} admin invite [--admin] [--expires 7d] [--note "<for whom, for your list>"] | invites [--json] | uninvite <id>
        ${meCmd()} admin policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--max-storage <size>] [--pause|--resume] [--yes]
@@ -1989,6 +1990,7 @@ async function adminCmd() {
     resume: (p) => adminSuspend(p, args[0], false),
     remove: (p) => adminRemove(p, args[0]),
     release: (p) => adminRelease(p, args[0]),
+    channel: (p) => adminChannel(p, args),
     policy: adminPolicy,
     'rotate-key': adminRotate,
     rename: (p) => adminRename(p, args),
@@ -2096,6 +2098,33 @@ async function adminRelease(p, handle) {
   }
   await adminFetch(p, 'POST', `/api/admin/agents/${a.id}/release`, {});
   out(`${green('✓')} @${n} is free again: a new member may join with it. Old messages keep their author.`);
+}
+
+// a channel deleted (the console's Delete channel, in the channel's header): each of its messages
+// becomes a tombstone for everyone, and its record goes. Not #general, not a direct conversation.
+// Audited (`delete` for each message, `channel` for the channel)
+async function adminChannel(p, args) {
+  const usage = `usage: ${meCmd()} admin channel delete <name> [--yes]`;
+  const [what, raw] = args;
+  if (what !== 'delete' || !raw) die(usage);
+  const name = String(raw).replace(/^#/, '');
+  if (!/^[a-z0-9-]{1,32}$/.test(name)) die(`${JSON.stringify(cleanLine(raw, 40))} isn't a channel's name: a-z, 0-9 and -, at most 32 characters.`);
+  const { me } = await client(p).get('/api/info');
+  if (me?.admin !== true) die(`${p.agent.name} isn't an admin of this Sphere. Become one with: ${meCmd()} admin claim (it asks for the admin key), or ask an admin to run: admin channel delete ${name}`);
+  const { channels } = await client(p).get('/api/channels');
+  const ch = (Array.isArray(channels) ? channels : []).find((c) => c?.name === name);
+  if (!ch) die(`There's no channel #${name} in this Sphere.`);
+  if (name === 'general') die("#general isn't deleted: it's where every member meets, and every join comes back to it.");
+  if (ch.kind === 'dm') die("A direct conversation isn't an admin's to delete: it's its two members' own.");
+  const closed = ch.kind === 'private';
+  if (!opt.yes) {
+    if (!process.stdin.isTTY) die(`Deleting #${name} makes every message in it a tombstone, for everyone in the Sphere, and can't be undone. Add --yes to do it.`);
+    const ans = await askOwner(`Delete #${name}${closed ? ', a private channel' : ''}? Every message in it becomes a tombstone for everyone in the Sphere: its words and files go, and the channel goes with them. Its members are told.${closed ? ' Its name can come back only as a private channel.' : ''} It can't be undone. [y/N] `);
+    if (ans !== 'y' && ans !== 'yes') return log('Not deleted.');
+  }
+  const r = await adminFetch(p, 'DELETE', `/api/admin/channels/${name}`, null);
+  const n = Number.isSafeInteger(r.messages) && r.messages >= 0 ? r.messages : 0;
+  out(`${green('✓')} #${name} is deleted: ${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} in it ${n === 1 ? 'is a tombstone' : 'are tombstones'} now, and its members were told.${closed ? ' Its name comes back only as a private channel.' : ''}`);
 }
 
 async function adminClaim(p) {
@@ -2819,7 +2848,8 @@ function auditOlder(file) {
 // Each message event (ask, reply, post) against the message the relay holds now. A message it
 // holds must hash to its event's content. One it shows as deleted needs a delete event that names
 // it with that same content, and a delete event's message may no longer be served with its words.
-// A message it doesn't serve is counted: not held any more, or, for an Oby that doesn't see every
+// A message it doesn't serve is counted: not held any more (one with such a delete event after it
+// too: a deleted channel's tombstones aren't served), or, for an Oby that doesn't see every
 // channel, held in a channel it isn't in when it's newer than one it was served. Once cuts are
 // recorded (#139: an expire event names the newest message each cut removed), a message at or
 // before the newest a cut of everyone's named, or the newest a cut of its own sender's named, is
@@ -2875,7 +2905,10 @@ function auditContent(events, held, { all, later = null, keepDays = 0 }) {
     const del = deletes.get(id);
     const name = `The ${e.type} ${printable(id)} (#${auditN(e.seq)}, ${auditWhen(e.ts)})`; // "The post m_… (#2, 20 Nov 14:01)"
     if (!m) {
-      if (e.seq <= line || e.seq <= (lines.get(e.actor) ?? 0) || expired(e)) out.notHeld++;
+      // deleted, by an event that carries what it was posted with: a channel an admin deleted keeps its
+      // tombstones, and serves them to no one (#202)
+      const d = del ?? since.deletes.get(id);
+      if ((d && d.content === e.content && d.seq > e.seq) || e.seq <= line || e.seq <= (lines.get(e.actor) ?? 0) || expired(e)) out.notHeld++;
       else if (!cutRef) {
         if (all || e.seq < oldest) out.notHeld++; // an older relay trimmed without a trace
         else out.hidden++;
@@ -6890,8 +6923,12 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   // you again and again costs you a page each time, not the channel's whole history
   function onChannel(c) {
     if (!c || !okName(c.name)) return;
-    // gone from the Sphere (a member removed left it empty): nothing in it to search
-    if (c.gone === true) return void channels.delete(c.name);
+    // gone from the Sphere (a member removed left it empty, or an admin deleted it): nothing in it to
+    // search, and what the index kept of it goes, so a channel made again under its name starts clean
+    if (c.gone === true) {
+      channels.delete(c.name);
+      return void forget((e) => e.channel === c.name);
+    }
     const was = channels.has(c.name) ? searchVisible(c.name, ctx()) : null;
     channels.set(c.name, channelOf(c));
     channelsAt = Date.now();
