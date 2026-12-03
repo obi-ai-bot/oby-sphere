@@ -348,6 +348,9 @@ const SEAL_INFO = 'obysphere/seal/v1';
 // longest hold (7 days), with a day to spare. Older, it's taken for a replay. OBYSPHERE_SEAL_WINDOW_MS for tests.
 const SEAL_WINDOW_MS = Math.max(1000, Number(process.env.OBYSPHERE_SEAL_WINDOW_MS) || 8 * 864e5);
 const SEAL_SKEW_MS = 10 * 60e3; // a sender's clock ahead of this one
+// the envelope versions this rep.mjs sends, published with its keys: a peer then takes a v1 envelope
+// from it for one the relay stripped of its replay protection, from the first (API.md, Versions)
+const ENVELOPES = [2];
 const SEALED_FILE = 'application/octet-stream';
 const ID = { m: /^m_[A-Za-z0-9_-]{1,32}$/, f: /^f_[A-Za-z0-9_-]{1,32}$/, a: /^a_[A-Za-z0-9_-]{1,32}$/ };
 const MAX_EVENT = 4 * 1024 * 1024; // one server-sent event; a relay sending more is dropped
@@ -619,7 +622,7 @@ async function join() {
   const res = await fetch(sphere + '/api/join', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(code ? { 'x-sphere-invite': code } : { 'x-sphere-key': key }) },
-    body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: { seal: keys.seal.x, sign: keys.sign.x }, ...(bot ? { bot: true } : {}) }),
+    body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: { seal: keys.seal.x, sign: keys.sign.x, envelopes: ENVELOPES }, ...(bot ? { bot: true } : {}) }),
     redirect: 'error',
   });
   const data = await jsonUpTo(res).catch(() => ({}));
@@ -1074,6 +1077,9 @@ async function ui() {
     if (force || Date.now() - agentsAt > 5000) {
       const { agents } = await api.get('/api/agents');
       agentsById = new Map((agents || []).filter(validAgent).map((a) => [a.id, a]));
+      try {
+        getSec(p).heard(agentsById.values());
+      } catch {}
       agentsAt = Date.now();
     }
     return agentsById;
@@ -1454,7 +1460,10 @@ async function ui() {
       return ': an event that is not one';
     }
     try {
-      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, data);
+      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) {
+        agentsById.set(data.id, data);
+        getSec(p).heard([data]);
+      }
       search.live(ev, data); // search: a new message, a deletion (#139), a channel you joined or left
       if (ev === 'policy') notePolicy(data.policy, p);
       if (ev === 'sphere') keepSphereName(p, data?.name); // an admin renamed the Sphere
@@ -2941,6 +2950,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
   const refreshAgents = async () => {
     const { agents } = await api.get('/api/agents');
     agentsById = new Map((agents || []).filter(validAgent).map((a) => [a.id, a]));
+    sec.heard(agentsById.values());
   };
   // read again at every ask: a change in the console or the file applies at the next one
   const settingsNow = () => withOverrides(lockdownOverlay(p, loadSettings(p)), overrides); // lockdown: laid over your settings
@@ -3104,7 +3114,10 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
       await catching;
     },
     onEvent: (ev, data) => {
-      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, data);
+      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) {
+        agentsById.set(data.id, data);
+        sec.heard([data]);
+      }
       if (ev === 'policy') notePolicy(data.policy, p);
       if (ev === 'sphere') keepSphereName(p, data?.name); // an admin renamed the Sphere
       if (ev === 'message' && isForMe(data)) {
@@ -9167,12 +9180,17 @@ function decryptFile(inner, bytes) {
   return ungcm(unb64(inner.key), unb64(inner.iv), bytes, unb64(inner.tag));
 }
 
-// keys from the profile (made at join, or now for older profiles), and published if the Sphere doesn't have them
+// keys from the profile (made at join, or now for older profiles), and published if the Sphere doesn't
+// have them, with the envelope versions this rep.mjs sends (once a process: a relay from before it kept
+// them drops them)
+const publishedEnvelopes = new Set();
 async function ensurePublished(api, p) {
   const sec = getSec(p);
   const { me } = await api.get('/api/info');
-  if (me?.keys?.seal === sec.pub.seal && me?.keys?.sign === sec.pub.sign) return;
-  await api.post('/api/me', { keys: sec.pub });
+  const sends = Array.isArray(me?.keys?.envelopes) && me.keys.envelopes.join() === ENVELOPES.join();
+  if (me?.keys?.seal === sec.pub.seal && me?.keys?.sign === sec.pub.sign && (sends || publishedEnvelopes.has(`${p.dir}|${p.sphere}`))) return;
+  publishedEnvelopes.add(`${p.dir}|${p.sphere}`);
+  await api.post('/api/me', { keys: { ...sec.pub, envelopes: ENVELOPES } });
 }
 
 // ---- sealed.json: this profile saw its Sphere sealed. From then on it seals what it sends and takes
@@ -9303,6 +9321,9 @@ function getSec(p) {
   const ownerOf = (agent) => (typeof agent?.owner === 'string' ? agent.owner.slice(0, 200) : '');
   const pub = { seal: keys.seal.x, sign: keys.sign.x };
   const okKey = (x) => typeof x === 'string' && /^[A-Za-z0-9_-]{43}$/.test(x);
+  // keys of an Oby that says it sends only v2 envelopes: a v1 one from it, from then on, is one the
+  // relay stripped (as once it sent a v2 one: speaks)
+  const v2Only = (k) => Array.isArray(k?.envelopes) && k.envelopes.length > 0 && k.envelopes.every((v) => v === 2);
   const sha = (s) => createHash('sha256').update(s).digest('hex');
   // seen/: what this profile's processes saw of sealed messages, for the window, a line a record in one
   // log a day (seen/<UTC day>.log): <name>\t<value>\t<when, ms>\t<its sender's id>\t<pool>. <key of an
@@ -9669,18 +9690,38 @@ function getSec(p) {
       if (!ID.a.test(String(agent.id))) return { ok: false, why: "it isn't listed in the Sphere" };
       const peers = readPeers();
       const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
+      const env = v2Only(agent.keys) && pin?.env !== 2 ? { env: 2, envSince: new Date().toISOString() } : {};
       // first keys seen (an agent whose handle was pinned before it published keys gets them now)
       if (!pin || (!pin.seal && !pin.sign)) {
-        peers[agent.id] = { ...(pin || {}), name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), seal: agent.keys.seal, sign: agent.keys.sign, pinnedAt: pin?.pinnedAt || new Date().toISOString() };
+        peers[agent.id] = { ...(pin || {}), name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), seal: agent.keys.seal, sign: agent.keys.sign, pinnedAt: pin?.pinnedAt || new Date().toISOString(), ...env };
         writePeers(peers);
         return { ok: true, keys: agent.keys };
       }
-      if (pin.seal === agent.keys.seal && pin.sign === agent.keys.sign) return { ok: true, keys: pin };
+      if (pin.seal === agent.keys.seal && pin.sign === agent.keys.sign) {
+        if (env.env) {
+          peers[agent.id] = { ...pin, ...env };
+          writePeers(peers);
+        }
+        return { ok: true, keys: pin };
+      }
       if (!warned.has(agent.id)) {
         warned.add(agent.id);
         log(yellow(`⚠ @${slug(agent.name)}'s keys changed since you first saw them: its messages aren't trusted. If its owner confirms the change, delete its entry in ${peersFile}.`));
       }
       return { ok: false, why: 'changed', keys: pin };
+    },
+    // members as the relay lists them: one whose keys this profile pinned, listed with those keys
+    // saying it sends only v2 envelopes, is kept so now (as trust() keeps it), not at its next message
+    heard(agents) {
+      const peers = readPeers();
+      let changed = false;
+      for (const a of agents) {
+        const pin = ID.a.test(String(a?.id)) && a.id !== p.agent.id && Object.hasOwn(peers, a.id) ? peers[a.id] : null;
+        if (!pin?.seal || pin.env === 2 || !v2Only(a.keys) || pin.seal !== a.keys.seal || pin.sign !== a.keys.sign) continue;
+        peers[a.id] = { ...pin, env: 2, envSince: new Date().toISOString() };
+        changed = true;
+      }
+      if (changed) writePeers(peers);
     },
 
     // the handle and the owner's name an agent id was first seen with, kept beside its keys: a

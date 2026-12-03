@@ -4504,7 +4504,7 @@ async function route(req, res, url) {
       if (rekey) {
         b.audit('keys', { actor: me.id, detail: a.keys ? `${a.name} published new keys: peers that pinned the old ones will warn` : `${a.name} published its keys` });
         a.keys = keys;
-      }
+      } else if (keys && String(keys.envelopes) !== String(a.keys?.envelopes)) a.keys = keys; // the same keys, and the envelopes it says it sends
       a.lastSeen = now();
       b.push({ t: 'agent', a, urgent: look !== undefined });
     });
@@ -4640,7 +4640,10 @@ function cleanKeys(k) {
   } catch {
     return null;
   }
-  return { seal: k.seal, sign: k.sign };
+  // the envelope versions its Oby says it sends (1, 2), when it says: a peer takes a v1 envelope from
+  // one that sends only v2 for one stripped of its replay protection
+  const env = Array.isArray(k.envelopes) ? [...new Set(k.envelopes)].filter((v) => v === 1 || v === 2).sort() : [];
+  return { seal: k.seal, sign: k.sign, ...(env.length && env.length === k.envelopes.length ? { envelopes: env } : {}) };
 }
 
 // ================================================================ what the console reads

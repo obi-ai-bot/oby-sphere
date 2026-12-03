@@ -18,7 +18,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { consoleAuth } from './console-auth-helpers.mjs';
 import { startHostileRelay } from './hostile-relay.mjs';
-import { sealedSphere, envelope, asV1, freePort, sleep, waitFor, stop, ROOT, KEY } from './sealing-hostile-helpers.mjs';
+import { sealedSphere, envelope, asV1, keysOnly, withoutEnvelopes, freePort, sleep, waitFor, stop, ROOT, KEY } from './sealing-hostile-helpers.mjs';
 
 const line = (s, w) => String(s).split('\n').find((l) => l.includes(w)) || '(none)';
 const page = () => fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
@@ -364,11 +364,20 @@ describe('a sealed Sphere whose relay turns hostile, again', () => {
 // Replays: v1 envelopes (an older Oby's, a relay that says it takes no other, or one the relay
 // stripped) carry no time, so seen/ keeps them; a refused replay leaves nothing; seen/ that can't
 // be written refuses; an ask sealed too long ago, or ahead of this clock, gets an expired reply.
+// Here the relay keeps from bob, from the start, what alice's and carol's Obys say of the envelopes
+// they send (#219): to him they're older Obys, or ones whose relay strips that too, and their v1
+// envelopes are taken as such.
 describe('replays, after seen/ forgets', () => {
   let s, bob;
   const inject = async (ev, data) => {
     await waitFor(() => s.h.streams() > 0, 5000, 'a stream');
     s.h.inject(ev, data);
+  };
+  const hidden = (ev, data) => (ev === 'agent' || ev === 'presence' ? keysOnly(data) : undefined);
+  const reset = () => {
+    s.reset();
+    s.h.json = (url, j, req) => (s.isFrom(req, 'bob') ? withoutEnvelopes(j) : undefined);
+    s.h.event = hidden;
   };
   // days pass: every record in seen/ is that much older. A line keeps its time, in the log of its day
   // (a file, as an older rep.mjs kept them, its time on the disk)
@@ -392,6 +401,7 @@ describe('replays, after seen/ forgets', () => {
     s = await sealedSphere('replays', { members: ['alice', 'bob', 'carol'] });
     s.settingsFor('bob', { alice: 'trust', carol: 'trust' });
     s.withFakeBins('bob');
+    reset();
     bob = await s.serve('bob');
   });
   after(async () => {
@@ -399,7 +409,7 @@ describe('replays, after seen/ forgets', () => {
   });
 
   test('R12: v1 asks (forced by the relay, or stripped) are never run twice, even after seen/ is pruned', async () => {
-    s.reset();
+    reset();
     const { h, ids, isFrom } = s;
     // carol's v2 envelope is refused "v must be 1." (her relay pretends to be old: she never sent v2 here);
     // alice's v2 envelope goes, and the relay strips it to v1 in everything bob reads
@@ -411,10 +421,10 @@ describe('replays, after seen/ forgets', () => {
       return s.serveForged(req, url, body);
     };
     const strip = (m) => (m && m.from === ids.alice && m.sealed?.v === 2 ? { ...m, sealed: asV1(m.sealed) } : m);
-    h.event = (ev, data) => (ev === 'message' ? strip(data) : undefined);
+    h.event = (ev, data) => (ev === 'message' ? strip(data) : hidden(ev, data));
     h.json = (url, j, req) => {
       if (!isFrom(req, 'bob')) return undefined;
-      const o = { ...j };
+      const o = withoutEnvelopes(j);
       if (Array.isArray(j.messages)) o.messages = j.messages.map(strip);
       if (j.message) o.message = strip(j.message);
       if (Array.isArray(j.replies)) o.replies = j.replies.map(strip);
@@ -454,7 +464,7 @@ describe('replays, after seen/ forgets', () => {
   });
 
   test('R12: once the relay took a v2 envelope from alice, "v must be 1." is refused, not a fallback to v1', async () => {
-    s.reset();
+    reset();
     const { h, isFrom } = s;
     h.request = async (req, url, body) => {
       if (req.method === 'POST' && url.pathname === '/api/messages' && isFrom(req, 'alice')) {
@@ -471,7 +481,7 @@ describe('replays, after seen/ forgets', () => {
   });
 
   test('R38: a refused replay leaves nothing in seen/, and seen/ that cannot be written refuses', async () => {
-    s.reset();
+    reset();
     const dir = path.join(s.home, 'bob', 'seen');
     const at = records(dir);
     for (let i = 0; i < 30; i++) await inject('message', s.forge({ ...asks.c, id: `m_many${String(i).padStart(5, '0')}`, ts: new Date().toISOString() }));
@@ -499,7 +509,7 @@ describe('replays, after seen/ forgets', () => {
   });
 
   test('R65: an ask sealed too long ago, or ahead of this clock, gets an expired reply once, and never runs', async () => {
-    s.reset();
+    reset();
     const { ids } = s;
     const keys = s.keysOf('alice');
     const sign = { d: keys.sign.d, x: keys.sign.x };
@@ -529,7 +539,7 @@ describe('replays, after seen/ forgets', () => {
   });
 
   test("R12: a v1 ask an older rep.mjs already kept in seen/ (s-) is still taken after the update", async () => {
-    s.reset();
+    reset();
     const { ids } = s;
     const keys = s.keysOf('carol');
     const agents = (await s.call('GET', '/api/agents', { tok: s.profile('carol').token })).agents;
@@ -615,7 +625,8 @@ describe('keys.json, made by several processes at once', () => {
       );
       const file = JSON.parse(fs.readFileSync(path.join(dir, 'keys.json'), 'utf8'));
       assert.ok(posted.length > 0, 'they published keys');
-      for (const k of posted) assert.deepEqual(k, { seal: file.seal.x, sign: file.sign.x }, `round ${round}: a process published keys that aren't in keys.json`);
+      // (with the envelope versions it sends, #219)
+      for (const k of posted) assert.deepEqual({ seal: k?.seal, sign: k?.sign }, { seal: file.seal.x, sign: file.sign.x }, `round ${round}: a process published keys that aren't in keys.json`);
       assert.deepEqual(fs.readdirSync(dir).filter((n) => /keys/.test(n)), ['keys.json'], 'no temp file left');
     }
   });

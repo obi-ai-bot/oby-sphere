@@ -195,6 +195,9 @@ describe('sec3 old fixes: on members\' machines', () => {
     s = await sealedSphere('sec3-replays', { members: ['alice', 'bob', 'carol'] });
     s.settingsFor('bob', { carol: 'trust' });
     s.withFakeBins('bob');
+    // carol's Oby starts as an older rep.mjs (the v1 ask below): it says nothing of the envelopes it
+    // sends, so bob takes her v1 envelope as an older Oby's, not one the relay stripped (#219)
+    await s.olderOby('carol');
     bob = await s.serve('bob');
   });
   after(async () => {
