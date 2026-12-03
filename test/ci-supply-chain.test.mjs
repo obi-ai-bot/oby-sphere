@@ -1,7 +1,11 @@
 // Where the plugin, the image and the release come from (#218): the Claude Code plugin's
-// marketplace entry takes the plugin from a release's tag, not from whatever main holds; the
-// release can't be tagged with the entry pinned to another release. No network: the files are
-// read, and the workflows read, never run. `npm test`.
+// marketplace entry takes the plugin from a release's tag, not from whatever main holds, and the
+// release can't be tagged with the entry pinned to another release; CI scans each pull request's
+// commits for secrets with gitleaks, at a version Go's checksum database pins; the image installs
+// nothing past its pinned base, and Node drops root itself; and Dependabot waits a week before it
+// proposes a new release. No network: the files are read, the release's check and the
+// entrypoint's program run against temp folders, and the workflows are read, never run.
+// `npm test`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -138,5 +142,18 @@ const listen = (await import('node:net')).Server.prototype.listen;
     // the relay stops before its folder goes (it writes there until it does)
     if (relay.exitCode === null && relay.signalCode === null) await new Promise((r) => { relay.once('exit', r); relay.kill(); });
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+// ================================================================ Dependabot
+
+// #218: Dependabot proposed an action's or the base image's new release the week it came out, before
+// anyone could notice a release that had been tampered with
+test('Dependabot waits a week before it proposes a new release, for every ecosystem', () => {
+  const cfg = parseYaml(read('.github/dependabot.yml'));
+  assert.deepEqual(cfg.updates.map((u) => u['package-ecosystem']).sort(), ['docker', 'github-actions']);
+  for (const u of cfg.updates) {
+    assert.ok(u.cooldown, `${u['package-ecosystem']} has a cooldown`);
+    assert.ok(Number.isInteger(u.cooldown['default-days']) && u.cooldown['default-days'] >= 7, `${u['package-ecosystem']}: ${JSON.stringify(u.cooldown)}`);
   }
 });

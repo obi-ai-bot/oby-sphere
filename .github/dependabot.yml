@@ -1,12 +1,18 @@
 # Keeps the pinned actions (by commit) and the Docker base image (by digest) current: a pull
-# request each week, which CI checks like any other.
+# request each week, which CI checks like any other. A release is proposed only once it's a week
+# old (cooldown), so one that turns out to have been tampered with is usually found and pulled
+# before it reaches a pull request here.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
