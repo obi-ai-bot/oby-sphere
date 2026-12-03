@@ -2219,6 +2219,10 @@ function auditCheck(items, k, { full = false, after = null } = {}) {
       r.partial = e.seq !== 1;
       if (!r.partial && e.prev !== AUDIT_ZERO) return stop(1, 'prev', `Event ${auditWhat(e)} doesn't start the chain: its prev isn't 64 zeros. ${lost(1)}`);
     } else if (e.prev !== prev.hash) return stop(e.seq, 'prev', `Event ${auditWhat(e)} doesn't follow #${auditN(prev.seq)}: its prev isn't that event's hash. ${lost(e.seq)}`);
+    // a refused credential's event a relay of 0.5 or before wrote with the client's address: the relay
+    // gives it whole only to an admin, and without the address its hash can't check
+    if (e.redacted === true && auditHash(e, k) !== e.hash)
+      return stop(e.seq, 'redacted', `Event ${auditWhat(e)} came without the address an older relay wrote in it, which the relay gives only to an admin, so it can't be checked here. Check the log with an admin's Oby (${meCmd()} admin claim makes yours one), or an export an admin made. ${lost(e.seq)}`);
     if (auditHash(e, k) !== e.hash) return stop(e.seq, 'hash', `Event ${auditWhat(e)} doesn't check with this key: it was changed, or the key is wrong. ${lost(e.seq)}`);
     prev = e;
     r.count++;
@@ -2604,7 +2608,7 @@ function auditReport(res, relay) {
     if (['content', 'head', 'kept-head', 'since'].includes(res.failure.kind)) {
       if (res.events) lines.push(`  The chain itself checks: #${auditN(res.from)} to #${auditN(res.to)}.`);
     } else if (res.events) lines.push(`  #${auditN(res.from)} to #${auditN(res.to)} check.`);
-    if (relay?.says) lines.push("  The relay says its chain is verified: that's its own word, and this check, on your machine, says otherwise.");
+    if (relay?.says && res.failure.kind !== 'redacted') lines.push("  The relay says its chain is verified: that's its own word, and this check, on your machine, says otherwise.");
     if (res.failure.kind === 'kept-head') lines.push(dim(`  Only if this Sphere was started afresh on purpose: delete ${printable(res.keptHead.file)}, and the next check keeps a new head.`));
   }
   for (const n of res.notes) lines.push(`  ${n}`);

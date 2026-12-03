@@ -230,6 +230,14 @@ let pollsOpen = 0; // long-polls waiting, all readers (streams: streams.size)
 
 const ALL = () => true;
 const WATCHERS = (st) => st.role === 'viewer' || st.role === 'console';
+// A refused credential's event as a relay of 0.5 or before wrote it: `unauthorized: <kind> from
+// <address>` (this version writes no address). The audit log is kept for good and its chain can't be
+// rewritten, so whoever isn't an admin (the admin key, or an admin's token) reads such an event, and
+// gets it live, without the address, marked `redacted` (its hash then no longer checks: an admin's
+// copy does)
+const OLD_DENY = /^(unauthorized: (?:an unknown agent token|a wrong admin key|a wrong Sphere key)) from .*?(?=, now rate-limited| · |$)/;
+const auditFor = (e, admin) => (admin || e?.type !== 'deny' || typeof e.detail !== 'string' || !OLD_DENY.test(e.detail) ? e : { ...e, detail: e.detail.replace(OLD_DENY, '$1'), redacted: true });
+const ADMIN_STREAM = (st) => !!st.keyAll || (!!st.agentId && isAdmin(S.agents[st.agentId]));
 const NOT_REPS = (st) => st.role !== 'rep';
 
 // ================================================================ apply: the one place state changes
@@ -344,7 +352,8 @@ function apply(op, liveEvents = true) {
       auditEvents.push(op.e);
       auditHead = { seq: op.e.seq, hash: op.e.hash };
       if (op.e.type === 'deny') counts.denials++;
-      ev.push(['audit', op.e, WATCHERS]);
+      if (auditFor(op.e, false) === op.e) ev.push(['audit', op.e, WATCHERS]);
+      else ev.push(['audit', op.e, (st) => WATCHERS(st) && ADMIN_STREAM(st)], ['audit', auditFor(op.e, false), (st) => WATCHERS(st) && !ADMIN_STREAM(st)]);
       break;
     case 'claim':
       S.claims.set(op.key, { instance: op.instance, ts: op.ts });
@@ -3420,7 +3429,7 @@ async function route(req, res, url) {
   if (m === 'GET' && p === '/api/stats') return send(res, 200, stats());
   if (m === 'GET' && p === '/api/instruments') return send(res, 200, { instruments: INSTRUMENTS, offered: offeredInstruments(), rules: { ...S.policy, paused: S.paused } });
   if (m === 'GET' && p === '/api/files') return send(res, 200, { files: visibleFiles(viewOf(req, me), listFiles()) });
-  if (m === 'GET' && p === '/api/audit') return send(res, 200, auditPage(url));
+  if (m === 'GET' && p === '/api/audit') return send(res, 200, auditPage(url, admin));
 
   if (m === 'GET' && p === '/api/messages') {
     const channel = url.searchParams.get('channel');
@@ -4218,7 +4227,7 @@ function auditHit(e, f) {
   }
   return true;
 }
-function auditPage(url) {
+function auditPage(url, admin) {
   const sp = url.searchParams;
   const asked = Math.floor(Number(sp.get('limit')));
   const limit = asked > 0 ? Math.min(1000, asked) : 200;
@@ -4231,12 +4240,15 @@ function auditPage(url) {
   const after = cursor('after');
   const before = after === null ? cursor('before') : null;
   const f = auditQuery(sp);
-  const hit = (e) => !!e && (!f || auditHit(e, f));
+  // each event as this reader gets it (auditFor: an older relay's address only to an admin); the
+  // filters run over that too, so a search can't find what the page leaves out
+  const view = (e) => auditFor(e, admin);
+  const hit = (e) => !!e && (!f || auditHit(view(e), f));
   const list = [];
   if (after !== null) {
-    for (let i = auditEvents.findIndex((e) => e && e.seq > after); i >= 0 && i < auditEvents.length && list.length < limit; i++) if (hit(auditEvents[i])) list.push(auditEvents[i]);
+    for (let i = auditEvents.findIndex((e) => e && e.seq > after); i >= 0 && i < auditEvents.length && list.length < limit; i++) if (hit(auditEvents[i])) list.push(view(auditEvents[i]));
   } else {
-    for (let i = auditEvents.length - 1; i >= 0 && list.length < limit; i--) if (hit(auditEvents[i]) && (before === null || auditEvents[i].seq < before)) list.push(auditEvents[i]);
+    for (let i = auditEvents.length - 1; i >= 0 && list.length < limit; i--) if (hit(auditEvents[i]) && (before === null || auditEvents[i].seq < before)) list.push(view(auditEvents[i]));
     list.reverse();
   }
   // where this page sits among what matches (an empty page: past its cursor)

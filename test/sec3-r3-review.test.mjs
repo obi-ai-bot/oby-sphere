@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { relay, call, members, until, tempDir, KEY, ADMIN } from './relay-hardening-helpers.mjs';
+import { relay, call, members, until, tempDir, listen, KEY, ADMIN } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
 import { sealedSphere, envelope, waitFor, freePort, stop } from './sealing-hostile-helpers.mjs';
 import { consoleAuth } from './console-auth-helpers.mjs';
@@ -67,6 +67,94 @@ async function relayOf(file, env, tmp) {
   assert.ok(up && p.exitCode === null, `the ${file} relay did not start: ${errs}`);
   return { base, stop: stopIt, errs: () => errs };
 }
+
+// ===== the relay: what its audit log tells everyone with the join key, on the Sphere's update path
+
+describe('what the Sphere shows everyone with the join key, once it was updated', () => {
+  // S3-R3-REVIEW-04. S3-R3-PAGE-01's fix (70f4cc1) stops authFailed writing the client's address
+  // into a refused credential's audit event, and API.md now says the event names "never the client's
+  // address: everyone with the join key reads the log". But every 0.5.0 relay wrote `unauthorized:
+  // <kind> from <address>`, the audit log is kept for good and its chain can't be rewritten, and GET
+  // /api/audit serves it as it was written. A Sphere on 0.5.0 behind a proxy it trusts (as on Vercel):
+  // once it's updated, every invitee still reads the addresses of each stale-key viewer, each member
+  // on a replaced token and the operator mistyping the admin key, from the Sphere's whole life.
+  test("the audit log a join-key holder reads holds no client's network address, in a Sphere updated from 0.5.0 too", { timeout: 90000 }, async (tc) => {
+    const t = tempDir('sec3-r3-review-audit');
+    const fake = await startFakeUpstash();
+    tc.after(async () => {
+      await fake.close();
+      t.remove();
+    });
+    const env = { SPHERE_STORE: 'redis', UPSTASH_REDIS_REST_URL: fake.url, UPSTASH_REDIS_REST_TOKEN: fake.token, SPHERE_REDIS_PREFIX: 'r3review-audit:', SPHERE_TRUST_PROXY: '1' };
+    const from = (ip) => ({ 'x-forwarded-for': ip });
+    // the Sphere as 0.5.0 runs it, behind the one proxy it trusts: a viewer whose page still has the
+    // join key from before an admin rotated it, and the operator mistyping the admin key
+    const was = await relayOf(released('v0.5.0', t.dir), env, t.dir);
+    try {
+      assert.equal((await call(was.base, 'GET', '/api/info', { key: 'join-key-from-before-it-was-rotated-0000', headers: from('203.0.113.7') })).status, 401);
+      assert.equal((await call(was.base, 'GET', '/api/admin/check', { key: KEY, admin: 'admin-key-with-one-letter-wrong-00000', headers: from('2001:db8:77:5::1') })).status, 401);
+    } finally {
+      await was.stop();
+    }
+    // updated: the current relay on the same store
+    const now = await relay(env, { tmp: t.dir, procs });
+    try {
+      const seen = await call(now.base, 'GET', '/api/audit?limit=1000', { key: KEY, headers: from('192.0.2.200') });
+      assert.equal(seen.status, 200);
+      assert.ok(seen.events.filter((e) => e.type === 'deny').length >= 2, `control: the refused credentials were audited: ${JSON.stringify(seen.events.map((e) => e.detail))}`);
+      for (const addr of ['203.0.113.7', '2001:db8:77:5']) {
+        const shown = seen.events.filter((e) => JSON.stringify(e).includes(addr));
+        assert.deepEqual(shown.map((e) => e.detail), [], `${addr} is in what everyone with the join key reads, after the update`);
+      }
+      // a member reads it as a viewer does; an admin, whole (the copy its chain checks with)
+      const m = await members(now.base, ['alice']);
+      const hers = await call(now.base, 'GET', '/api/audit?limit=1000', { token: m.alice.token });
+      assert.ok(hers.events.some((e) => e.type === 'deny') && !JSON.stringify(hers.events).includes('203.0.113.7'), `a member reads 203.0.113.7 in the audit log: ${JSON.stringify(hers.events.map((e) => e.detail))}`);
+      const whole = await call(now.base, 'GET', '/api/audit?limit=1000', { key: KEY, admin: ADMIN, headers: from('192.0.2.200') });
+      assert.ok(whole.events.some((e) => e.detail === 'unauthorized: a wrong Sphere key from 203.0.113.7'), `control: the admin key reads the event as it was written: ${JSON.stringify(whole.events.map((e) => e.detail))}`);
+      // nor does a search find it: the log's filters see each event as its reader gets it
+      const sought = await call(now.base, 'GET', '/api/audit?q=203.0.113.7', { token: m.alice.token });
+      assert.equal(sought.status, 200);
+      assert.equal(sought.matched, 0, `a member's search for 203.0.113.7 matched ${sought.matched} events: ${JSON.stringify(sought.events.map((e) => e.detail))}`);
+      const theirs = await call(now.base, 'GET', '/api/audit?q=203.0.113.7', { key: KEY, admin: ADMIN, headers: from('192.0.2.200') });
+      assert.ok(theirs.matched >= 1, `control: the admin key's search finds it: ${JSON.stringify(theirs)}`);
+      // checked on a machine with the admin key: an admin's copy checks; one read without an admin's
+      // credential says plainly why it can't, rather than that the log was changed
+      const verify = (events, name) => {
+        const file = path.join(t.dir, name);
+        fs.writeFileSync(file, events.map((e) => JSON.stringify(e) + '\n').join(''));
+        const none = path.join(t.dir, 'no-profiles');
+        fs.mkdirSync(none, { recursive: true });
+        return spawnSync(process.execPath, [path.join(ROOT, 'rep.mjs'), 'admin', 'audit', 'verify', file], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: t.dir, TMPDIR: os.tmpdir(), OBYSPHERE_HOME: none, OBYSPHERE_APP_HOME: path.join(t.dir, 'app'), OBYSPHERE_NO_UPDATE_CHECK: '1', OBYSPHERE_ADMIN_KEY: ADMIN } });
+      };
+      const ok = verify(whole.events, 'admin.jsonl');
+      assert.equal(ok.status, 0, `control: an admin's copy of the log checks: ${ok.stdout}${ok.stderr}`);
+      const cut = verify(seen.events, 'viewer.jsonl');
+      assert.equal(cut.status, 1, `${cut.stdout}${cut.stderr}`);
+      assert.match(cut.stdout + cut.stderr, /only to an admin/, 'audit verify says why a copy read with the join key alone can\'t be checked');
+      // and live: a 0.5.0 deployment still reachable on the same store refuses another stale key, and
+      // the current relay sends that event on to the streams open there
+      const viewer = listen(now.base, { 'x-sphere-key': KEY, 'x-forwarded-for': '192.0.2.201' });
+      const operator = listen(now.base, { 'x-sphere-key': KEY, 'x-admin-key': ADMIN, 'x-forwarded-for': '192.0.2.202' });
+      tc.after(() => (viewer.close(), operator.close()));
+      await Promise.all([viewer.ready, operator.ready]);
+      const still = await relayOf(released('v0.5.0', t.dir), env, t.dir);
+      try {
+        assert.equal((await call(still.base, 'GET', '/api/info', { key: 'join-key-from-before-it-was-rotated-1111', headers: from('198.51.100.9') })).status, 401);
+      } finally {
+        await still.stop();
+      }
+      const deny = (l) => l.got.find(([ev, d]) => ev === 'audit' && d?.type === 'deny' && /wrong Sphere key/.test(d.detail) && d.seq > whole.head.seq);
+      // the current relay reads it from the store at its next write
+      assert.ok((await call(now.base, 'POST', '/api/messages', { token: m.alice.token, body: { channel: 'general', text: 'a note' } })).message);
+      assert.ok(await until(() => deny(viewer) && deny(operator), 20000), `control: both streams got the event: ${JSON.stringify([viewer.got, operator.got].map((g) => g.filter(([ev]) => ev === 'audit')))}`);
+      assert.ok(deny(operator)[1].detail.includes('198.51.100.9'), 'control: the admin key gets it whole');
+      assert.ok(!JSON.stringify(deny(viewer)[1]).includes('198.51.100.9'), `198.51.100.9 is in what a stream opened with the join key gets: ${deny(viewer)[1].detail}`);
+    } finally {
+      await now.stop();
+    }
+  });
+});
 
 // ===== the CLI: what answers at a console's port
 
