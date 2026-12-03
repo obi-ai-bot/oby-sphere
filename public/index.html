@@ -9171,7 +9171,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // focus and give it back; focus that survives the page's re-renders (it redraws a part whenever
   // the Sphere moves); and a polite voice for what changes while you listen. The voice waits a
   // moment for more of the same, then says one sentence, so a busy Sphere never floods a screen reader.
-  const A11Y = { voice: null, clear: null, from: null, fromKey: null, key: null, keyboard: false, opened: new Map(), drawn: new WeakMap() };
+  const A11Y = { voice: null, clear: null, from: null, fromKey: null, key: null, keyboard: false, opened: new Map(), drawn: new WeakMap(), closed: 0 };
   const FOCUSABLE = ['a[href]', 'button:not([disabled])', 'input:not([disabled]):not([type="hidden"])', 'select:not([disabled])', 'textarea:not([disabled])', 'summary', '[tabindex]'].map((s) => `${s}:not([tabindex="-1"])`).join(', ');
   const narrow = () => matchMedia('(max-width: 760px)').matches;
   // on screen and reachable: not hidden (a closed <details> keeps boxes for its contents), not behind
@@ -9450,7 +9450,12 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const was = A11Y.opened.get(m);
     if (!was) return;
     A11Y.opened.delete(m);
-    if (!openModal()) $('.window').inert = false;
+    if (!openModal()) {
+      $('.window').inert = false;
+      // and all of it restyled: Chromium can keep a page's buttons unclickable after the window stops
+      // being inert (a click goes to the scroller around them) until something restyles them
+      $('.window').style?.setProperty('--modal-closed', String(++A11Y.closed));
+    }
     const a = document.activeElement;
     if (a && a !== document.body && !m.contains(a)) return; // the dialog sent focus somewhere on purpose
     // back to what opened it, found again if its page was redrawn meanwhile; if the dialog took
