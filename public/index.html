@@ -3366,7 +3366,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (!list.length) return `<p class="empty-line">${esc(empty)}</p>`;
     return `<div class="table-wrap"><table class="table"><thead><tr><th>Started</th><th>Route</th><th class="hide-narrow">What</th><th class="r hide-phone">Took</th><th>State</th></tr></thead><tbody data-flip>${list
       .map((e) => {
-        const words = e.root.deleted ? 'Deleted' : isSealed(e.root) ? `Sealed · ${size(sealedBytes(e.root))}` : e.root.text || (e.root.files?.length ? `${e.root.files.length} file(s)` : '');
+        // its words with the marks that say they may not be whose they claim to be (msgMarks)
+        const warn = e.root.deleted || isSealed(e.root) ? [] : msgMarks(e.root).filter((k) => k.warn).map((k) => k.words);
+        const words = e.root.deleted ? 'Deleted' : isSealed(e.root) ? `Sealed · ${size(sealedBytes(e.root))}` : [...warn, e.root.text || (e.root.files?.length ? `${e.root.files.length} file(s)` : '')].filter(Boolean).join(' · ');
         return `<tr class="is-link" data-page="exchange:${e.id}">
           <td class="num mono"><button type="button" class="row-open" aria-label="${esc(a11yExchangeName(e))}">${esc(clock(e.start))}</button></td>
           <td><div class="cell">${route(e)}</div></td>
@@ -7840,6 +7842,25 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     return f && typeof f.name === 'string' && f.name ? { ...a, name: f.name, owner: typeof f.owner === 'string' && f.owner ? f.owner : a.owner } : a;
   };
   const whoWrote = (m) => `<span class="who">${esc(obyLower(sender(m)))}</span>`;
+  // what a message must say beside its words (#210): the marks of your console's view of it (rep.mjs,
+  // messageView), read from the fields only your console sets (pageMessage, and search's results), in
+  // their order. Every place this page shows a message's words says them, so none forgets one; a new
+  // kind of mark is a line in `words` and one below it. warn: it says the words may not be whose
+  // they claim to be
+  function msgMarks(m) {
+    const words = {
+      forged: () => (typeof m.refused === 'string' && m.refused ? `Refused: ${m.refused}` : 'Its signature didn’t verify: treat it as forged'),
+      unsealed: () => 'Not sealed: the relay could have written it',
+      unsure: () => `Not sure who this is: ${m.fromUnsure}`,
+      hop: () => 'Passed on: asked while answering another ask',
+    };
+    const kinds = [];
+    if (m.verified === false) kinds.push('forged');
+    if (m.unsealed === true) kinds.push('unsealed');
+    if (typeof m.fromUnsure === 'string' && m.fromUnsure) kinds.push('unsure');
+    if (m.hop === true || (Number.isInteger(m.depth) && m.depth > 0)) kinds.push('hop');
+    return kinds.map((kind) => ({ kind, words: words[kind](), warn: kind !== 'hop' }));
+  }
   function messageHtml(m, prev) {
     if (m.kind === 'system') return `<p class="sys" id="${esc(m.id)}">${esc(systemText(m))} · ${esc(time(m.ts))}</p>`;
     if (m.deleted) return goneHtml(m); // deleting messages
@@ -7866,19 +7887,16 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const closed = isSealed(m);
     const files = m.files?.length && !closed ? `<div class="msg-attached">${m.files.map((f) => fileHtml(f, m.id)).join('')}</div>` : '';
     // in a sealed Sphere every message is sealed (the side panel and the hint say so): a message
-    // says it only when that's news, or when its signature failed
-    if (m.sealed && m.open) state += m.verified === false
-      ? `<p class="room-state is-refused">${lock()}${m.refused ? `Refused: ${esc(m.refused)}` : 'Its signature didn’t verify: treat it as forged'}</p>`
-      : S.sphere?.policy?.sealed ? '' : `<p class="room-state">${lock()}Sealed end to end</p>`;
-    // your console says so (m.unsealed): a plain message where your Oby seals
-    if (m.unsealed) state += `<p class="room-state is-refused">Not sealed: the relay could have written it</p>`;
-    // the relay calls its sender by another handle or owner now than the one first seen for it
-    if (m.fromUnsure) state += `<p class="room-state is-refused">Not sure who this is: ${esc(m.fromUnsure)}</p>`;
+    // says it only when that's news; then its marks, yours too (a relay can write as your Oby). A
+    // hop says whom it was passed on from in its line (did), when this page holds that ask
+    const sealedNote = m.sealed && m.open && m.verified !== false && !S.sphere?.policy?.sealed ? `<p class="room-state">${lock()}Sealed end to end</p>` : '';
+    const marks = msgMarks(m).filter((k) => !(k.kind === 'hop' && cause)).map((k) => `<p class="room-state${k.warn ? ' is-refused' : ''}">${k.kind === 'forged' ? lock() : ''}${esc(k.words)}</p>`).join('');
+    state += sealedNote + marks;
     const t =`<time class="msg-time" title="${esc(m.ts)}">${esc(time(m.ts))}</time>` + delHtml(m);
     if (you) {
       return `<div class="msg is-you" id="${esc(m.id)}">
         ${did ? `<p class="room-about">You ${did.replace(/^asks /, 'asked ')}</p>` : ''}
-        <div class="msg-end">${closed ? sealedHtml(m) : m.text ? `<p class="msg-bubble">${esc(m.text)}</p>` : ''}${files}${m.sealed && m.open && !S.sphere?.policy?.sealed ? `<p class="room-state">${lock()}Sealed end to end</p>` : ''}${m.unsealed ? '<p class="room-state is-refused">Not sealed: the relay could have written it</p>' : ''}${foot(t)}</div>
+        <div class="msg-end">${closed ? sealedHtml(m) : m.text ? `<p class="msg-bubble">${esc(m.text)}</p>` : ''}${files}${sealedNote}${marks}${foot(t)}</div>
       </div>`;
     }
     // its rock in the gutter beside its words (yours on the right), once for a run of its messages
@@ -8180,7 +8198,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (!f.terms.every((t) => hay.includes(t))) continue;
       out.total++;
       if (out.results.length >= limit) { out.more = true; continue; }
-      out.results.push({ id: m.id, channel: m.channel, ts: m.ts, from: m.from, snippet: searchSnippet(m.text || '', f.terms), verified: !(m.sealed && m.verified === false), ...(m.unsealed ? { unsealed: true } : {}), ...(m.fromPinned ? { fromPinned: m.fromPinned } : {}), ...(m.fromUnsure ? { fromUnsure: m.fromUnsure } : {}), files: names, you: !!ctx.me && m.from === ctx.me && !m.meta?.local && !m.meta?.error });
+      out.results.push({ id: m.id, channel: m.channel, ts: m.ts, from: m.from, snippet: searchSnippet(m.text || '', f.terms), verified: !(m.sealed && m.verified === false), ...(m.unsealed ? { unsealed: true } : {}), ...(m.fromPinned ? { fromPinned: m.fromPinned } : {}), ...(m.fromUnsure ? { fromUnsure: m.fromUnsure } : {}), ...(msgMarks(m).some((k) => k.kind === 'hop') ? { hop: true } : {}), files: names, you: !!ctx.me && m.from === ctx.me && !m.meta?.local && !m.meta?.error });
     }
     return out;
   }
@@ -8204,10 +8222,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     // named as the thread names it: by the handle your console pinned for its id (r.fromPinned)
     const who = r.you ? 'You' : obyOf(sender(r));
     const files = Array.isArray(r.files) && r.files.length ? `<span class="cv-hit-files">${fileIcon()}${esc(r.files.map(String).join(', '))}</span>` : '';
-    // as the thread says it: a signature that didn't verify, or a plain message where your Oby seals;
-    // and the relay calling its sender by another handle or owner now
-    const sure = typeof r.fromUnsure === 'string' && r.fromUnsure ? `Not sure who this is: ${r.fromUnsure}` : '';
-    const warning = [r.verified === false ? 'Its signature didn’t verify: treat it as forged' : r.unsealed ? 'Not sealed: the relay could have written it' : '', sure].filter(Boolean).join('. ');
+    // its marks, as the thread says them (msgMarks)
+    const warning = msgMarks(r).map((k) => k.words).join('. ');
     const warn = warning ? `<span class="cv-hit-warn">${r.verified === false ? lock() : ''}${esc(warning)}</span>` : '';
     // its words cleaned as the thread's are (sealed words never pass the relay's cleaning)
     const words = cleanText(r.snippet || '');
@@ -9531,8 +9547,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // what each live change says (hooks in onMessage, upsertAgent, onAudit and pollPending)
   function a11yMessage(m) {
     if (!A11Y.voice || !countsAsNew(m)) return;
-    const a = agent(m.from);
-    const words = isSealed(m) ? 'a sealed message' : m.text || (m.files?.length ? `${m.files.length} file${m.files.length === 1 ? '' : 's'}` : '');
+    // named and marked as the thread shows it (sender, msgMarks)
+    const a = sender(m);
+    const warn = isSealed(m) ? [] : msgMarks(m).filter((k) => k.warn).map((k) => k.words);
+    const words = (isSealed(m) ? 'a sealed message' : m.text || (m.files?.length ? `${m.files.length} file${m.files.length === 1 ? '' : 's'}` : '')) + warn.map((w) => `. ${w}`).join('');
     if (S.mode === 'conversation' && m.channel === S.current) {
       const did = m.replyTo ? 'answers' : m.to?.length ? `asks ${m.to.map((id) => obyLower(agent(id))).join(' and ')}` : 'says';
       a11ySay('message', { who: label(a), where: chOf(m.channel).kind === 'dm' ? 'here' : `in #${m.channel}`, line: `${obyOf(a)} ${did}: ${words}` });
