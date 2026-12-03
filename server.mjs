@@ -859,7 +859,8 @@ function wrapCredentials(b) {
 //          raise is one RPUSH that can't lower it
 // 0.7.0: credential hashes are keyed (see "credentials"); a relay before it compares a bare SHA-256
 // with them, refuses every member, and writes hashes this one refuses. And members' keys v2 and
-// envelope v3 (#253, #254), which a relay of 0.6 takes for no keys and refuses
+// envelope v3 (#253, #254), which a relay of 0.6 takes for no keys and refuses, and it purges what
+// 0.6 kept sealed classically (#256)
 const STORE_FLOOR = '0.7.0';
 // this relay's version, for the floor: its API's (VERSION, major.minor), or STORE_FLOOR when a
 // release between two of those raised the floor (or it's the same version, spelt in full)
@@ -1004,7 +1005,8 @@ function fsStore() {
         return appendLog({ f: op.f });
       case 'delete': // deleting messages: the words leave the disk within seconds, its files at once
         appendLog({ d: op.id, at: op.at, by: op.by, files: op.files || [], ...(op.channel ? { channel: true } : {}) });
-        compactSoon();
+        if (op.purge) cutDue = true; // purging at start: the log is rewritten once, at the commit's end
+        else compactSoon();
         return removeFiles(op.files);
       case 'expire': // a cut: the messages and files it removed leave the disk at once, the messages
         // with one rewrite at the end of its commit (a fair cut is one operation for each member it takes from)
@@ -3073,6 +3075,42 @@ function deleteChannelOps(b, me, who, ch, max = CHANNEL_DELETE_BATCH, before = 0
   const people = ch.members.filter((id) => S.agents[id] && !S.agents[id].removed).length;
   b.audit('channel', { actor: who.id, detail: `#${ch.name} deleted (${ch.kind}, ${people} member${people === 1 ? '' : 's'}): ${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} in it ${n === 1 ? 'is a tombstone' : 'are tombstones'} now${ch.kind === 'private' ? ', and its name comes back only as a private channel' : ''}${who.by}` });
   return { n: batch.length, gone: true };
+}
+
+// ===== purging what was sealed classically (#256)
+//
+// A relay of this version takes no classical envelope (v1, v2: X25519 and Ed25519), and at its start
+// purges any it still holds from before the cut, as deletions: each message becomes its tombstone
+// (where, when and its place in a thread stay; its envelope and files go, from memory and from
+// storage, as for a member's own deletion), with a `delete` event carrying its own event's content
+// so the chain still verifies, and one `purge` event says how many. The file store's log is
+// rewritten at the end of each commit, so no byte of a purged envelope is left in it; on Redis each
+// entry is overwritten by position, and a copy folded into a snapshot leaves at the compaction the
+// deletion brings forward. A later start finds nothing, and audits nothing. No endpoint, no admin step.
+const PURGE_BATCH = 200;
+const classical = (m) => !!m.sealed && !m.deleted && !(m.sealed.v === 3 && m.sealed.suite === SUITE);
+async function purgeClassical() {
+  let n = 0;
+  for (;;) {
+    const b = await store.commit((b) => {
+      const at = now();
+      indexChain();
+      for (const m of messages.filter(classical).slice(0, PURGE_BATCH)) {
+        const files = Object.values(S.files).filter((f) => !f.deleted && f.messageId === m.id).map((f) => f.id);
+        // the content its own event carried (what the chain checks a tombstone by); a message with
+        // no event of its own (from before the audit chain) has nothing to answer for
+        const own = chain.events.get(m.id);
+        if (own) b.audit('delete', { actor: null, target: m.from ?? null, ref: m.id, content: own.content, detail: `purged: a message sealed before v3 · #${m.channel}${files.length ? ` · ${files.length} file${files.length > 1 ? 's' : ''}` : ''}` });
+        b.push({ t: 'delete', id: m.id, by: null, at, files, purge: true });
+      }
+    });
+    const done = b.ops.filter((o) => o.t === 'delete').length;
+    n += done;
+    if (done < PURGE_BATCH) break;
+  }
+  if (!n) return 0;
+  await store.commit((b) => b.audit('purge', { actor: 'operator', detail: `${n} message${n > 1 ? 's' : ''} sealed before v3 (X25519, Ed25519) purged at start: tombstones now, their envelopes and files gone` }));
+  return n;
 }
 
 // ===== keeping messages for a set time (#139)
@@ -5522,6 +5560,8 @@ async function init() {
     markCompaction(b); // compaction: say once, in the log, that a relay that compacts is here
   });
   await maybeCut(); // keeping messages: past retainMessages (a log from before cuts were recorded), or expired
+  const purged = await purgeClassical(); // what was sealed before v3 (#256)
+  if (purged) console.log(`  purged ${purged} message${purged > 1 ? 's' : ''} sealed before v3 (X25519, Ed25519): tombstones now`);
   startInfo = info;
   // localhost only where the relay holds both loopbacks (listen() below); else the address it holds
   const host = CFG.host.toLowerCase().replace(/^\[|\]$/g, '');
