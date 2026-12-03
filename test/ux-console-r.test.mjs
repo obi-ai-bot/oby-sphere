@@ -189,6 +189,7 @@ describe("Overview's numbers", () => {
       fmtMs: (n) => `${n}ms`,
       setPage: () => {},
       a11yDraw: (el, html) => { el.innerHTML = html; return true; }, // (#137: a part with the same markup is left as it is)
+      motionMs: () => 0, // (a changed number slides in: not here)
     };
     const { updateKpis } = sandbox({ consts: ['KPI_GO', 'kpi'], fns: ['workingNow', 'updateKpis'] }, ctx);
     updateKpis();
