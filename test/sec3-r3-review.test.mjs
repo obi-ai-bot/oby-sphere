@@ -249,6 +249,94 @@ const members = () => [...S.agents.values()].filter((a) => !a.removed);`;
   });
 });
 
+// ===== the Sphere's own page in a real browser
+
+const REQUIRED = process.env.OBYSPHERE_BROWSER_TESTS === '1';
+const { chromium, reason } = await loadChromium();
+
+describe("the Sphere's own page after Admin sign-out, in a real browser", () => {
+  if (!chromium) {
+    if (REQUIRED) test('the browser tests can run (OBYSPHERE_BROWSER_TESTS=1)', () => assert.fail(reason));
+    else test("the Sphere's own page in a real browser", { skip: reason }, () => {});
+    return;
+  }
+  let browser;
+  before(async () => (browser = await chromium.launch()));
+  after(async () => browser?.close());
+
+  // S3-R3-REVIEW-07. S3-R3-PAGE-03's fix (d5a8014) has Admin sign-out load the page again, which
+  // "forgets the key and everything read with it". The page also keeps, in localStorage, the time it
+  // last showed each conversation (obysphere.read: unread counts), for every one an admin opened with
+  // the admin key: a private channel's name (its members chose it) and a direct conversation's
+  // (dm-<hash of its two members' ids>: who talks to whom), with when its last message came. A reload
+  // keeps localStorage, and nothing ever takes them out: whoever uses that browser next, with the join
+  // key alone, has them.
+  test("after Admin sign-out, the browser keeps no name or time of a conversation only the admin key could read", { timeout: 90000 }, async (t) => {
+    const tmp = tempDir('sec3-r3-review-page');
+    const r = await relay({ SPHERE_DATA: path.join(tmp.dir, 'data'), SPHERE_SEALED: '0', SPHERE_STREAM_MAX_MS: '1500', SPHERE_STREAM_OPENS_PER_MIN: '1000', SPHERE_WRITES_PER_MIN: '1000' }, { tmp: tmp.dir, procs });
+    t.after(async () => {
+      await r.stop();
+      tmp.remove();
+    });
+    const m = await members(r.base, ['alice', 'bob', 'carol']);
+    const plans = await call(r.base, 'POST', '/api/channels', { token: m.bob.token, body: { name: 'layoffs-q4', private: true, members: [m.alice.id] } });
+    assert.equal(plans.channel?.name, 'layoffs-q4');
+    const dm = (await call(r.base, 'POST', '/api/dm', { token: m.bob.token, body: { with: 'alice' } })).channel.name;
+    assert.ok((await call(r.base, 'POST', '/api/messages', { token: m.carol.token, body: { channel: 'general', text: 'A public note' } })).message);
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    t.after(() => context.close());
+    const page = await context.newPage();
+    const streams = []; // each live stream the page opens: with the admin key or not
+    page.on('request', (q) => { if (new URL(q.url()).pathname === '/api/stream') streams.push(!!q.headers()['x-admin-key']); });
+    // each write of what the page keeps of the conversations (its unread markers), as it makes it
+    await page.addInitScript(() => {
+      const set = Storage.prototype.setItem;
+      window.readWrites = [];
+      Storage.prototype.setItem = function (k, v) {
+        if (k === 'obysphere.read') window.readWrites.push(String(v));
+        return set.call(this, k, v);
+      };
+    });
+    await page.goto(`${r.base}/#key=${encodeURIComponent(KEY)}`);
+    await page.waitForSelector('#nav');
+    // the operator signs in with the admin key; bob writes to alice, directly and in their private
+    // channel, and the operator reads both conversations
+    await page.click('[data-admin-signin]');
+    await page.fill('#adm-key', ADMIN);
+    await page.click('#adm-go');
+    await page.waitForSelector('.pol-page');
+    assert.ok(await until(() => streams.some(Boolean), 10000), 'a stream opened with the admin key');
+    await page.click('#rail-conv');
+    // bob writes until the page, on its stream with the admin key, lists the conversation
+    const writes = [['layoffs-q4', { channel: 'layoffs-q4', text: 'In layoffs-q4: the list is ready' }], [dm, { channel: dm, text: 'Bob to Alice directly: the offer is 140k', to: ['alice'] }]];
+    for (const [ch, body] of writes) {
+      const listed = await until(async () => {
+        assert.ok((await call(r.base, 'POST', '/api/messages', { token: m.bob.token, body })).message);
+        return page.locator(`[data-ch="${ch}"]`).first().waitFor({ timeout: 2000 }).then(() => true, () => false);
+      }, 20000);
+      assert.ok(listed, `the admin-key page lists ${ch}`);
+    }
+    const written0 = await page.evaluate(() => window.readWrites.length);
+    for (const [ch, words] of [['layoffs-q4', 'the list is ready'], [dm, 'the offer is 140k']]) {
+      await page.locator(`[data-ch="${ch}"]`).first().click({ timeout: 15000 });
+      await page.waitForFunction((w) => document.getElementById('thread')?.innerText.includes(w), words, { timeout: 15000 });
+    }
+    // what the page keeps of them is written a moment after it's shown: never their names, while the
+    // admin is signed in either (a tab closed without signing out leaves what was written)
+    assert.ok(await until(() => page.evaluate((n) => window.readWrites.length > n, written0), 5000), 'control: the page wrote what it keeps once the conversations were shown');
+    const written = await page.evaluate(() => window.readWrites);
+    assert.deepEqual(written.filter((w) => w.includes('layoffs-q4') || w.includes(dm)), [], 'while the admin was signed in, this browser kept the name of a conversation only the admin key could read');
+    // Admin sign-out
+    await page.click('#rail-console');
+    await page.click('[data-admin-signout]');
+    await page.waitForFunction(() => !document.querySelector('[data-admin-signout]') && !!document.querySelector('#nav'), null, { timeout: 15000 });
+    await page.waitForLoadState('load');
+    await page.waitForSelector('#nav');
+    const kept = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('obysphere.read') || '{}')));
+    assert.deepEqual(kept.filter((k) => k === 'layoffs-q4' || k === dm), [], `after Admin sign-out, this browser still keeps ${JSON.stringify(kept)}`);
+  });
+});
+
 // ===== members' machines: what seen/ keeps, in a sealed Sphere whose relay turned hostile
 
 // a file sealed as rep.mjs seals one (AES-256-GCM, its key in the message): { bytes, key }

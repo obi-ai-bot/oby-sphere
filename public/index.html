@@ -6486,7 +6486,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       const since = R.read[name] || '';
       S.unread[name] = S.messages.filter((m) => m.channel === name && m.ts > since && countsAsNew(m)).length;
     }
-    if (fresh) saveRead();
+    if (fresh || !CONSOLE) saveRead();
     if (!S.channels.has(S.current)) S.current = 'general';
     document.addEventListener('visibilitychange', () => {
       if (document.hidden || S.mode !== 'conversation') return;
@@ -6497,9 +6497,13 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     });
   }
   const countsAsNew = (m) => m.kind !== 'system' && !m.deleted && !(S.me && m.from === S.me.id); // deleted: one that reached this page as its tombstone
+  // What the browser keeps of them. On the Sphere's own page (no member's token), only the channels
+  // the join key shows: a private channel or a direct conversation is read there with the admin key,
+  // which a reload or Admin sign-out forgets, and so does the browser, its name and time included
+  // (one kept before is left out too)
   function saveRead() {
     clearTimeout(R.timer);
-    R.timer = setTimeout(() => store.set('obysphere.read', JSON.stringify(R.read)), 400);
+    R.timer = setTimeout(() => store.set('obysphere.read', JSON.stringify(CONSOLE ? R.read : Object.fromEntries(Object.entries(R.read).filter(([n]) => S.channels.has(n) && !isClosed(S.channels.get(n)))))), 400);
   }
   function markRead(name, ts) {
     S.unread[name] = 0;
