@@ -625,7 +625,7 @@ async function join() {
   const afresh = again && before?.sphere !== sphere;
 
   const keys = genKeys();
-  const res = await fetch(sphere + '/api/join', {
+  const res = await fetch(relayBase(sphere) + '/api/join', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(code ? { 'x-sphere-invite': code } : { 'x-sphere-key': key }) },
     body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: { seal: keys.seal.x, sign: keys.sign.x, envelopes: ENVELOPES }, ...(bot ? { bot: true } : {}) }),
@@ -1347,7 +1347,7 @@ async function ui() {
       const gone = () => ac.abort();
       res.on('close', gone);
       if (res.destroyed || req.socket?.destroyed) gone();
-      const relay = () => fetch(p.sphere + url.pathname + url.search, { method: req.method, headers: { ...headers, authorization: `Bearer ${p.token}` }, body, signal: ac.signal, redirect: 'error' });
+      const relay = () => fetch(relayBase(p.sphere) + url.pathname + url.search, { method: req.method, headers: { ...headers, authorization: `Bearer ${p.token}` }, body, signal: ac.signal, redirect: 'error' });
       // the call goes, and goes again, only for a secret that still opens this console
       if (res.signedOut()) return;
       let r = await relay();
@@ -1877,7 +1877,7 @@ function rotatedInvite(p, j) {
 // does this key still open the Sphere? true, false (refused), or null (couldn't tell)
 async function keyOpens(p, key) {
   try {
-    const r = await fetch(p.sphere + '/api/info', { headers: { 'x-sphere-key': key }, redirect: 'error', signal: AbortSignal.timeout(8000) });
+    const r = await fetch(relayBase(p.sphere) + '/api/info', { headers: { 'x-sphere-key': key }, redirect: 'error', signal: AbortSignal.timeout(8000) });
     await r.body?.cancel().catch(() => {});
     return r.ok ? true : r.status === 401 ? false : null;
   } catch {
@@ -2337,7 +2337,7 @@ async function adminRename(p, words) {
 // `alone`: the admin key without the token, for an Oby that is itself suspended (operatorAuth)
 async function adminFetch(p, method, url, body, headers = {}, alone = false) {
   if (headers['x-admin-key'] && adminKeyPlainHttp(p)) throw new Error(adminKeyPlainHttp(p));
-  const r = await fetch(p.sphere + url, {
+  const r = await fetch(relayBase(p.sphere) + url, {
     method,
     headers: { ...(alone && headers['x-admin-key'] ? {} : { authorization: `Bearer ${p.token}` }), ...headers, ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
@@ -13309,7 +13309,7 @@ async function hookDirect(p, deadline, reach = () => 'who') {
   const since = Math.max(Date.now() - 86400e3, Date.parse(readJsonFile(seenFile, {})?.seenAt) || 0);
   const started = new Date().toISOString();
   const get = async (u) => {
-    const r = await fetch(p.sphere + u, { headers: { authorization: `Bearer ${p.token}` }, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
+    const r = await fetch(relayBase(p.sphere) + u, { headers: { authorization: `Bearer ${p.token}` }, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return jsonUpTo(r);
   };
@@ -14438,7 +14438,7 @@ function client(p, tool = null) {
     return data && typeof data === 'object' ? data : {};
   };
   const send = (method, url, body) =>
-    fetch(p.sphere + url, {
+    fetch(relayBase(p.sphere) + url, {
       method,
       headers: { authorization: `Bearer ${p.token}`, ...tag, ...(body ? { 'content-type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
@@ -14460,10 +14460,10 @@ function client(p, tool = null) {
     get: (u) => call('GET', u),
     post: (u, b) => call('POST', u, b || {}),
     del: (u) => call('DELETE', u),
-    raw: (u) => fetch(p.sphere + u, { headers: { authorization: `Bearer ${p.token}`, ...tag }, redirect: 'error' }),
+    raw: (u) => fetch(relayBase(p.sphere) + u, { headers: { authorization: `Bearer ${p.token}`, ...tag }, redirect: 'error' }),
     upload: async (bytes, name, mime) => {
       const r = await parse(
-        await fetch(p.sphere + '/api/files', {
+        await fetch(relayBase(p.sphere) + '/api/files', {
           method: 'POST',
           headers: { authorization: `Bearer ${p.token}`, ...tag, 'content-type': safeMime(mime || guessMime(name)), 'x-file-name': encodeURIComponent(safeName(name)) },
           body: bytes,
@@ -14542,7 +14542,7 @@ async function stream(p, role, { onEvent, onOpen, onDown }) {
   let backoff = 1000;
   for (;;) {
     try {
-      const res = await fetch(`${p.sphere}/api/stream?role=${role}`, { headers: { authorization: `Bearer ${p.token}`, accept: 'text/event-stream' }, redirect: 'error' });
+      const res = await fetch(`${relayBase(p.sphere)}/api/stream?role=${role}`, { headers: { authorization: `Bearer ${p.token}`, accept: 'text/event-stream' }, redirect: 'error' });
       // a new token, from token rotate: connect with it (it may land in profile.json a moment after the
       // relay closed this stream, so look once more before giving up)
       if (res.status === 401 && (tokenChanged(p) || (await new Promise((r) => setTimeout(r, 2000)), tokenChanged(p)))) continue;
@@ -14617,6 +14617,22 @@ function loadProfile() {
 function isLoopback(host) {
   const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
   return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
+// where a Sphere is reached: http://<name>.localhost is this machine (isLoopback lets a token go
+// there over plain http), so it's reached at 127.0.0.1 without asking a resolver. One that doesn't
+// know such names asks the network, and whoever answers would get the token. Anything else as it is
+// (over https the certificate says who answers)
+function relayBase(sphere) {
+  let u;
+  try {
+    u = new URL(sphere);
+  } catch {
+    return sphere;
+  }
+  if (u.protocol !== 'http:' || !u.hostname.toLowerCase().endsWith('.localhost')) return sphere;
+  u.hostname = '127.0.0.1';
+  return u.origin;
 }
 
 // the profile `obysphere profiles use <name>` chose, kept in <profiles>/.default-profile; null

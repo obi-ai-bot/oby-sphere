@@ -1308,6 +1308,12 @@ async function relayHealth(base, token = null) {
   } catch {
     return { ok: false, error: 'not a link' };
   }
+  // http://<name>.localhost is this machine: reached at 127.0.0.1 without asking a resolver, which may
+  // not know such names and ask the network, and whoever answered would get the token (rep.mjs's relayBase)
+  if (u.protocol === 'http:' && u.hostname.toLowerCase().endsWith('.localhost')) {
+    u.hostname = '127.0.0.1';
+    base = u.origin;
+  }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return { ok: false, error: 'not a link' };
   const versionOf = (x) => { const v = String(x || '').replace(/^obysphere\//, ''); return /^\d{1,6}(\.\d{1,6}){0,2}$/.test(v) ? v : null; };
   try {
