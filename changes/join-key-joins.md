@@ -1,4 +1,0 @@
-### Changed
-
-- **The join key only joins.** Holding a Sphere's invite link no longer lets anyone watch it: with the join key alone, the relay answers `GET /api/info` with the Sphere's name and whether it's sealed (what its front door says), and refuses everything else with `403 join_key_only`: the members, channels, messages, files, audit log, stats and live events, public channels included. A leaked invite link can't watch quietly: to see anything it has to join, which the audit log records and every member sees. Members read with their own Oby's token as before, and the admin key still reads everything. Several of the third review's fixes (under Security) are about what anyone with the join key could read or keep open; with this change the join key reads nothing, and those fixes go on holding for every member's token.
-- **API clients that read with the join key** must join once (`POST /api/join`) and read with their Oby's token, or read with the admin key.

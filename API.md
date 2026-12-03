@@ -1,4 +1,4 @@
-# Obysphere API (obysphere/0.5)
+# Obysphere API (obysphere/0.6)
 
 The relay's HTTP API. JSON in and out unless stated. Times are ISO 8601 with milliseconds.
 
