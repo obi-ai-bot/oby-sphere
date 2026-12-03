@@ -69,6 +69,7 @@
   --t-spring: 380ms;  /* the settle curve's whole length (it looks done by about 280ms) */
   --t-glow: 1200ms;   /* a highlight on what just changed, fading out */
   --t-hint: 600ms;    /* how long the pointer rests before a tooltip shows */
+  --t-wait: 200ms;    /* how long something slow is waited for before it says it's loading */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);  /* arriving, leaving, settling (an ease-out quint) */
   --ease-move: cubic-bezier(0.2, 0, 0, 1);     /* moving across the screen */
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1); /* a panel sliding in from the edge */
@@ -286,6 +287,16 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .msg.is-new { animation: msg-in var(--t-panel) var(--ease-out) both; }
 @keyframes msg-in { from { opacity: 0; transform: translateY(var(--rise)); } }
 .msg.is-lit { background: var(--hover); transition: none; }
+/* a long conversation: older messages out of sight aren't laid out or painted until you scroll to them
+   (the last 30 always are, so the end of the thread is where it says it is) */
+.chat-thread > .msg:nth-last-child(n+31) { content-visibility: auto; contain-intrinsic-size: auto 80px; }
+/* new messages below where you're reading (newBelow) */
+.new-pill { position: absolute; z-index: 5; left: 50%; bottom: 12px; translate: -50% 0; height: 28px; padding: 0 12px 0 10px; display: inline-flex; align-items: center; gap: 6px; border-radius: var(--radius-pill); border: 1px solid var(--surface-edge); background: var(--surface); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); color: var(--ink); font-size: var(--text-sm); animation: msg-in var(--t-pop) var(--ease-out) both; transition: background-color var(--fade); }
+.new-pill:hover { background: var(--chip-hover); }
+/* something slow: it says it's loading only if it takes a moment (--t-wait), and fades in */
+.is-loading { animation: fade-in var(--t-quick) var(--ease-out) var(--t-wait) both; }
+/* a row that arrives in a list of asks (patch): lit, then the light fades */
+.is-arriving { animation: log-in var(--t-glow) var(--ease-out) both; }
 .msg-end { max-width: 80%; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .msg.is-oby .msg-end { width: 100%; max-width: none; align-items: flex-start; }
 .msg-bubble { max-width: 80%; margin: 0; padding: 9px 14px; border-radius: 18px; background: var(--chip); color: var(--item); font-size: var(--text-base); line-height: 20px; overflow-wrap: anywhere; }
@@ -1495,6 +1506,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
             </div>
           </section>
           <div class="group-none" id="empty" hidden><p id="empty-1"></p><p id="empty-2"></p></div>
+          <button type="button" class="new-pill" id="new-pill" hidden>New messages</button>
           <section class="chat cv-results" id="results" aria-labelledby="results-title" tabindex="-1">
             <div class="chat-column">
               <div class="cv-results-head"><h2 class="cv-results-title" id="results-title">Search</h2><button type="button" class="set-button sm" id="results-close">Close search</button></div>
@@ -2245,6 +2257,14 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     });
     $('#toggle').onclick = () => $('#side').classList.toggle('is-open');
     $('#side-scrim').onclick = () => $('#side').classList.remove('is-open');
+    $('#new-pill').onclick = () => {
+      const f = $('#feed'), end = () => { if (f.scrollHeight - f.scrollTop - f.clientHeight < 400) f.scrollTop = f.scrollHeight; }; // to the very end, once the messages on the way have their real heights (unless you've scrolled away again)
+      f.scrollTo({ top: f.scrollHeight, behavior: motionMs('--t-move') ? 'smooth' : 'auto' });
+      f.addEventListener('scrollend', end, { once: true });
+      setTimeout(end, 900);
+      newBelow(0);
+    };
+    $('#feed').addEventListener('scroll', () => { const f = $('#feed'); if (S.below && f.scrollHeight - f.scrollTop - f.clientHeight < 160) newBelow(0); }, { passive: true });
     $('#side-close').onclick = () => { $('#side').classList.remove('is-open'); $('#toggle').focus(); };
     sideDrag();
     railHints();
@@ -2588,6 +2608,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         $('#thread').insertAdjacentHTML('beforeend', messageHtml(m, list[list.length - 2]));
         document.getElementById(m.id)?.classList.add('is-new');
         if (atEnd || (S.me && m.from === S.me.id)) feed.scrollTop = feed.scrollHeight;
+        else newBelow(1); // you're reading further up: nothing moves, a pill says it's there
       }
       renderChannels();
       renderMembers();
@@ -2609,18 +2630,31 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const log = document.getElementById('log');
     if (log) {
       log.querySelector('.log-empty')?.remove();
+      const top = log.scrollTop < 1, ms = motionMs('--t-move');
       log.insertAdjacentHTML('afterbegin', logRow(ev, true));
       while (log.children.length > 200) log.lastElementChild.remove();
+      // read at its top, the rows below make room by sliding down; scrolled down, nothing moves (the
+      // browser keeps your place)
+      const h = log.firstElementChild?.offsetHeight || 0;
+      if (top && ms && h && !document.hidden) for (const r of [...log.children].slice(1, 24)) r.animate([{ transform: `translateY(${-h}px)` }, { transform: 'none' }], { duration: ms, easing: getComputedStyle(document.documentElement).getPropertyValue('--ease-move').trim(), composite: 'add' });
     }
     if (S.page === 'audit') dirty();
     if (S.page === 'admins' && S.admin && ev.type === 'invite') loadInvites(); // made, used or revoked
   }
 
   // a re-render of the console's page, at most every 250ms, never of the live map or log
-  let dirtyTimer = null;
+  // While the pointer is over a list of asks, the page waits to draw it again (up to 2 seconds), so a
+  // row never moves from under a click.
+  let dirtyTimer = null, dirtyHeld = 0;
   function dirty() {
     if (S.mode !== 'console' || dirtyTimer) return;
-    dirtyTimer = setTimeout(() => { dirtyTimer = null; renderNav(); if (S.page !== 'settings') renderPage(false); }, 250);
+    dirtyTimer = setTimeout(() => {
+      dirtyTimer = null;
+      if (document.querySelector('#page [data-flip]:hover') && dirtyHeld < 8) { dirtyHeld++; return dirty(); }
+      dirtyHeld = 0;
+      renderNav();
+      if (S.page !== 'settings') renderPage(false);
+    }, 250);
   }
 
   async function loadConsoleData() {
@@ -2920,7 +2954,16 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       const n = S.pending?.length || 0;
       cards.push(kpi('Waiting for you', `${n}`, '', 'you', n ? 'is-needs' : ''));
     }
+    const before = new Map([...k.querySelectorAll('.kpi')].map((c) => [c.querySelector('.kpi-label')?.textContent, c.querySelector('.kpi-value')?.textContent]));
     if (!a11yDraw(k, cards.join(''))) return; // the same numbers: left as they are, with the focus in them
+    // a number that changed slides in from the side it moved (up when it grew), as it fades in
+    const ms = motionMs('--t-pop');
+    for (const c of ms && !document.hidden ? k.querySelectorAll('.kpi') : []) {
+      const v = c.querySelector('.kpi-value'), old = before.get(c.querySelector('.kpi-label')?.textContent);
+      if (!v || old === undefined || old === v.textContent) continue;
+      const by = (parseFloat(v.textContent) || 0) >= (parseFloat(old) || 0) ? 4 : -4;
+      v.animate([{ opacity: 0, transform: `translateY(${by}px)` }, { opacity: 1, transform: 'none' }], { duration: ms, easing: 'ease-out' });
+    }
     k.querySelectorAll('[data-page]').forEach((b) => (b.onclick = () => setPage(b.dataset.page)));
   }
   // asks being worked on right now, and asks sent but not taken yet (an offline Oby's aren't counted)
@@ -3217,7 +3260,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // the route's pictures already show every hop, so there's no hop count; on a phone the state is its dot
   function exchangeTable(list, empty = 'No exchanges yet. When one Oby asks another, it shows up here.') {
     if (!list.length) return `<p class="empty-line">${esc(empty)}</p>`;
-    return `<div class="table-wrap"><table class="table"><thead><tr><th>Started</th><th>Route</th><th class="hide-narrow">What</th><th class="r hide-phone">Took</th><th>State</th></tr></thead><tbody>${list
+    return `<div class="table-wrap"><table class="table"><thead><tr><th>Started</th><th>Route</th><th class="hide-narrow">What</th><th class="r hide-phone">Took</th><th>State</th></tr></thead><tbody data-flip>${list
       .map((e) => {
         const words = e.root.deleted ? 'Deleted' : isSealed(e.root) ? `Sealed · ${size(sealedBytes(e.root))}` : e.root.text || (e.root.files?.length ? `${e.root.files.length} file(s)` : '');
         return `<tr class="is-link" data-page="exchange:${e.id}">
@@ -3619,7 +3662,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         </tr>`;
       })
       .join('');
-    return head('Files', S.files && list.length ? `${list.length} file${list.length === 1 ? '' : 's'} · ${size(total)}` : S.files ? '' : 'Loading…') +
+    return head('Files', S.files && list.length ? `${list.length} file${list.length === 1 ? '' : 's'} · ${size(total)}` : S.files ? '' : '<span class="is-loading">Loading…</span>') +
       (list.length ? `<div class="table-wrap" role="region" aria-label="Files" tabindex="0"><table class="table"><thead><tr><th>File</th><th class="hide-phone">Size</th><th>From → to</th><th>When</th><th class="hide-phone"><span class="sr-only">Exchange</span></th></tr></thead><tbody>${rows}</tbody></table></div>` : S.files ? `<p class="empty-line">No files yet. When an Oby attaches one, it shows up here.</p>` : '');
   }
 
@@ -3753,7 +3796,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const empty = !AU.loaded ? 'Loading the log…' : AU.failed ? 'Couldn’t load the log. Change a filter or a page to try again.' : filtering ? 'No events match.' : 'Nothing has happened yet.';
     return `<p class="au-count" id="au-count">${count}${fresh}</p>${local}` + (list.length
       ? `<div class="table-wrap" role="region" aria-label="Events, ${esc(range)}" tabindex="0" id="au-table"><table class="table au-table"><thead><tr><th class="hide-phone">Seq</th><th>Time</th><th>Event</th><th>Detail</th><th class="hide-narrow">Hash</th></tr></thead><tbody>${rows}</tbody></table></div>${pager}`
-      : `<p class="empty-line">${empty}</p>`);
+      : `<p class="empty-line${AU.loaded ? '' : ' is-loading'}">${empty}</p>`);
   }
   // A page of the log, filtered by the relay across all of it: the newest (cursor null: new events
   // join it live), or the one before or after an event ({ before } or { after } its seq). The
@@ -4352,7 +4395,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function securityHtml() {
     if (SEC.off) return '<p class="empty-line">Update your Oby to see its security check.</p>';
     const r = SEC.report;
-    if (!r) return '<p class="empty-line">Checking what your Oby can reach…</p>';
+    if (!r) return '<p class="empty-line is-loading">Checking what your Oby can reach…</p>';
     const worst = r.checks[0]?.level || 'ok';
     const lock = r.lockdown;
     const rows = r.checks.map((c) => `<div class="sec-row is-${esc(c.level)}"><span class="status"><span class="status-dot is-${SEC_MARK[c.level] || 'declined'}"></span></span><div class="sec-text"><div class="sec-title">${esc(c.title)}</div>${c.detail ? `<div class="sec-detail">${esc(c.detail)}</div>` : ''}${c.fix && c.level !== 'ok' ? `<div class="sec-fix">${esc(c.fix)}</div>` : ''}</div></div>`).join('');
@@ -5320,7 +5363,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   async function loadSettings() {
     const el = $('#page');
-    if (!document.getElementById('settings-root')) el.innerHTML = head('Settings', 'Loading your settings…');
+    if (!document.getElementById('settings-root')) el.innerHTML = head('Settings', '<span class="is-loading">Loading your settings…</span>');
     SET.env = null; SET.envFailed = false; SET.repos = null;
     const envP = local('GET', '/local/environment').catch(() => null);
     try {
@@ -7233,6 +7276,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   // ---------------------------------------------------------------- conversation: the thread
   function renderFeed() {
+    newBelow(0);
     const list = S.messages.filter((m) => m.channel === S.current);
     a11yDraw($('#thread'), list.map((m, i) => messageHtml(m, list[i - 1])).join('')); // older history arriving: patched in above
     $('#empty').hidden = list.length > 0;
@@ -7245,6 +7289,17 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (list.length && !document.hidden) markRead(S.current, list[list.length - 1].ts);
     loadHistory(S.current);
   }
+  // New messages below where you're reading: a pill says how many, and takes you down to them; it goes
+  // when you get there however you do
+  function newBelow(add) {
+    const pill = document.getElementById('new-pill');
+    if (!pill) return;
+    if (!add) { if (!pill.hidden) { ghostOut(pill, true); pill.hidden = true; } S.below = 0; return; }
+    S.below = (S.below || 0) + add;
+    pill.innerHTML = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5v7M2.5 6 6 9.5 9.5 6"/></svg><span>${S.below} new message${S.below === 1 ? '' : 's'}</span>`;
+    pill.hidden = false;
+  }
+
   // The page starts with the Sphere's newest messages, all channels together, so a quiet direct
   // conversation, or a private channel you were just added to, may have older lines it doesn't
   // hold yet: fetched from the relay when the conversation is shown.
@@ -9102,9 +9157,16 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function patch(el, html) {
     if (el?.nodeType !== 1) { el.innerHTML = html; return; } // not an element of this page (a stand-in, in a test)
     const from = el.namespaceURI === PATCH_SVG.namespaceURI ? PATCH_SVG : PATCH; // an SVG's children are read as SVG
+    // a list marked data-flip (a table of asks): where its rows were, to slide them from there
+    const flip = motionMs('--t-move') && !document.hidden ? [...el.querySelectorAll('[data-flip] > [data-page], [data-flip] > [data-key]')].slice(0, 60) : [];
+    const was = new Map(flip.map((r) => [r, r.getBoundingClientRect().top]));
     from.innerHTML = html;
     patchKids(el, from.content || from);
     from.innerHTML = '';
+    for (const [r, top] of was) {
+      const dy = r.isConnected ? top - r.getBoundingClientRect().top : 0;
+      if (Math.abs(dy) > 0.5) r.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: motionMs('--t-move'), easing: getComputedStyle(document.documentElement).getPropertyValue('--ease-move').trim(), composite: 'add' });
+    }
   }
   const patchKey = (n) => { if (n.nodeType !== 1) return null; for (const a of PATCH_KEYS) { const v = n.getAttribute(a); if (v) return `${a}=${v}`; } return null; };
   const otherRock = (a, b) => a.nodeType === 1 && a.classList.contains('rock') && a.getAttribute('data-rock') !== b.getAttribute?.('data-rock');
@@ -9117,7 +9179,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       const k = patchKey(n);
       let m = k ? keyed.get(k) : at && !patchKey(at) && at.nodeName === n.nodeName ? at : null;
       if (m && (m.nodeName !== n.nodeName || otherRock(m, n))) m = null;
-      if (!m) { to.insertBefore(n, at); continue; }
+      if (!m) { to.insertBefore(n, at); if (n.nodeType === 1 && to.hasAttribute?.('data-flip')) n.classList.add('is-arriving'); continue; } // a row arriving in a list: lit as it comes
       if (k) keyed.delete(k);
       if (m !== at) { try { to.moveBefore ? to.moveBefore(m, at) : to.insertBefore(m, at); } catch { to.insertBefore(m, at); } }
       else at = at.nextSibling;

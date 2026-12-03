@@ -304,6 +304,24 @@ if (!chromium) {
           });
         });
 
+        test("a message that arrives while you read further up doesn't move you; a pill says so, and takes you there", EACH, async (t) => {
+          // enough in #general to scroll, from Bob's console
+          for (let i = 0; i < 14; i++) await consolePost(bob.url, '/api/messages', { channel: 'general', text: `Line ${i + 1} of the history (${vp.name})\nand its second line` });
+          await run(t, `${alice.url}&mode=conversation&c=general`, vp, async (page) => {
+            await page.locator('#thread .msg').getByText(`Line 14 of the history (${vp.name})`).waitFor();
+            await page.evaluate(() => { document.getElementById('feed').scrollTop = 0; });
+            await page.waitForTimeout(300);
+            await consolePost(bob.url, '/api/messages', { channel: 'general', text: `One more (${vp.name})` });
+            const pill = page.locator('#new-pill');
+            await pill.getByText('1 new message', { exact: true }).waitFor();
+            assert.equal(await page.evaluate(() => document.getElementById('feed').scrollTop), 0, 'still where you were reading');
+            await pill.click();
+            await page.waitForFunction(() => { const f = document.getElementById('feed'); return f.scrollHeight - f.scrollTop - f.clientHeight < 4; }, null, { timeout: 4000 });
+            await page.waitForFunction(() => document.getElementById('new-pill').hidden, null, { timeout: 2000 });
+            await page.locator('#thread .msg').getByText(`One more (${vp.name})`).waitFor();
+          });
+        });
+
         test('New exchange asks another Oby, and Traffic shows its answer', EACH, async (t) => {
           const question = `What is two plus two? (asked at ${vp.name} width)`;
           await run(t, alice.url, vp, async (page) => {
