@@ -9,6 +9,9 @@ import net from 'node:net';
 import path from 'node:path';
 import { KEY, ADMIN, relay, call, tempDir, members, sleep, until } from './relay-hardening-helpers.mjs';
 
+// a process killed and gone, so its last writes land before the temp folder goes (ENOTEMPTY)
+const exited = (p) => (p.exitCode !== null || p.signalCode !== null ? null : new Promise((r) => { p.once('exit', r); p.kill(); }));
+
 let T;
 before(() => (T = tempDir('sec3-r3-pools')));
 after(() => T.remove());
@@ -58,7 +61,7 @@ describe("the relay's idle connections don't keep everyone else out", () => {
   before(async () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'idle') }, { tmp: T.dir, procs });
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => Promise.all([...procs].map(exited)));
 
   // S3-R3-POOLS-02 (about 4,200 connections: the test process needs that many file descriptors)
   test('a fresh connection still gets an answer once every connection the relay holds is answered and idle', { timeout: 120000 }, async () => {
@@ -158,7 +161,7 @@ describe("the join key doesn't keep an admin off the live stream", () => {
   before(async () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'viewers'), SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => Promise.all([...procs].map(exited)));
 
   // S3-R3-POOLS-04
   test('the join key, from many addresses, opens no live stream, and the admin key opens one', { timeout: 60000 }, async () => {
