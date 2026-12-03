@@ -91,11 +91,13 @@ const KEY_MIN = 22; // characters in a join or admin key: about 128 bits when ra
 const ZERO = '0'.repeat(64);
 const CLAIM_MS = 15 * 60e3; // a claim holds this long (a representative gives up on an ask after 10 min)
 const STATUS_MS = 20 * 60e3; // "working" older than this is stale
-const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, polls: 1024, held: 3584, kept: 1024 };
+const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, polls: 1024, held: 3584, kept: 1024, connectionsPerIp: 64 };
 // held: streams and waiting long-polls together, at most, of the 4,096 connections the relay takes
 // (maxConnections), so the rest are always there for everything else, an admin's calls included.
 // polls: long-polls waiting, all readers together. kept: of `held`, one for each member that may
-// still open its Oby's first live stream here (see slotsKept), up to this many
+// still open its Oby's first live stream here (see slotsKept), up to this many. connectionsPerIp:
+// with no proxy trusted, the connections one address holds at once, a 64th of the 4,096 (see
+// makeServer)
 const PAGE_BYTES = 8 * 1024 * 1024; // a read of messages, at most (GET /api/messages; see msgBytes)
 const COMPACT_GAP_MS = 5000; // fs: deletions rewrite messages.jsonl at most this often (see compactSoon)
 const FORCED_GAP_MS = 60e3; // redis: deletions and cuts by time bring a compaction forward at most this often, per instance
@@ -3219,11 +3221,22 @@ async function channelRoute(req, res, url, me) {
 // in, before it's set up (so it's never one of them), and when an answer ends, as its connection
 // goes idle: Node refuses connections at maxConnections before any listener runs, so connections
 // opened first and asked once the relay held them all would otherwise stay idle, unseen
+//
+// With no proxy trusted (SPHERE_TRUST_PROXY unset: `obysphere server start`, a published Docker
+// port), each client's address holds at most LIMITS.connectionsPerIp of them at once (an IPv6 one
+// by its /64, as for rate limits), and one more from it is closed as it comes in: requests whose
+// headers never finish hold their connections until headersTimeout, and from one address they'd
+// otherwise take all 4,096 (#209). Not this machine's own loopback: it's the operator's programs, or
+// a proxy here, on loopback, the relay isn't told to trust, behind which every client has that one
+// address (a proxy at another address, this machine's own included, is counted like any client).
+// Behind a trusted proxy every connection comes from the proxy, so nothing is counted
 let connections = 0;
 const listeners = [];
+const perIp = new Map(); // address -> connections it holds, with no proxy trusted
 const closeIdle = (s) => {
   if (connections > s.maxConnections - 256) for (const x of listeners) x.closeIdleConnections();
 };
+const isLoopback = (ip) => ip === '::1' || /^(?:::ffff:)?127\./i.test(ip);
 function makeServer() {
   const s = http.createServer((req, res) => {
     res.once('finish', () => closeIdle(s));
@@ -3240,6 +3253,13 @@ function makeServer() {
     connections++;
     socket.once('close', () => connections--);
     closeIdle(s);
+    const ip = String(socket.remoteAddress || '?');
+    if (CFG.trustProxy || isLoopback(ip)) return;
+    const from = addressKey(ip.slice(0, 64));
+    const held = perIp.get(from) || 0;
+    if (held >= LIMITS.connectionsPerIp) return socket.destroy();
+    perIp.set(from, held + 1);
+    socket.once('close', () => (perIp.get(from) > 1 ? perIp.set(from, perIp.get(from) - 1) : perIp.delete(from)));
   });
   listeners.push(s);
   return s;
@@ -3301,7 +3321,7 @@ export async function handle(req, res) {
   res.setHeader('x-robots-tag', 'noindex, nofollow');
   if (!CFG.trustProxy && !proxyWarned && req.headers['x-forwarded-for']) {
     proxyWarned = true;
-    console.warn('  Requests come with X-Forwarded-For, but SPHERE_TRUST_PROXY is off: every client behind that proxy counts as one address for joins, failed keys and viewers. Set SPHERE_TRUST_PROXY=1 if a proxy you control sets it.');
+    console.warn('  Requests come with X-Forwarded-For, but SPHERE_TRUST_PROXY is off: every client behind that proxy counts as one address for joins, failed keys and viewers, and, unless the proxy connects over loopback (127.0.0.1, ::1), shares its 64 connections. Set SPHERE_TRUST_PROXY=1 if a proxy you control sets it.');
   }
   try {
     await ready;

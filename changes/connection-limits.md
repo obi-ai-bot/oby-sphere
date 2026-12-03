@@ -1,0 +1,3 @@
+### Security
+
+- **One address can't take every connection of a relay with no proxy in front** (#209). A relay on a bare port (`obysphere server start`, a published Docker port) takes 4,096 connections, and a request whose headers never finish holds its connection for 66 seconds: one client could open 4,096 of them and keep everyone else out. Now, while `SPHERE_TRUST_PROXY` is unset, one address (an IPv6 one by its /64) holds at most 64 connections at once, and one more from it is closed as it comes in. This machine's own loopback isn't counted, and behind a trusted proxy nothing changes. Members behind one address (an office, a VPN) share its 64: put a proxy in front for more.
