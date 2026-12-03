@@ -72,7 +72,8 @@ jobs:
         run: node --test test/windows-service.test.mjs
         env:
           OBYSPHERE_TEST_REAL_SCHTASKS: '1'
-      # what only Windows does, which the other jobs can't run: a downloaded file's name and mark
+      # what only Windows does, which the other jobs can't run: a downloaded file's name and mark,
+      # the toast's words in a real PowerShell, the supervisor's PATH, obysphere open's rundll32
       - name: Windows paths
         run: node --test test/ci-windows.test.mjs
 

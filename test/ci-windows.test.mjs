@@ -1,25 +1,32 @@
 // Windows paths, run on CI's windows-latest job as well as on macOS and Linux (#216). Every
-// Windows path in rep.mjs and obysphere.mjs used to be only read, never run, in reviews: here a
-// downloaded file is saved under the name Windows gives it and named for what it is. Tests marked
-// "Windows only" are skipped elsewhere. A real relay on 127.0.0.1, real representatives, no model,
-// no network beyond this machine: every home, profile and app folder is a temp folder. `npm test`.
+// Windows path in rep.mjs and obysphere.mjs used to be only read, never run, in reviews. Here: a
+// downloaded file is saved under the name Windows gives it, named for what it is and marked as
+// from the internet; a desktop notification's words reach PowerShell as data, and come back whole;
+// what the background service's supervisor (service-run --spec) starts gets the spec's PATH and
+// no other; and obysphere open hands rundll32 the one-time link that signs a browser in. Tests
+// named "Windows only" are skipped elsewhere. A real relay on 127.0.0.1, real representatives and
+// consoles, fakes for rundll32 and spawn, no model, no network beyond this machine: every home,
+// profile and app folder is a temp folder. `npm test`.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { mcpSession } from './mcp-protocol-helpers.mjs';
 import { parseYaml } from './docker-image-helpers.mjs';
 import { fnSource } from './accessibility-helpers.mjs';
-import vm from 'node:vm';
+import { consoleSecret } from './console-auth-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
 const REP = path.join(ROOT, 'rep.mjs');
+const CLI = path.join(ROOT, 'obysphere.mjs');
 const WIN = process.platform === 'win32';
 const KEY = 'join-key-ci-windows-0123456789';
 const ADMIN = 'admin-key-ci-windows-0123456789';
@@ -242,6 +249,129 @@ describe("the desktop notification on Windows (a PowerShell toast)", () => {
       assert.ok(!fs.existsSync(mark), 'nothing in the words ran');
     }
   });
+});
+
+// ================================================================ the background service and obysphere open
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+};
+// this environment, without what tests and the Sphere set, and with PATH (under any spelling of
+// its name) left for the caller to give
+function cleanEnv(extra = {}) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (!/^(PATH|OBYSPHERE_.*|SPHERE_.*|NODE_OPTIONS|NODE_TEST_CONTEXT)$/i.test(k)) env[k] = v;
+  return { ...env, ...extra };
+}
+function run(cli, args, env, cwd) {
+  return new Promise((resolve) => {
+    const p = spawn(process.execPath, [cli, ...args], { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    procs.push(p);
+    let out = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.stderr.on('data', (d) => (out += d));
+    const t = setTimeout(() => p.kill(), 60000);
+    p.on('close', (code) => {
+      clearTimeout(t);
+      resolve({ code, out });
+    });
+  });
+}
+
+// #216: service-run --spec runs on CI's Windows job (test/windows-service.test.mjs), but never with
+// Windows' own Path beside the spec's PATH, as the task's environment has it
+test("Windows only: what service-run starts gets the spec's PATH, once, never Windows' own Path beside it", { skip: !WIN && 'Windows only (CI runs it on windows-latest)' }, async () => {
+  const h = tmp('spec');
+  const seen = path.join(h, 'seen.json');
+  const child = path.join(h, 'child.cjs');
+  fs.writeFileSync(child, `require('fs').writeFileSync(process.argv[2], JSON.stringify({ names: Object.keys(process.env).filter((k) => k.toUpperCase() === 'PATH'), value: process.env.PATH }));\nsetInterval(() => {}, 1000);\n`);
+  const specFile = path.join(h, 'obysphere-alice.json');
+  const specPath = path.join(h, 'spec bin');
+  fs.writeFileSync(specFile, JSON.stringify({ args: [process.execPath, child, seen], env: { PATH: specPath }, cwd: h, log: path.join(h, 'logs', 'console.log'), id: 'one' }));
+  // the supervisor as the task starts it: with Windows' own Path, spelled as Windows spells it
+  const sup = spawn(process.execPath, [CLI, 'service-run', '--spec', specFile], { env: cleanEnv({ Path: path.dirname(process.execPath) }), stdio: 'ignore' });
+  procs.push(sup);
+  await waitFor(() => fs.existsSync(seen) && fs.readFileSync(seen, 'utf8'), 20000, 'what the supervisor started');
+  const got = JSON.parse(fs.readFileSync(seen, 'utf8'));
+  assert.deepEqual(got, { names: ['PATH'], value: specPath });
+  // the spec goes (obysphere stop): the supervisor ends, with what it runs
+  fs.rmSync(specFile);
+  await waitFor(() => sup.exitCode !== null || !alive(sup.pid), 15000, 'the supervisor to stop');
+});
+
+// #216: on Windows, obysphere open hands the link to rundll32 url.dll,FileProtocolHandler, on its
+// command line (Windows keeps other users from reading it). It was only checked as a dry run.
+test('Windows only: obysphere open hands rundll32 the one-time link as one argument, from the rundll32 on PATH, and prints none of it', { skip: !WIN && 'Windows only (CI runs it on windows-latest)' }, async () => {
+  const h = tmp('open');
+  const profiles = path.join(h, 'profiles');
+  fs.mkdirSync(path.join(profiles, 'alice'), { recursive: true });
+  fs.writeFileSync(path.join(profiles, 'alice', 'profile.json'), JSON.stringify({ profile: 'alice', sphere: 'http://127.0.0.1:9', sphereName: 'Test Sphere', token: 'tok_ci_windows_open_0123456789', agent: { id: 'a_alice', name: 'alice', owner: 'Alice Test' } }));
+  // a fake rundll32, first on PATH: node itself, which runs the file its first argument names
+  // (url.dll,FileProtocolHandler) from the folder it starts in, and that file writes down the rest
+  const fake = path.join(h, 'fake-bin');
+  fs.mkdirSync(fake);
+  const exe = path.join(fake, WIN ? 'rundll32.exe' : 'rundll32');
+  try {
+    fs.linkSync(process.execPath, exe);
+  } catch {
+    fs.copyFileSync(process.execPath, exe);
+  }
+  const project = path.join(h, 'project');
+  fs.mkdirSync(project);
+  const opened = path.join(h, 'opened.json');
+  fs.writeFileSync(path.join(project, 'url.dll,FileProtocolHandler'), `require('fs').writeFileSync(${JSON.stringify(opened)}, JSON.stringify(process.argv.slice(2)));\n`);
+  const system = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+  const env = cleanEnv({
+    PATH: [fake, path.dirname(process.execPath), ...(WIN ? [system] : ['/usr/bin', '/bin'])].join(path.delimiter),
+    HOME: h,
+    USERPROFILE: h,
+    OBYSPHERE_HOME: profiles,
+    OBYSPHERE_APP_HOME: path.join(h, 'app'),
+    OBYSPHERE_NOTIFY_LOG: path.join(h, 'notify.log'),
+    OBYSPHERE_NO_UPDATE_CHECK: '1',
+    OBYSPHERE_SERVICE_PLATFORM: 'win32', // Windows' own; elsewhere, only for trying this test out
+  });
+  const port = await freePort();
+  const ui = spawn(process.execPath, [REP, 'ui', '--profile', 'alice', '--port', String(port)], { env, cwd: project, stdio: 'ignore' });
+  procs.push(ui);
+  const dir = path.join(profiles, 'alice');
+  await waitFor(() => {
+    try {
+      return !!consoleSecret(dir, port);
+    } catch {
+      return false;
+    }
+  }, 20000, 'the console');
+  const r = await run(CLI, ['open', '--profile', 'alice', '--port', String(port)], env, project);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(!r.out.includes('#code=') && !r.out.includes(consoleSecret(dir, port)), `nothing it prints signs anyone in:\n${r.out}`);
+  await waitFor(() => fs.existsSync(opened) && fs.readFileSync(opened, 'utf8'), 20000, 'rundll32');
+  const args = JSON.parse(fs.readFileSync(opened, 'utf8'));
+  assert.equal(args.length, 1, `one argument after url.dll,FileProtocolHandler: ${JSON.stringify(args)}`);
+  assert.match(args[0], new RegExp(`^http://alice\\.localhost:${port}/#code=[A-Za-z0-9_-]{43}$`));
+  // the link signs a browser in, once
+  const signin = (code) =>
+    new Promise((resolve, reject) => {
+      const body = JSON.stringify({ code });
+      const origin = `http://alice.localhost:${port}`;
+      const q = http.request({ host: '127.0.0.1', port, path: '/console-signin', method: 'POST', headers: { host: `alice.localhost:${port}`, origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (res) => {
+        let out = '';
+        res.on('data', (d) => (out += d));
+        res.on('end', () => resolve({ status: res.statusCode, body: out }));
+      });
+      q.on('error', reject);
+      q.end(body);
+    });
+  const code = new URLSearchParams(new URL(args[0]).hash.slice(1)).get('code');
+  const first = await signin(code);
+  assert.equal(first.status, 200, first.body);
+  assert.equal(JSON.parse(first.body).secret, consoleSecret(dir, port));
+  assert.notEqual((await signin(code)).status, 200, 'and only once');
 });
 
 // ================================================================ CI
