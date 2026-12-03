@@ -5,4 +5,4 @@
 
 ### Tests
 
-- **CI's Windows job runs the Windows paths too** (`test/ci-windows.test.mjs`), which were only ever read before: a downloaded file's name, the mark of the internet zone Windows gives it, a toast's words read back by a real PowerShell, the PATH the background service's supervisor gives your console when Windows' own `Path` is beside the one it was given, and `obysphere open` handing `rundll32` the link that signs your browser in, once. The service itself (its task, its files and its supervisor) already ran there.
+- **CI's Windows job runs the Windows paths too** (`test/ci-windows.test.mjs`), which were only ever read before: a downloaded file's name, the mark of the internet zone Windows gives it, a toast's words read back by a real PowerShell, the PATH the background service's supervisor gives your console when Windows' own `Path` is beside the one it was given, and `obysphere open` handing `rundll32` the link that signs your browser in, once. The service itself (its task, its files and its supervisor) already ran there. CONTRIBUTING.md says where a new Windows path's test goes.
