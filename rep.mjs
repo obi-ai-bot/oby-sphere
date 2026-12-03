@@ -14974,18 +14974,57 @@ function deniedOf(j) {
     return { tool: cleanLine(String(d?.tool_name || 'a tool'), 40), what: what ? cleanLine(what, 120) : '', ...(kind ? { kind } : {}) };
   });
 }
-// what a notification says of one: the file it tried; of a command, its program; of an address, its
-// host; of a search, nothing. What an answer tried to send out may be what it read, and a notification
-// can leave this machine (Slack, a phone): the whole of it stays in your log and the check
+// what a notification says of one: of a file, its name when the never-read list names it (.env,
+// id_rsa) or the private place it's under (.ssh/…, .aws/…), else nothing; of a command, its program
+// by name alone (programOf); of an address, its registrable domain; of a search, nothing. A
+// notification can leave this machine (Slack, a phone), and a path tells your folder layout, a host
+// the names under a domain an answer tried; what it tried to send out may be what it read. The whole
+// of it stays in your log, the check and your console (#214)
 function deniedBrief(d) {
-  if (!d.what || d.kind === 'file') return `${d.tool}${d.what ? ` ${d.what}` : ''}`;
-  if (d.kind === 'command') return `${d.tool} ${cleanLine(d.what.trim().split(/\s+/)[0], 40)} …`;
+  if (!d.what) return d.tool;
+  if (d.kind === 'file') {
+    const place = privatePlaceOf(d.what);
+    return place ? `${d.tool} ${place}` : `${d.tool} …`;
+  }
+  if (d.kind === 'command') {
+    const prog = programOf(d.what);
+    return prog ? `${d.tool} ${prog} …` : `${d.tool} …`;
+  }
   if (d.kind === 'url') {
     try {
-      return `${d.tool} ${new URL(d.what).host}`;
+      const site = siteOf(new URL(d.what).hostname);
+      if (site) return `${d.tool} ${site}`;
     } catch {}
   }
   return `${d.tool} …`;
+}
+// a file by what the never-read list knows of it: its own name when that's one (.env.production,
+// id_ed25519), or the private place it's under (.ssh/…); null when it's neither. Never a folder above it
+function privatePlaceOf(file) {
+  const m = SECRETISH.exec(String(file).replace(/[\\/]+$/, ''));
+  return m ? (m[3] ? `${m[2]}/…` : m[2]) : null; // m[3]: a / after it, so the file is under it
+}
+// a command's program by its name alone: never the folders it's run from (/home/bob/clients/acme/
+// bin/deploy.sh is a whole path), never a variable set for it first (GITHUB_TOKEN=… gh: its value),
+// and nothing when it's quoted or made by the shell. null when there's none to name
+function programOf(command) {
+  const first = String(command).trim().split(/\s+/).find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) || '';
+  const name = first.split(/[\\/]/).pop();
+  return /^[\w.+~:\\/-]+$/.test(first) && /^[\w.+-]{1,40}$/.test(name) ? name : null;
+}
+// a host by its registrable domain (api.internal.example.com: example.com; a.b.example.co.uk:
+// example.co.uk), without a public suffix list: one more name under a country's own second level
+// (co.uk, com.au), and none for an address (it says where in a network) or a single name (payroll-db:
+// a host on your network, which has none). null when it can't say
+function siteOf(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!h || h.includes(':') || /^[\d.]+$/.test(h)) return null;
+  const names = h.split('.');
+  if (names.length < 2) return null;
+  if (names.length === 2) return h;
+  const [second, top] = names.slice(-2);
+  const under = top.length === 2 && /^(co|com|net|org|gov|edu|ac|or|ne|go|gob|gouv|mil|nic|ltd|plc|sch|nhs|govt|biz|info)$/.test(second);
+  return names.slice(under ? -3 : -2).join('.');
 }
 function noteBlocked(p, { msg, from, denied }) {
   const asker = slug(from?.name || '') || 'someone';

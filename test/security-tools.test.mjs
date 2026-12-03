@@ -219,9 +219,10 @@ describe("the owner's security tools, end to end", () => {
     await replyTo(m.id);
     const n = await waitFor(() => notes().find((x) => x.type === 'blocked'), 8000, 'the blocked notification');
     assert.equal(n.title, "@alice's ask made your Oby try what you don't allow");
-    // the file it tried; of a command or an address, only the program or the host: what it tried to send
-    // out may be what it read, and a notification can go to Slack or a phone (the check has it all)
-    assert.equal(n.body, 'Blocked: Read /home/bob/.ssh/id_ed25519; Bash curl …');
+    // of a file, the private place it's under (#214); of a command or an address, only the program or
+    // the domain: what it tried to send out may be what it read, and a notification can go to Slack
+    // or a phone (the check has it all)
+    assert.equal(n.body, 'Blocked: Read .ssh/…; Bash curl …');
     assert.match(n.link, /#page=you$/);
     assert.match(bobOut, /⚠ blocked: alice's ask made your Oby try what your settings don't allow/);
     const j = JSON.parse((await rep(['security', '--profile', 'bob', '--json', '--no-scan'])).out);
@@ -242,8 +243,8 @@ describe("the owner's security tools, end to end", () => {
       fake.control({ text: 'late', sleepMs: 6000, streamDenials: [{ tool_name: 'Read', tool_input: { file_path: '/home/bob/.aws/credentials' } }] });
       const m = await ask('BLOCK-T probe');
       assert.match((await replyTo(m.id)).text, /time limit/);
-      const t = await waitFor(() => notes().find((x) => x.type === 'blocked' && /\.aws\/credentials/.test(x.body)), 8000, 'told of the timed-out run');
-      assert.equal(t.body, 'Blocked: Read /home/bob/.aws/credentials');
+      const t = await waitFor(() => notes().find((x) => x.type === 'blocked' && /\.aws\//.test(x.body)), 8000, 'told of the timed-out run');
+      assert.equal(t.body, 'Blocked: Read .aws/…');
       // a run that fails: told too, and the asker reads plain words
       fake.control({ fail: { claude: 'other' }, streamDenials: [{ tool_name: 'Bash', tool_input: { command: 'cat ~/.netrc' } }] });
       const e = await ask('BLOCK-E probe');
@@ -265,8 +266,8 @@ describe("the owner's security tools, end to end", () => {
     fake.control({ text: 'Done.', denials: [{ tool_name: 'Read', tool_input: { file_path: '/home/bob/.ssh/id_rsa' } }] });
     await local('POST', `/local/pending/${w.id}`, { decision: 'answer' });
     await replyTo(h.message.id);
-    const n = await waitFor(() => notes().find((x) => x.type === 'blocked' && /id_rsa/.test(x.body)), 8000, 'told of the hop');
-    assert.equal(n.body, 'Blocked (an ask @alice passed on for someone else): Read /home/bob/.ssh/id_rsa');
+    const n = await waitFor(() => notes().find((x) => x.type === 'blocked' && /passed on/.test(x.body)), 8000, 'told of the hop');
+    assert.equal(n.body, 'Blocked (an ask @alice passed on for someone else): Read .ssh/…');
     const j = JSON.parse((await rep(['security', '--profile', 'bob', '--json', '--no-scan'])).out);
     assert.equal(j.blocked.at(-1).hop, true);
     const c = j.checks.find((x) => x.id === 'blocked');
