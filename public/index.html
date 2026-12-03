@@ -141,6 +141,15 @@
 }
 /* the computer switched between light and dark (or contrast): every colour changes at once, none fades */
 :root.is-retheming *, :root.is-retheming *::before, :root.is-retheming *::after { transition: none !important; }
+/* the selection sliding to an item (slideMark): a mark under the items, the item's own background off meanwhile */
+.slide-mark { position: absolute; z-index: 0; pointer-events: none; }
+:is(.connector, .rail-button, .set-nav-in button, .ctl-seg [role="radio"]) { position: relative; }
+.is-marked { background-color: transparent !important; box-shadow: none !important; }
+.is-still { transition: none !important; }
+#nav, .rail, .set-nav-in, .ctl-seg, .side-part { position: relative; }
+/* a row of Traffic becoming its exchange's head (setPage): it moves on the move curve; the rest cross-fades */
+::view-transition-group(ex-head) { animation-duration: var(--t-move); animation-timing-function: var(--ease-move); }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: var(--t-panel); }
 /* a <details> opens and closes with its height, where the browser can animate to auto (elsewhere it snaps, as before) */
 @supports (interpolate-size: allow-keywords) {
   :root { interpolate-size: allow-keywords; }
@@ -2355,20 +2364,84 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   }
 
   function setMode(mode) {
+    const from = $('.rail-tabs .rail-button.is-on'), was = S.mode;
     S.mode = mode === 'conversation' ? 'conversation' : 'console';
     store.set('obysphere.mode', S.mode);
     renderAll();
     syncHash();
+    if (was === S.mode) return;
+    // the view's mark slides to its tab; the view rises in, the side panel's part fades in
+    slideMark(from, $('.rail-tabs .rail-button.is-on'));
+    enter(S.mode === 'console' ? $('#page') : $('#conv'));
+    enter(S.mode === 'console' ? $('#side-console') : $('#side-conv'), { rise: false });
   }
   function setPage(page) {
     const tab = /^settings:([a-z]+)$/.exec(page); // Settings at one of its tabs ("settings:github")
     if (tab) { if (SET_SECTIONS.some(([k]) => k === tab[1])) SET.tab = tab[1]; page = 'settings'; }
-    S.page = page;
-    $('#side').classList.remove('is-open');
-    if (S.mode !== 'console') S.mode = 'console';
-    renderAll();
-    $('#console-scroll').scrollTop = 0;
-    syncHash();
+    const from = document.querySelector('#nav .connector.is-active'), was = S.mode === 'console' && S.page;
+    // a row of Traffic opening its exchange: where the browser has view transitions, the row becomes
+    // the exchange's head (a pointer's click; from the keyboard, or with reduced motion, it just opens)
+    const row = page.startsWith('exchange:') && document.querySelector(`#page tr[data-page="${CSS.escape(page)}"]`);
+    const go = () => {
+      S.page = page;
+      $('#side').classList.remove('is-open');
+      if (S.mode !== 'console') S.mode = 'console';
+      renderAll();
+      $('#console-scroll').scrollTop = 0;
+      syncHash();
+    };
+    if (row && document.startViewTransition && motionMs('--t-move') && !A11Y.keyboard && !document.hidden && !document.activeViewTransition) {
+      row.style.viewTransitionName = 'ex-head';
+      const vt = document.startViewTransition(() => {
+        row.style.viewTransitionName = '';
+        go();
+        document.querySelector('#page .page-head')?.style.setProperty('view-transition-name', 'ex-head');
+      });
+      vt.finished.catch(() => {}).finally(() => document.querySelector('#page .page-head')?.style.removeProperty('view-transition-name'));
+      slideMark(from, document.querySelector('#nav .connector.is-active'));
+      return;
+    }
+    go();
+    if (was === page) return;
+    slideMark(from, document.querySelector('#nav .connector.is-active'));
+    enter($('#page'));
+  }
+
+  // The selection moves: a mark like the chosen item's background slides and resizes from the item
+  // chosen before to it (--t-move, on the spring), then the item's own background takes over. The
+  // side panel's pages, the view tabs, Settings' tabs, the segmented controls, the conversations. Not
+  // from the keyboard (arrows move it many times a second), nor with reduced motion (its moves are 0ms).
+  function slideMark(from, to) {
+    const ms = motionMs('--t-move');
+    if (!ms || A11Y.keyboard || document.hidden || !from?.isConnected || !to?.isConnected || from === to) return;
+    const box = to.offsetParent;
+    if (!box || from.offsetParent !== box) return;
+    const o = box.getBoundingClientRect();
+    const at = (el) => { const b = el.getBoundingClientRect(); return { x: b.left - o.left - box.clientLeft + box.scrollLeft, y: b.top - o.top - box.clientTop + box.scrollTop, w: b.width, h: b.height }; };
+    to.classList.add('is-still'); // its background as it ends up: not partway through its own fade
+    const a = at(from), z = at(to), cs = getComputedStyle(to);
+    const mark = document.createElement('span');
+    mark.className = 'slide-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    Object.assign(mark.style, { left: `${z.x}px`, top: `${z.y}px`, width: `${z.w}px`, height: `${z.h}px`, background: cs.backgroundColor, boxShadow: cs.boxShadow, borderRadius: cs.borderRadius });
+    box.prepend(mark); // first, under the items (they're positioned too, so they paint over it)
+    to.classList.add('is-marked');
+    const ease = getComputedStyle(document.documentElement).getPropertyValue('--ease-spring').trim() || 'ease-out';
+    mark.animate([{ translate: `${a.x - z.x}px ${a.y - z.y}px`, width: `${a.w}px`, height: `${a.h}px` }, { translate: '0 0', width: `${z.w}px`, height: `${z.h}px` }], { duration: ms, easing: ease })
+      .finished.catch(() => {}).finally(() => {
+        to.classList.remove('is-marked'); // its own background, at once (is-still: no transition)
+        mark.remove();
+        requestAnimationFrame(() => to.classList.remove('is-still'));
+      });
+  }
+  // what arrives (a page, a view, a tab) rises in (--t-panel), or only fades in (rise: false)
+  function enter(el, { rise = true, token = '--t-panel' } = {}) {
+    const ms = motionMs(token);
+    if (!el || !ms || document.hidden) return;
+    for (const a of el.getAnimations()) if (a.id === 'enter') a.cancel();
+    const root = getComputedStyle(document.documentElement), by = rise ? parseFloat(root.getPropertyValue('--rise')) || 0 : 0;
+    const a = el.animate([{ opacity: 0, transform: `translateY(${by}px)` }, { opacity: 1, transform: 'none' }], { duration: ms, easing: root.getPropertyValue('--ease-out').trim() || 'ease-out' });
+    a.id = 'enter';
   }
   function syncHash() {
     const p = new URLSearchParams(); // never a key: it's kept in this browser, out of the address
@@ -4923,7 +4996,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function ctlSegPick(root, b, focus = false) {
     const d = CTL.data.get(root.id);
     if (!d || !b || b.disabled) return;
+    const from = root.querySelector('[role="radio"][aria-checked="true"]');
     root.querySelectorAll('[role="radio"]').forEach((x) => { x.setAttribute('aria-checked', String(x === b)); x.tabIndex = x === b ? 0 : -1; });
+    slideMark(from, b);
     if (focus) b.focus();
     const v = d.options[Number(b.dataset.i)]?.value;
     if (ctlSame(d.value, v)) return;
@@ -5992,7 +6067,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function showSetTab(k, { focus = false } = {}) {
     const root = document.getElementById('settings-root');
     if (!root || !SET_SECTIONS.some(([x]) => x === k)) return;
-    const was = SET.tab;
+    const was = SET.tab, from = root.querySelector('[data-set-tab].is-on');
     SET.tab = k;
     root.querySelectorAll('[data-set-tab]').forEach((b) => {
       const on = b.dataset.setTab === k;
@@ -6005,7 +6080,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (on && (b.offsetLeft < box.scrollLeft || b.offsetLeft + b.offsetWidth > box.scrollLeft + box.clientWidth)) box.scrollLeft = b.offsetLeft - 16;
     });
     root.querySelectorAll('.set-sec[role="tabpanel"]').forEach((sec) => (sec.hidden = sec.id !== `set-sec-${k}`));
-    if (was !== k) $('#console-scroll').scrollTop = 0;
+    if (was !== k) {
+      $('#console-scroll').scrollTop = 0;
+      slideMark(from, root.querySelector('[data-set-tab].is-on'));
+      enter(document.getElementById(`set-sec-${k}`), { rise: false, token: '--t-quick' }); // a tab's content: a quick fade
+    }
     syncHash();
   }
   // the tab a settings field is on: where its control is, else by the part of the file it's in
@@ -6906,6 +6985,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     $('#channels').querySelector('[data-new-channel]')?.addEventListener('click', openChannelModal);
   }
   function switchTo(ch) {
+    const from = document.querySelector('#side-conv .connector.is-active');
     if (Q.on) closeSearch();
     S.current = ch;
     S.unread[ch] = 0;
@@ -6921,6 +7001,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     renderLive();
     renderTo();
     syncHash();
+    slideMark(from, document.querySelector('#side-conv .connector.is-active'));
   }
   // people (your direct conversations with them, when you have a console), then bots
   function renderMembers() {
@@ -9054,8 +9135,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function patchNode(a, b) {
     if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
     if (a.classList.contains('rock') && a.hasAttribute('data-rock')) return; // the same rock (otherRock let it through)
+    const marked = a.classList.contains('is-marked'), still = a.classList.contains('is-still'); // a selection sliding to it (slideMark)
     for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
     for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+    if (marked) a.classList.add('is-marked');
+    if (still) a.classList.add('is-still');
     patchKids(a, b);
     // a field takes the markup's value, as a new one would, unless you're typing in it
     if (a.matches('input, textarea, select') && a !== document.activeElement) {

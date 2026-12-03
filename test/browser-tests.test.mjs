@@ -288,6 +288,22 @@ if (!chromium) {
           });
         });
 
+        test('the selection slides from the page you were on to the next, the page rises in, and nothing is left behind', EACH, async (t) => {
+          await run(t, alice.url, vp, async (page) => {
+            await title(page, 'Overview').waitFor();
+            const side = await sidePanel(page);
+            await page.waitForTimeout(400);
+            await side.getByRole('button', { name: 'Members', exact: true }).click();
+            // in the same moment: a mark on its way, under the items, and the page arriving
+            const now = await page.evaluate(() => ({ mark: !!document.querySelector('#nav .slide-mark[aria-hidden="true"]'), rising: document.getElementById('page').getAnimations().some((a) => a.id === 'enter') }));
+            assert.deepEqual(now, { mark: true, rising: true });
+            await title(page, 'Members').waitFor();
+            await page.waitForFunction(() => !document.querySelector('.slide-mark, .is-marked, .is-still'), null, { timeout: 2000 });
+            const active = await page.evaluate(() => [...document.querySelectorAll('#nav .connector.is-active')].map((b) => b.dataset.page));
+            assert.deepEqual(active, ['members']);
+          });
+        });
+
         test('New exchange asks another Oby, and Traffic shows its answer', EACH, async (t) => {
           const question = `What is two plus two? (asked at ${vp.name} width)`;
           await run(t, alice.url, vp, async (page) => {

@@ -129,7 +129,7 @@ describe('Settings: tabs', () => {
   const SECTIONS = constSource('SET_SECTIONS');
   test('settings:<tab> opens Settings at that tab; an unknown one opens it as it was', () => {
     const go = (page, tab = 'runtimes') => plain(run(['setPage'], `(setPage(P), { page: S.page, tab: SET.tab })`, {
-      P: page, S: { page: 'overview', mode: 'console' }, SET: { tab }, $: () => ({ classList: { remove() {} }, scrollTop: 0 }),
+      P: page, S: { page: 'overview', mode: 'console' }, SET: { tab }, $: () => ({ classList: { remove() {} }, scrollTop: 0 }), document: { querySelector: () => null },
     }, ['SET_SECTIONS']));
     assert.deepEqual(go('settings:github'), { page: 'settings', tab: 'github' });
     assert.deepEqual(go('settings:nope', 'access'), { page: 'settings', tab: 'access' });
