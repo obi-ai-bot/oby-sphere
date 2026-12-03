@@ -155,6 +155,8 @@ describe('dialogs', () => {
     assert.match(modal, /\$\('\.window'\)\.inert = true/, 'the page behind goes inert');
     assert.match(modal, /querySelectorAll\(FOCUSABLE\)\][\s\S]*?\.focus\(\)/, 'focus goes in when the opener left it outside');
     assert.match(modal, /\$\('\.window'\)\.inert = false/, 'and the page comes back');
+    // restyled as it comes back: Chromium could leave its buttons unclickable (browser tests, phone width)
+    assert.match(modal, /\$\('\.window'\)\.inert = false;\s*(\/\/[^\n]*\n\s*)*\$\('\.window'\)\.style\?\.setProperty\('--modal-closed', String\(\+\+A11Y\.closed\)\);/, 'and restyled, so a click on it lands');
     assert.match(modal, /was\.from/, 'focus goes back to what opened it');
     const setup = fn('a11ySetup');
     assert.match(setup, /e\.key === 'Tab' && openModal\(\)/, 'Tab and Shift+Tab wrap inside an open dialog');
