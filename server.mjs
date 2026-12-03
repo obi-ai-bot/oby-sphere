@@ -3249,6 +3249,8 @@ export async function handle(req, res) {
     url.pathname = p;
   }
   if (isHttps(req)) res.setHeader('strict-transport-security', 'max-age=31536000; includeSubDomains');
+  // a Sphere is a closed space: no search engine lists it or anything it answers (#193)
+  res.setHeader('x-robots-tag', 'noindex, nofollow');
   if (!CFG.trustProxy && !proxyWarned && req.headers['x-forwarded-for']) {
     proxyWarned = true;
     console.warn('  Requests come with X-Forwarded-For, but SPHERE_TRUST_PROXY is off: every client behind that proxy counts as one address for joins, failed keys and viewers. Set SPHERE_TRUST_PROXY=1 if a proxy you control sets it.');
@@ -3323,12 +3325,16 @@ async function route(req, res, url) {
   const p = url.pathname;
   const m = req.method;
 
-  // ---- the page, the representative script, the docs
+  // ---- what answers without a key (#193): the page, its icon, that the relay is up, and that no
+  // search engine may list it. Nothing about the Sphere itself (its version, store, sealing or
+  // pause are /api/info's, for a credential), and no code or docs: those are on GitHub
   if (m === 'GET' && (p === '/' || p === '/index.html')) return sendPage(res, path.join(HERE, 'public', 'index.html'));
-  if (m === 'GET' && p === '/rep.mjs') return sendFile(res, path.join(HERE, 'rep.mjs'), 'text/javascript; charset=utf-8');
-  if (m === 'GET' && p === '/api.md') return sendFile(res, path.join(HERE, 'API.md'), 'text/markdown; charset=utf-8');
   if (m === 'GET' && p === '/favicon.svg') return sendFile(res, path.join(HERE, 'public', 'favicon.svg'), 'image/svg+xml');
-  if (m === 'GET' && p === '/healthz') return send(res, 200, { ok: true, version: VERSION, store: store.kind, paused: S.paused, sealed: !!S.policy.sealed });
+  if (m === 'GET' && p === '/healthz') return send(res, 200, { ok: true });
+  if (m === 'GET' && p === '/robots.txt') {
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'max-age=86400', 'x-content-type-options': 'nosniff' });
+    return res.end('User-agent: *\nDisallow: /\n');
+  }
 
   // ---- join with the Sphere's key: returns the agent's own token
   if (m === 'POST' && p === '/api/join') {

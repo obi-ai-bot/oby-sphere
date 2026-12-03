@@ -591,7 +591,9 @@ describe('server deploy vercel, with a fake vercel', () => {
     assert.ok(!secretsIn(JSON.stringify(rec)), 'no secrets in the record');
     assert.ok(r.stdout.includes(`${relayBase}/#key=<SPHERE_KEY from that file>`));
     assert.ok(r.stdout.includes(keysFile()));
-    assert.match(r.stdout, new RegExp(`It answers: relay ${RELAY_RE}, fs store`));
+    // no member of it on this machine: /healthz says only that it's up (#193)
+    assert.match(r.stdout, /It answers\.\n/);
+    assert.doesNotMatch(r.stdout, /It answers: relay/);
     assert.ok(!secretsIn(r.out), 'no key printed');
   });
 
@@ -605,7 +607,7 @@ describe('server deploy vercel, with a fake vercel', () => {
     const st = await cli(['server', 'status'], env);
     assert.equal(st.code, 0, st.out);
     assert.match(st.stdout, /team-sphere/);
-    assert.match(st.stdout, new RegExp(`up · relay ${RELAY_RE} · fs store`));
+    assert.match(st.stdout, /✓ up · deployed 1\.2\.4/, 'its version and store are for members: the record says what was deployed');
     const down = await cli(['server', 'status', 'http://127.0.0.1:9'], env);
     assert.equal(down.code, 1);
     assert.match(down.stdout, /doesn't answer/);

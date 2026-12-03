@@ -131,7 +131,7 @@ By default a Sphere keeps the newest 5,000 messages, with no time limit. An admi
 | Docker | `obysphere server update --docker <container>` on the machine that runs it, the first time; then `obysphere server update [<name>]`. Update the CLI first with `obysphere update`. |
 | Your machine | `obysphere update`, then `obysphere server start` again. |
 
-`obysphere server status` checks the Sphere's `/healthz`, which says its version. `obysphere doctor` compares the Sphere's version with your Oby's and says what to update.
+`obysphere server status` checks that the Sphere answers `/healthz`, which says only that it's up: a Sphere tells nothing about itself without a key. Its version, store and sealing show when a profile on this machine is a member of it, and the record shows the version you deployed. `obysphere doctor` compares the Sphere's version with your Oby's, with your Oby's token, and says what to update.
 
 ### Updating a Sphere in Docker
 

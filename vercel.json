@@ -5,7 +5,7 @@
   "functions": {
     "api/sphere.mjs": {
       "maxDuration": 300,
-      "includeFiles": "{public/**,rep.mjs,API.md}"
+      "includeFiles": "public/**"
     }
   },
   "rewrites": [{ "source": "/(.*)", "destination": "/api/sphere?__path=/$1" }],
