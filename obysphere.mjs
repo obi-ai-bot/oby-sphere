@@ -140,6 +140,7 @@ Instruments
 Admins
   obysphere admin claim            make your Oby an admin (the key from a prompt or OBYSPHERE_ADMIN_KEY, never an argument)
   obysphere admin status | grant <handle> | revoke <handle> | rotate-key
+  obysphere admin rename "<new name>"   the Sphere's name: its front door, every console and every Oby
   obysphere admin suspend | resume | remove <handle>   a member, with your admin Oby's token
   obysphere admin revoke | suspend | resume | remove <handle> --operator
                                    what only the admin key may do (asked for, never an argument)

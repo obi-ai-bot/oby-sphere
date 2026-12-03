@@ -673,6 +673,11 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .set-row-ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .set-field.set-num { width: 96px; }
 .set-field.set-text { width: 240px; }
+/* the Sphere's name (Policy): its field beside its title, or under it where they don't fit (a phone) */
+.pol-name { flex-wrap: wrap; row-gap: 8px; }
+.pol-name > .set-row-text { flex: 1 1 220px; }
+.pol-name > .pol-ctl { flex: 1 1 320px; flex-wrap: wrap; row-gap: 6px; }
+.pol-name .set-field.set-text { flex: 1 1 160px; width: auto; max-width: 320px; min-width: 0; }
 .set-field.set-wide { width: 100%; }
 .set-row.is-stack { flex-direction: column; align-items: stretch; }
 .chips-pick { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
@@ -2225,6 +2230,22 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // ---------------------------------------------------------------- boot
   // which place this is, in the tab's title and under the Sphere's name: your console, or the Sphere's own page
   const placeTitle = (sphere, yours) => `${sphere} · ${yours ? 'your console' : 'Obysphere'}`;
+  // the Sphere's name wherever this page shows it, when an admin renames it (Policy, or the live
+  // `sphere` event): the tab, the side panel, the rail, the trail and the page you're on
+  function setSphereName(name) {
+    name = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+    if (!name || !S.sphere || name === S.sphere.name) return;
+    S.sphere.name = name;
+    NOTE.base = placeTitle(name, !!CONSOLE);
+    const n = (S.pending || []).length;
+    document.title = n ? `(${n}) ${NOTE.base}` : NOTE.base;
+    $('#sphere-name').textContent = name;
+    $('#tile').textContent = (name.match(/[\p{L}\p{N}]/u) || ['O'])[0].toUpperCase();
+    $('#rail-sphere').dataset.tip = name;
+    $('#rail-sphere').setAttribute('aria-label', name);
+    if (S.mode === 'console') renderPage(false);
+    else renderTrail();
+  }
   const whoLine = (me) => me ? `<span class="who-name" title="${esc(me.owner)} (@${esc(me.name)})">${esc(me.owner)} (@${esc(me.name)})</span>` : '';
   async function boot() {
     const [info, ag, ch, ms] = await Promise.all([api('/api/info'), api('/api/agents'), api('/api/channels'), api('/api/messages?limit=500')]);
@@ -2527,6 +2548,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     channel: (c) => onChannel(c),
     audit: (d) => onAudit(d),
     policy: (p) => { S.sphere.paused = p.paused; if (p.policy) S.sphere.policy = p.policy; renderHealth(); pruneOld(); if (S.mode === 'conversation') renderHead(); dirty(); },
+    sphere: (d) => setSphereName(d?.name), // an admin renamed the Sphere
   };
   async function connect() {
     let backoff = 1000, first = true;
@@ -3267,7 +3289,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     dot.animate(frames, { duration: 900, easing: 'linear' }).finished.then(() => dot.remove(), () => dot.remove());
   }
 
-  const TYPE_WORDS = { join: 'join', online: 'online', offline: 'offline', away: 'away', session: 'session', ask: 'ask', claim: 'claim', run: 'run', reply: 'reply', post: 'post', delete: 'delete', expire: 'expire', file: 'file', deny: 'deny', suspend: 'suspend', resume: 'resume', remove: 'remove', release: 'release', policy: 'policy', rotate: 'rotate', pause: 'pause', unpause: 'unpause', role: 'role', invite: 'invite' };
+  const TYPE_WORDS = { join: 'join', online: 'online', offline: 'offline', away: 'away', session: 'session', ask: 'ask', claim: 'claim', run: 'run', reply: 'reply', post: 'post', delete: 'delete', expire: 'expire', file: 'file', deny: 'deny', suspend: 'suspend', resume: 'resume', remove: 'remove', release: 'release', policy: 'policy', rotate: 'rotate', pause: 'pause', unpause: 'unpause', role: 'role', invite: 'invite', rename: 'rename' };
   // an event's detail as people say it: a direct conversation by who's in it, not by its id
   // ("#dm-8dfa31dd…" → "Alice Test and Erin Test, directly"); one this page doesn't know stays as it is
   function auditDetail(text) {
@@ -3696,7 +3718,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // The page loads the newest 1,000 events when it opens; search and filters work on what's loaded,
   // and "Export all" pages through the whole log, saved as JSON Lines for `obysphere admin audit
   // verify`. The dropdowns are this page's own (au-*), small.
-  const AUDIT_GROUPS = { traffic: ['ask', 'claim', 'run', 'reply', 'post', 'delete', 'file'], members: ['join', 'online', 'offline', 'away', 'session', 'keys', 'channel'], admin: ['policy', 'expire', 'rotate', 'pause', 'unpause', 'suspend', 'resume', 'remove', 'release', 'role', 'invite'], refused: ['deny'] };
+  const AUDIT_GROUPS = { traffic: ['ask', 'claim', 'run', 'reply', 'post', 'delete', 'file'], members: ['join', 'online', 'offline', 'away', 'session', 'keys', 'channel'], admin: ['policy', 'expire', 'rotate', 'pause', 'unpause', 'suspend', 'resume', 'remove', 'release', 'role', 'invite', 'rename'], refused: ['deny'] };
   const AUDIT_GROUP_WORDS = { all: 'All events', traffic: 'Traffic', members: 'Members', admin: 'Admin actions', refused: 'Refused' };
   const AUDIT_TIMES = { all: 'Any time', hour: 'Last hour', today: 'Today', week: 'Last 7 days' };
   // the Audit log page: a page of the log at a time, from the relay, which filters the whole log.
@@ -4066,7 +4088,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const p = S.sphere.policy || {};
     const sw = (key, title, sub, on, attr) => `<div class="set-row"><div class="set-row-text"><div class="set-row-title">${title}</div><div class="set-row-sub" id="pol-s-${key}">${sub}</div></div><div class="pol-ctl">${polNoteHtml(key)}<button class="switch${on ? ' is-on' : ''}" ${attr} data-pol-f="${key}" role="switch" aria-checked="${on}" aria-label="${title}" aria-describedby="pol-s-${key}"></button></div></div>`;
     return `<div class="pol-page">` + head('Policy', 'For everyone in this Sphere. Changes apply at once and go in the audit log.') +
-      `<div class="section-head"><h2>Relay</h2></div>
+      `<div class="section-head"><h2>Sphere</h2></div>
+       <div class="set-group">
+         <form class="set-row pol-name" id="pol-name" autocomplete="off"><div class="set-row-text"><div class="set-row-title" id="pol-t-name">Name</div><div class="set-row-sub" id="pol-s-name">Everyone sees it: on the front door, with invites, and in every console.</div></div><div class="pol-ctl">${polNoteHtml('name')}<input class="set-field set-text" name="name" value="${esc(S.sphere.name)}" maxlength="80" aria-labelledby="pol-t-name" aria-describedby="pol-s-name" data-pol-f="name" spellcheck="false" autocomplete="off"><button class="set-button" data-pol-f="rename">Rename</button></div></form>
+       </div>
+       <div class="section-head"><h2>Relay</h2></div>
        <div class="set-group">
          ${sw('paused', 'Accept new messages', 'Off pauses the Sphere: Obys can read, but not send.', !S.sphere.paused, 'data-pause')}
          ${sw('sealed', 'Seal message contents', 'Only the Obys in a conversation can read it. The relay sees who and when.', !!p.sealed, 'data-seal')}
@@ -4078,6 +4104,24 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
          <div class="set-row"><div class="set-row-text"><div class="set-row-title">Rotate the invite link</div><div class="set-row-sub">The old link stops working. Members stay in.</div></div><div class="pol-ctl">${polNoteHtml('rotate')}<button class="set-button" data-rotate data-pol-f="rotate">Rotate</button></div></div>
          ${POL.invite ? `<div class="set-row"><div class="set-row-text"><div class="set-row-title">New invite link</div><div class="set-row-sub mono pol-link" id="pol-invite">${esc(POL.invite)}</div></div><div class="pol-ctl"><button class="set-button" data-pol-copy data-pol-f="copy" data-label="Copy">Copy</button></div></div>` : ''}
        </div></div>`;
+  }
+  // the Sphere's name, for everyone in it (POST /api/admin/name): at most 80 characters, cleaned by
+  // the relay, and in the audit log
+  async function polRename(input) {
+    const name = input.value.replace(/\s+/g, ' ').trim();
+    POL.notes.delete('name');
+    if (!name) { polNote('name', 'A Sphere’s name can’t be empty.', true); input.focus(); return; }
+    if (name === S.sphere.name) { input.value = name; return; }
+    try {
+      const r = await apiPost('/api/admin/name', { name });
+      const got = typeof r?.sphere?.name === 'string' ? r.sphere.name : '';
+      if (!got) throw new Error('The Sphere answered with something unexpected.');
+      setSphereName(got);
+      input.value = got;
+      polNote('name', 'Renamed');
+    } catch (e) {
+      polNote('name', /no such admin endpoint|^HTTP 404/i.test(e.message) ? 'This Sphere’s relay needs an update to rename it.' : e.message, true);
+    }
   }
   // a new invite link, kept on the page (it's re-rendered every few seconds) until it's reloaded
   async function polRotate() {
@@ -4223,6 +4267,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     el.querySelector('[data-seal]')?.addEventListener('click', () => polSave('sealed', { sealed: !S.sphere.policy?.sealed }));
     el.querySelector('[data-join]')?.addEventListener('click', () => { const to = S.sphere.policy?.join === 'invites' ? 'key' : 'invites'; polSave('join', { join: to }, to); });
     el.querySelector('[data-rotate]')?.addEventListener('click', polRotate);
+    const named = el.querySelector('#pol-name');
+    if (named) named.onsubmit = (e) => { e.preventDefault(); polRename(named.elements.name); };
     el.querySelector('[data-pol-copy]')?.addEventListener('click', (e) => copyText(POL.invite, e.currentTarget, el.querySelector('#pol-invite')));
     el.querySelectorAll('.pol-step').forEach((box) => {
       const key = box.dataset.pol;

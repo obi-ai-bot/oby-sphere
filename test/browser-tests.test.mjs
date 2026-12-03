@@ -898,6 +898,44 @@ if (!chromium) {
           });
         });
 
+        test("Policy: an admin renames the Sphere, and every console shows the new name at once", EACH, async (t) => {
+          const renameTo = (name) => fetch(`${sphere.url}/api/admin/name`, { method: 'POST', headers: { 'x-admin-key': world.sphere.admin, 'content-type': 'application/json' }, body: JSON.stringify({ name }) });
+          try {
+            await run(t, bob.url, vp, async (page, { open }) => {
+              await goTo(page, 'Policy');
+              await title(page, 'Policy').waitFor();
+              // Alice's console, open meanwhile: it hears the rename on its live stream
+              const hers = await open(alice.url);
+              await title(hers, 'Overview').waitFor();
+              const field = page.getByRole('textbox', { name: 'Name' });
+              assert.equal(await field.inputValue(), sphere.name);
+              await field.fill('');
+              await page.getByRole('button', { name: 'Rename', exact: true }).click();
+              await page.locator('.set-row').filter({ has: field }).getByText('A Sphere’s name can’t be empty.').waitFor();
+              await field.fill('  Renamed   Sphere ');
+              await field.press('Enter');
+              await page.locator('.set-row').filter({ has: field }).getByText('Renamed', { exact: true }).waitFor();
+              assert.equal(await field.inputValue(), 'Renamed Sphere');
+              await noSidewaysScroll(page, vp, 'Policy, renamed');
+              for (const p of [page, hers]) {
+                await until(async () => (await p.title()).endsWith('Renamed Sphere · your console'), 'the tab says the new name');
+                await p.getByRole('complementary').getByRole('heading', { name: 'Renamed Sphere' }).waitFor({ state: 'attached' });
+                await p.getByRole('complementary').getByRole('img', { name: 'Renamed Sphere', exact: true }).waitFor({ state: 'attached' });
+              }
+              await hers.locator('#trail').getByText('Renamed Sphere', { exact: true }).waitFor({ state: 'attached' }); // the title bar names it (a phone shows only the page)
+              // the audit log says who renamed it
+              await goTo(page, 'Audit log');
+              await page.getByRole('textbox', { name: 'Search events' }).fill('Renamed Sphere');
+              await page.getByRole('region', { name: 'Events' }).getByRole('row').filter({ hasText: `the Sphere's name: ${sphere.name} → Renamed Sphere · by bob` }).first().waitFor(); // (the phone's run renames it again)
+              // a member who isn't an admin can't, through her console either
+              const refused = await consolePost(alice.url, '/api/admin/name', { name: 'Alice’s Sphere' });
+              assert.equal(refused.status, 403, JSON.stringify(refused.body));
+            });
+          } finally {
+            assert.equal((await renameTo(sphere.name)).status, 200, 'the name back, for the flows after this one');
+          }
+        });
+
         test('Audit log: Export all saves every event (more than 1,000) as JSON Lines, and the CLI checks the file', EACH, async (t) => {
           const { world: w, sphere: s, console: c } = await exportWorld();
           await run(t, c.url, vp, async (page) => {

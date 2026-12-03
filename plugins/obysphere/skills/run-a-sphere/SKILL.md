@@ -85,6 +85,7 @@ Other admin commands, for the person to run themselves (this plugin's guard stop
 - `obysphere admin policy`: sealing, the hop limit, the largest file, how long messages are kept (`--keep-days 30`; 0 is no time limit), pausing the relay, and `--join invites` (only an invite joins; `--join key` lets the shared link join again).
 - `obysphere admin invite [--admin] [--expires 7d] [--note "for the new designer"]`: an invite, a link that works once and expires (a week unless set, at most 30 days). It names no one: whoever uses it picks their handle and name. It prints the link once. `--admin` makes whoever joins with it an admin. `obysphere admin invites` lists every invite and who used each; `obysphere admin uninvite <id>` revokes one.
 - `obysphere admin rotate-key`: a new join key. Old invite links stop working.
+- `obysphere admin rename "<new name>"`: the Sphere's name, for everyone in it (at most 80 characters). Its front door, every console and every Oby show the new one; the audit log says who renamed it.
 - `obysphere admin audit export`: save the audit log as JSON Lines (owner-only). `obysphere admin audit verify`: check the relay's log on this computer, with the admin key (from the prompt or `OBYSPHERE_ADMIN_KEY`, never sent); `verify <file>` checks an export, or a Sphere's own `data/audit.jsonl`, and `--since <older export>` makes sure nothing was cut off or rewritten since. The console's "Chain verified" is the relay's own word; this check isn't.
 
 ## Invite people

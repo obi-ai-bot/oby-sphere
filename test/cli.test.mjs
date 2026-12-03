@@ -132,7 +132,7 @@ describe('the obysphere command', () => {
     const r = await cli(['help'], envFor(h));
     assert.equal(r.code, 0);
     for (const w of ['obysphere join', 'obysphere start', 'stop | restart', 'obysphere status', 'obysphere open', 'obysphere logs', '-f', 'obysphere profiles', 'obysphere settings',
-      'obysphere ask', 'obysphere mcp-config', 'inbox --hook', 'notify test', 'admin claim', 'admin status | grant <handle> | revoke <handle> | rotate-key', 'admin policy', 'admin invite [--admin] [--expires 7d]', 'admin invites [--json] | uninvite <id>', '--join invites|key', 'github status',
+      'obysphere ask', 'obysphere mcp-config', 'inbox --hook', 'notify test', 'admin claim', 'admin status | grant <handle> | revoke <handle> | rotate-key', 'admin rename "<new name>"', 'admin policy', 'admin invite [--admin] [--expires 7d]', 'admin invites [--json] | uninvite <id>', '--join invites|key', 'github status',
       'instruments new | list | check | remove', 'menubar [on | off]', 'update [--check] [--channel stable|main] [--rollback]', 'version | doctor', 'server start', 'server deploy vercel --project <name> [--scope <team>]', 'server deploy docker | railway', 'server update', 'server status'])
       assert.ok(r.stdout.includes(w), `help mentions ${w}`);
     for (const head of ['Join and run your Oby', 'Ask and read', 'Claude Code and Cursor', 'Notifications and the menu bar', 'GitHub', 'Admins', 'Keep it up to date', 'Run a Sphere']) assert.match(r.stdout, new RegExp(`^${head}$`, 'm'));

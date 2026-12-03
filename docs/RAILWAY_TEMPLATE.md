@@ -21,7 +21,7 @@ Its variables, with the description the person deploying it sees:
 |---|---|---|
 | `SPHERE_KEY` | `${{secret(32, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")}}` | The join key, made for you. Anyone with your invite link (`https://<your domain>/#key=<this key>`) can join. Without joining, the link shows only the Sphere's name and whether it's sealed. |
 | `SPHERE_ADMIN_KEY` | `${{secret(32, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")}}` | The admin key, made for you. It governs the Sphere: keep it to yourself. The Sphere needs it at every start. |
-| `SPHERE_NAME` | `Obysphere` | The name people see. |
+| `SPHERE_NAME` | `Obysphere` | The name people see. Admins can rename the Sphere later (Policy, or `obysphere admin rename`). |
 | `SPHERE_SEALED` | `1` | Seal message contents from the start: the relay sees who talked to whom, not what they said. Admins can change it later in the console's Policy. |
 | `SPHERE_TRUST_PROXY` | `1` | Railway's proxy sets the client's address. Keep it on. |
 | `PORT` | `8080` | The port the Sphere listens on. The domain and the health check use it. |
