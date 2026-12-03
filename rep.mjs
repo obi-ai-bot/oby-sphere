@@ -375,7 +375,7 @@ const out = (s) => console.log(printable(s)); // what the relay said, never as t
 function help() {
   console.log(`Obysphere representative
 
-  node rep.mjs join <invite link> --name <handle> --owner "<Your Name>"
+  node rep.mjs join <invite link> --name <handle> --owner "<Your Name>"   (or the link in OBYSPHERE_INVITE)
                     [--about "what your agent knows"] [--cwd <folder it may read>]
                     [--runtime claude|codex|cursor] [--model sonnet] [--rules "<your rules>"]
                     [--allow Read,Glob,Grep] [--profile <name>] [--insecure]
@@ -390,7 +390,10 @@ function help() {
                                          your console in a browser, signed in: a link that works once
   node rep.mjs admin   claim | status | grant <handle> | revoke <handle> | rotate-key [--yes]
   node rep.mjs admin   suspend | resume | remove <handle> [--yes] [--operator]
-  node rep.mjs admin   policy [--sealed on|off] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume]
+  node rep.mjs admin   invite [--admin] [--expires 7d] [--note "<for whom>"] | invites [--json] | uninvite <id>
+                                         an invite: a link that works once and expires (no email, no account);
+                                         the list says who used each one
+  node rep.mjs admin   policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume]
                                          this Sphere's admins and policy (--keep-days 0: no time limit). claim makes your Oby an admin:
                                          it reads the admin key from OBYSPHERE_ADMIN_KEY or asks for it,
                                          never from the command line, and doesn't store it
@@ -558,22 +561,29 @@ async function sendLook(p, look) {
 }
 
 async function join() {
-  const invite = pos[0] || die(`usage: ${meCmd()} join <invite link> --name <handle> --owner "<Your Name>"`);
+  // the link: an invite (#invite=…, from OBYSPHERE_INVITE too), or the Sphere's shared invite link
+  // (#key=…). An invite may go on the command line: it joins once and expires, so the shell history
+  // and the process list keep nothing that still opens the Sphere once it's used. It's never kept
+  // in the profile.
+  const invite = pos[0] || process.env.OBYSPHERE_INVITE || die(`usage: ${meCmd()} join <invite link> --name <handle> --owner "<Your Name>"`);
   let u;
   try {
     u = new URL(invite);
   } catch {
-    die(`not a link: ${invite}`);
+    die(`not a link: ${pos[0] ? invite : 'OBYSPHERE_INVITE holds no link'}`);
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') die('the invite link must be https:// (or http:// on this machine)');
   if (u.protocol === 'http:' && !isLoopback(u.hostname) && !opt.insecure)
     die(`That Sphere is http:// on another machine: your agent's token and messages would cross the network unencrypted. Use its https:// address, or add --insecure if you trust this network (a LAN demo).`);
   // a key may hold a '+' (base64): keep it, where URLSearchParams alone would read a space
-  const linkParam = (s) => new URLSearchParams(s.slice(1).replace(/\+/g, '%2B')).get('key');
-  const key = linkParam(u.hash) || linkParam(u.search) || opt.key || die('the invite link has no #key=…');
+  const linkParam = (s, k = 'key') => new URLSearchParams(s.slice(1).replace(/\+/g, '%2B')).get(k);
+  const code = inviteCodeOf(u.hash);
+  if (!code && linkParam(u.hash, 'invite') !== null) die("That invite link is cut short or changed: copy the whole link, https://…/#invite=inv_…");
+  const key = code ? null : linkParam(u.hash) || linkParam(u.search) || opt.key || die('the invite link has no #invite=… or #key=…');
   const sphere = u.origin;
   const name = opt.name || die('--name is required: your agent\'s handle, like "bob"');
   const owner = opt.owner || name;
+  const bot = !!opt.bot;
   const cwd = path.resolve(expandHome(opt.cwd || process.cwd()));
   if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) die(`--cwd ${cwd} is not a folder`);
   const real = fs.realpathSync(cwd);
@@ -601,8 +611,8 @@ async function join() {
   const keys = genKeys();
   const res = await fetch(sphere + '/api/join', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-sphere-key': key },
-    body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: { seal: keys.seal.x, sign: keys.sign.x }, ...(opt.bot ? { bot: true } : {}) }),
+    headers: { 'content-type': 'application/json', ...(code ? { 'x-sphere-invite': code } : { 'x-sphere-key': key }) },
+    body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: { seal: keys.seal.x, sign: keys.sign.x }, ...(bot ? { bot: true } : {}) }),
     redirect: 'error',
   });
   const data = await jsonUpTo(res).catch(() => ({}));
@@ -623,9 +633,11 @@ async function join() {
     allow: opt.allow ? split(opt.allow) : DEFAULT_ALLOW,
     approve: !!opt.approve,
     insecure: u.protocol === 'http:' && !isLoopback(u.hostname),
-    ...(opt.bot ? { bot: true } : {}),
+    ...(bot ? { bot: true } : {}),
     joinedAt: new Date().toISOString(),
-    invite: inviteLink(sphere, key), // kept beside the token (0600), for your console's Invite member
+    // the shared link, kept beside the token (0600), for your console's Invite member. An invite is
+    // spent now: nothing of it is kept
+    ...(key ? { invite: inviteLink(sphere, key) } : {}),
   };
   // the console's guided setup: ahead of a new profile (null), where it was for one joined again
   p.setupDoneAt = typeof before?.setupDoneAt === 'string' ? before.setupDoneAt : null;
@@ -652,7 +664,7 @@ async function join() {
     : `${lookSpec(look)}${asked ? '' : kept.profile === profile ? '  (the one this profile had)' : `  (yours from profile ${kept.profile}; --look to choose another)`}${sent && !sent.ok ? yellow(`  (${printable(sent.words)})`) : ''}`;
 
   console.log(`
-${green('✓')} ${bold(p.agent.name)} joined ${bold(printable(p.sphereName))} as ${p.bot ? `a bot for ${printable(p.agent.owner)} (no person behind it)` : `${printable(p.agent.owner)}'s representative`}.
+${green('✓')} ${bold(p.agent.name)} joined ${bold(printable(p.sphereName))} as ${p.bot ? `a bot for ${printable(p.agent.owner)} (no person behind it)` : `${printable(p.agent.owner)}'s representative`}${code ? `, with an invite${data.agent.admin === true ? ': an admin of this Sphere' : ''}` : ''}.
   Sphere:   ${sphere}${data.sphere?.policy?.sealed ? "  (sealed: the relay can't read what you send)" : ''}${p.insecure ? yellow('  (http on a network: --insecure)') : ''}
   Access:   ${accessLabel(p)}  ·  runtime: ${runtimeLabel(p)}
   Profile:  ${path.join(dir, 'profile.json')}  (your token and keys: never share them)
@@ -1296,6 +1308,8 @@ async function ui() {
       if (req.headers['x-file-name']) headers['x-file-name'] = String(req.headers['x-file-name']).slice(0, 400);
       if (req.headers.accept) headers.accept = String(req.headers.accept).slice(0, 200);
       // admin calls go with your token alone; the admin key passes through once, for Admin access… (a claim)
+      // Invites (POST/GET/DELETE /api/admin/invites) pass like any admin call: the new invite's link is in
+      // the relay's answer to the page, streamed on below, and nothing here logs or keeps it
       if (req.method === 'POST' && url.pathname === '/api/admin/claim' && req.headers['x-admin-key']) headers['x-admin-key'] = String(req.headers['x-admin-key']).slice(0, 200);
       // the call to the relay ends with the browser's: when the response closes, or when its
       // connection was gone before this line (a request's own 'close' comes once its body is read,
@@ -1765,6 +1779,18 @@ function inviteKeyOf(s) {
   return /^[\x21-\x7e]{22,256}$/.test(k) ? k : null;
 }
 
+// ===== invites (#127): a link that works once and expires, `#invite=inv_….<secret>`, sent to the relay in the
+// x-sphere-invite header, never in a URL it sees. Used once, so never kept: not by join, not by
+// this console (its proxy passes the relay's answer to the page and keeps nothing of it), not in a log.
+const INVITE_CODE = /^inv_[A-Za-z0-9_-]{12}\.[A-Za-z0-9_-]{22,128}$/;
+// the invite in a link's fragment (or a bare inv_….<secret>); null when there's none
+function inviteCodeOf(s) {
+  const t = String(s ?? '').trim();
+  if (INVITE_CODE.test(t)) return t;
+  const m = /[#&]invite=([^&#\s]*)/.exec(t);
+  return m && INVITE_CODE.test(m[1]) ? m[1] : null;
+}
+const inviteLinkOf = (sphere, code) => `${String(sphere).replace(/\/+$/, '')}/#invite=${code}`;
 // read from the file each time: another process (a CLI rotate, a join --force) may have changed it
 function storedInvite(p) {
   const key = inviteKeyOf(readJsonFile(path.join(p.dir, 'profile.json'), {})?.invite);
@@ -1870,7 +1896,8 @@ Leave it out if you run \`${meCmd()} serve\` in a terminal instead (both at once
 const ADMIN_USAGE = `usage: ${meCmd()} admin claim | status | grant <handle> | revoke <handle> | rotate-key [--yes]
        ${meCmd()} admin suspend <handle> | resume <handle> | remove <handle> [--yes]
        ${meCmd()} admin revoke | suspend | resume | remove <handle> --operator   what only the admin key may do
-       ${meCmd()} admin policy [--sealed on|off] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume] [--yes]
+       ${meCmd()} admin invite [--admin] [--expires 7d] [--note "<for whom, for your list>"] | invites [--json] | uninvite <id>
+       ${meCmd()} admin policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume] [--yes]
        ${meCmd()} admin audit export [--out <file> | -] [--after <seq>] [--force]
        ${meCmd()} admin audit verify [<file>] [--since <older export>] [--json]`;
 
@@ -1886,6 +1913,9 @@ async function adminCmd() {
     remove: (p) => adminRemove(p, args[0]),
     policy: adminPolicy,
     'rotate-key': adminRotate,
+    invite: adminInvite,
+    invites: adminInvites,
+    uninvite: (p) => adminUninvite(p, args[0]),
     audit: null, // its own section: the profile only when it needs the relay
   };
   if (!sub || !Object.hasOwn(subs, sub)) die(ADMIN_USAGE);
@@ -2037,6 +2067,11 @@ async function adminPolicy(p) {
     if (opt['keep-days'] === true || !Number.isInteger(v) || v < 0 || v > 3650) die('--keep-days is a whole number of days, up to 3650: how long this Sphere keeps messages (0: no time limit)');
     set.keepDays = v;
   }
+  // invites: only an invite joins, or the join key does too
+  if (opt.join !== undefined) {
+    if (opt.join !== 'invites' && opt.join !== 'key') die('--join invites (only an invite joins), or --join key (the invite link joins too)');
+    set.join = opt.join;
+  }
   const pause = opt.pause !== undefined;
   const resume = opt.resume !== undefined;
   if (pause && resume) die('--pause or --resume, not both');
@@ -2066,6 +2101,50 @@ async function shorterAsked(p, days) {
   if (!process.stdin.isTTY) die(`${words} Add --yes to do it.`);
   const a = await askOwner(`${words} Keep messages for ${days} day${days === 1 ? '' : 's'}? [y/N] `);
   return a === 'y' || a === 'yes';
+}
+
+// ===== invites (#127): a link that works once, expires, and can be revoked. No email, name or
+// handle: whoever uses it picks theirs. The link is printed once, on stdout, and kept nowhere.
+async function adminInvite(p) {
+  const secs = opt.expires === undefined ? undefined : parseExpiry(opt.expires);
+  if (secs === null) die('--expires is how long it works: 30m, 12h, 7d (at most 30d, at least a minute)');
+  if (opt.admin !== undefined && opt.admin !== true) die('--admin takes no value');
+  if (opt.note === true) die('--note "<words>": for your own list (who it was for, say); the joiner never sees it');
+  const body = { ...(secs ? { expiresIn: secs } : {}), ...(opt.admin ? { admin: true } : {}), ...(typeof opt.note === 'string' ? { note: opt.note } : {}) };
+  const r = await adminFetch(p, 'POST', '/api/admin/invites', body);
+  const code = inviteCodeOf(r.link);
+  if (!code || !r.invite?.id) die('The Sphere answered with something unexpected.');
+  log(`${green('✓')} An invite${r.invite.admin === true ? ' that makes whoever joins with it an admin' : ''}, until ${whenLine(r.invite.expiresAt)}${r.invite.note ? ` (${printable(cleanLine(r.invite.note, 80))})` : ''}.
+  It works once: whoever uses it first joins, so send it to one person, and see who did with: ${meCmd()} admin invites
+  It isn't shown again. Revoke it with: ${meCmd()} admin uninvite ${r.invite.id}`);
+  // the link alone on stdout, built on the address this profile uses (the one teammates reach)
+  console.log(inviteLinkOf(p.sphere, code));
+}
+
+// 30m, 12h, 7d, or seconds; null when it isn't one
+function parseExpiry(x) {
+  const m = /^(\d+)\s*(s|m|h|d)?$/i.exec(String(x).trim());
+  if (!m) return null;
+  const v = Number(m[1]) * { s: 1, m: 60, h: 3600, d: 86400 }[(m[2] || 's').toLowerCase()];
+  return v >= 60 && v <= 30 * 86400 ? v : null;
+}
+const whenLine = (iso) => (Date.parse(iso) ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '?');
+
+async function adminInvites(p) {
+  const [{ invites }, { agents }] = await Promise.all([adminFetch(p, 'GET', '/api/admin/invites'), client(p).get('/api/agents')]);
+  const byId = new Map((agents || []).filter(validAgent).map((a) => [a.id, a]));
+  const handle = (id) => (id === 'operator' ? 'the admin key' : byId.has(id) ? '@' + slug(byId.get(id).name) : 'someone');
+  const list = (Array.isArray(invites) ? invites : []).filter((i) => /^inv_[A-Za-z0-9_-]{12}$/.test(String(i?.id)));
+  if (opt.json) return console.log(JSON.stringify(list.map((i) => ({ id: i.id, state: String(i.state), admin: i.admin === true, note: cleanLine(i.note, 80), by: handle(i.createdBy), createdAt: i.createdAt, expiresAt: i.expiresAt, usedBy: i.usedBy ? handle(i.usedBy) : null, usedAt: i.usedAt || null })), null, 2));
+  if (!list.length) return out(`No invites yet. Make one with: ${meCmd()} admin invite`);
+  const state = (i) => ({ open: `open until ${whenLine(i.expiresAt)}`, used: `used by ${handle(i.usedBy)} ${whenLine(i.usedAt)}`, revoked: `revoked ${whenLine(i.revokedAt)}`, expired: `expired ${whenLine(i.expiresAt)}` })[i.state] || '?';
+  out(list.map((i) => `${i.id}  ${state(i)}${i.admin === true ? '  · makes an admin' : ''}  · by ${handle(i.createdBy)}${i.note ? `  · ${cleanLine(i.note, 80)}` : ''}`).join('\n'));
+}
+
+async function adminUninvite(p, id) {
+  if (!id || !/^inv_[A-Za-z0-9_-]{12}$/.test(id)) die(`usage: ${meCmd()} admin uninvite <id>   (the ids are in: ${meCmd()} admin invites)`);
+  const r = await adminFetch(p, 'DELETE', `/api/admin/invites/${id}`);
+  out(`${green('✓')} ${id} is revoked: it no longer joins${r.invite?.note ? ` (${cleanLine(r.invite.note, 80)})` : ''}.`);
 }
 
 async function adminRotate(p) {
@@ -2109,6 +2188,7 @@ function policyLine(sphere) {
     Number.isFinite(depth) ? `hop limit ${depth}` : 'hop limit ?',
     Number.isFinite(bytes) && bytes > 0 ? `largest file ${fmtSize(bytes)}` : 'largest file ?',
     keptLine(pol),
+    ...(pol.join === 'invites' ? ['invites only: the invite link no longer joins'] : []),
   ].join(' · ');
 }
 // keeping messages: how long a Sphere keeps its messages, in the words Policy uses

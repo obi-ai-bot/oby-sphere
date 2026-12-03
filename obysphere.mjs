@@ -139,7 +139,11 @@ Admins
   obysphere admin suspend | resume | remove <handle>   a member, with your admin Oby's token
   obysphere admin revoke | suspend | resume | remove <handle> --operator
                                    what only the admin key may do (asked for, never an argument)
-  obysphere admin policy [--sealed on|off] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause | --resume]
+  obysphere admin invite [--admin] [--expires 7d] [--note "<for whom>"]
+                                   an invite: a link that works once and expires (no email, no account);
+                                   printed once
+  obysphere admin invites [--json] | uninvite <id>   every invite, who used each one; revoke one
+  obysphere admin policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause | --resume]
   obysphere admin audit export [--out <file> | -] [--after <seq>] [--force]   the audit log, as JSON Lines
   obysphere admin audit verify [<file>] [--since <older export>] [--json]
                                    check it on this machine, with the admin key (never sent anywhere)

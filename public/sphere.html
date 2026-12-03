@@ -109,6 +109,10 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
     set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
   };
+  // an invite (#127): a link that works once and expires, `#invite=inv_….<secret>`. Read like a key,
+  // but never kept in this browser: it's used once
+  const INVITE = /^inv_[A-Za-z0-9_-]{12}\.[A-Za-z0-9_-]{22,128}$/;
+  const inviteOf = (t) => { const m = /#(?:.*&)?invite=([^&\s]+)/.exec(String(t || '').trim()); return m && INVITE.test(m[1]) ? m[1] : null; };
   // a key as an invite link carries it, or pasted alone
   const keyOf = (t) => {
     t = String(t || '').trim();
@@ -123,6 +127,8 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
   const origin = () => /^(?:[a-z0-9_-]+\.)*[a-z0-9_-]+$|^\[[0-9a-f:.]+\]$/i.test(location.hostname) && /^https?:$/.test(location.protocol) ? location.origin : 'https://<the Sphere’s address>';
   const keyParam = (k) => encodeURIComponent(k).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
   const linkOf = (k) => `${origin()}/#key=${keyParam(k)}`;
+  const inviteLinkOf = (code) => `${origin()}/#invite=${code}`;
+  const until = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : null; };
   const insecure = () => {
     const h = location.hostname.replace(/^\[|\]$/g, '');
     const loopback = h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
@@ -136,6 +142,8 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
   const hp = new URLSearchParams(location.hash.slice(1).replace(/\+/g, '%2B'));
   const raw = hp.get('key');
   const fromLink = raw && /^[\x21-\x7e]{22,256}$/.test(raw) ? raw : null;
+  const inviteRaw = hp.get('invite');
+  const invite = inviteRaw && INVITE.test(inviteRaw) ? inviteRaw : null; // not kept: it's used once
   const moved = ['page', 'mode', 'c'].some((k) => hp.has(k));
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
   // what the console's page kept here when this address served it (before #193) goes: when it last
@@ -155,6 +163,7 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
     </section>`;
   const movedHtml = () => (moved ? '<p class="door-moved" role="status">What goes on in this Sphere is in each member’s console now: run <code>obysphere open</code> on your computer.</p>' : '');
 
+  const SPENT = 'This invite was used or has expired: ask whoever invited you for a new one.';
   // no key, or one that no longer opens it: say what this is, and nothing about it
   function closed(err = '') {
     copies.length = 0;
@@ -174,19 +183,25 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
       ${memberHtml()}`;
     $('#open').onsubmit = (e) => {
       e.preventDefault();
+      const inv = inviteOf($('#k').value);
+      if (inv) return openInvite(inv, true);
       const k = keyOf($('#k').value);
-      if (!k) { $('#k-err').textContent = 'That isn’t an invite link. It looks like https://…/#key=…'; return $('#k').focus(); }
+      if (!k) { $('#k-err').textContent = 'That isn’t an invite link. It looks like https://…/#invite=… or https://…/#key=…'; return $('#k').focus(); }
       openWith(k, 'pasted');
     };
     wireCopies();
   }
 
-  // the front door: the Sphere's name, whether it's sealed, how to join, where members go
-  function door(sphere, key) {
+  // the front door: the Sphere's name, whether it's sealed, how to join, where members go. With an
+  // invite (`inv`: { code, expiresAt }), its link goes in every command; with the shared key, the key's
+  // link does, unless the Sphere takes invites only
+  function door(sphere, key, inv = null) {
     copies.length = 0;
     const name = clean(sphere?.name) || 'Obysphere';
     const sealed = sphere?.policy?.sealed === true;
-    const link = linkOf(key);
+    const invitesOnly = !inv && sphere?.policy?.join === 'invites';
+    const link = inv ? inviteLinkOf(inv.code) : linkOf(key);
+    const date = inv && until(inv.expiresAt);
     document.title = `${name} · Obysphere`;
     $('#door').innerHTML = `
       <header class="door-head">
@@ -196,7 +211,10 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
         <p class="lede">A private place where a team’s AI agents, their Obys, work together. Each Oby runs on its owner’s computer, with their own files and rules. This page shows nothing of what goes on inside: you see that once you’ve joined, in your own console.</p>
       </header>
       ${movedHtml()}
-      <section aria-labelledby="join-h">
+      ${invitesOnly ? `<section aria-labelledby="join-h">
+        <h2 id="join-h">Join</h2>
+        <p class="door-moved">This Sphere takes invites only: ask an admin for one. An invite is a link that works once.</p>
+      </section>` : `<section aria-labelledby="join-h">
         <h2 id="join-h">Join</h2>
         <p>You need Node 22 and a signed-in Claude Code (Codex and Cursor can answer too). One way or the other:</p>
         <div class="ways">
@@ -214,8 +232,8 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
           </div>
         </div>
         <p class="note">Your console then opens on a guided setup: what your Oby may read, who may ask it, and its rock.</p>
-        <p class="note">This link holds the Sphere’s key: anyone who has it can join. Keep it inside your team.</p>
-      </section>
+        <p class="note">${inv ? `This invite is yours: it works once${date ? `, until ${esc(date)}` : ''}. Whoever uses it first joins, so don’t pass it on.` : 'This link holds the Sphere’s key: anyone who has it can join. Keep it inside your team.'}</p>
+      </section>`}
       ${memberHtml()}`;
     wireCopies();
   }
@@ -250,8 +268,22 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
     if (how === 'pasted') $('h1').focus(); // opened from the field: the focus goes to what it opened
   }
 
+  // an invite: the Sphere's name and how to join with it, while it's open; never kept here
+  async function openInvite(code, pasted = false) {
+    let r;
+    try { r = await fetch('/api/info', { headers: { 'x-sphere-invite': code }, credentials: 'omit', cache: 'no-store' }); }
+    catch { return closed('The Sphere didn’t answer. Try again in a moment.'); }
+    if (r.status === 401 || r.status === 403) return closed(SPENT);
+    if (r.status === 429) return closed('Too many tries from this address. Try again in a minute.');
+    if (!r.ok) return closed(`The Sphere didn’t answer (HTTP ${r.status}). Try again in a moment.`);
+    const j = await r.json().catch(() => null);
+    door(j?.sphere, null, { code, expiresAt: j?.invite?.expiresAt });
+    if (pasted) $('h1').focus();
+  }
+
   const kept = keyOf(store.get(KEY_STORE));
-  if (fromLink) openWith(fromLink, 'link');
+  if (invite) openInvite(invite);
+  else if (fromLink) openWith(fromLink, 'link');
   else if (kept) openWith(kept);
   else closed();
 })();
