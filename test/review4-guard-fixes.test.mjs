@@ -86,16 +86,55 @@ test('the guard refuses the profiles folder by the rest of each spelling family 
   assert.ok(guardDenies(h, local), `the guard let through ${local}`);
 });
 
+test("the guard refuses a profiles folder's quoted name used as a path, and one a parameter operator makes", { skip: POSIX }, () => {
+  const h = home();
+  const cases = [
+    // a quoted name is a search word only as a search's pattern; as a cd, pushd or cp target, or a
+    // file grep reads, it's a path
+    ['bash', "cd ~ && cd '.obysphere' && cat alice/profile.json"],
+    ['bash', 'cd ~ && pushd ".obysphere" >/dev/null && cat alice/profile.json'],
+    ['bash', "cd ~ && cp -R '.obysphere' project/copy && cat project/copy/alice/profile.json"],
+    ['bash', "cd ~ && grep -f '.obysphere' x 2>/dev/null; cd ~ && cd \".obysphere\" && cat alice/profile.json"],
+    // an operator on a variable the command set: worked out as the shell does
+    ['bash', 'x=~/@obysphere; cat ${x/@/.}/alice/profile.json'],
+    ['bash', 'x=~/@obysphere; cat ${x//@/.}/alice/profile.json'],
+    ['bash', 'x=~/@obysphere; y=@; cat ${x/$y/.}/alice/profile.json'],
+    ['bash', 'x=~/@obysphere; cat ${x/#*@/$HOME/.}/alice/profile.json'],
+    ['bash', 'x=~/@@.obysphere; cat ${x%@@*}${x#*@@}/alice/profile.json'],
+    ['bash', 'x=~/@obysphere; cat ${z:-${x/@/.}}/alice/profile.json'],
+    // quoted parts of a pattern or a replacement, and a ${…} in double quotes with quotes of its own
+    ['bash', `x=~/@obysphere; cat \${x/'@'/'.'}/alice/profile.json`],
+    ['bash', `x=~/@@.obysphere; cat \${x%"@@"*}\${x#*'@@'}/alice/profile.json`],
+    ['bash', 'x=~/@obysphere; cat "${x/"@"/.}"/alice/profile.json'],
+    ['zsh', 'x=~/@obysphere; cat ${x:s/@/./}/alice/profile.json'],
+    ['zsh', 'x=~/@obysphere; cat ${x:gs/@/./}/alice/profile.json'],
+    ['zsh', 'x=~/@obysphere; cat $x:s/@/.//alice/profile.json'],
+    // one it can't work out (a variable it doesn't know, zsh's flags), in a path: anything
+    [null, 'cat ${u/X/.}/alice/profile.json'],
+    [null, 'cat ${(L)u}/alice/profile.json'],
+  ];
+  for (const [sh, command] of cases) {
+    if (sh && !hasShell(sh)) continue;
+    if (sh) assert.match(shellRuns(sh, h, command), /tok_review4_fixes/, `${sh} reads the profile by ${command}`);
+    assert.ok(guardDenies(h, command), `the guard let through ${command}`);
+  }
+});
+
 test("a command made to be slow to read by the new spellings is read in time (the hook lets a call through after 3 s)", { skip: POSIX }, () => {
   const h = home();
   const big = 256 * 1024;
   const fill = (x) => x.repeat(Math.ceil(big / x.length)).slice(0, big);
-  for (const command of [fill("$'\\056"), `cat $'${fill('\\x41')}'`, fill("$'a"), `cat ${fill('[')}#`, `cat ${fill('{')}#`, `cat ${'('.repeat(30000)}a${')'.repeat(30000)}`, `cat ${fill('(#a1)x/')}`, fill('x(D) '), `setopt globdots; cat ~/${fill('**/')}`, `cat ${fill('[[:alpha:]')}`, fill("$'\\056'(e|x)#^~ ")]) {
+  const a = 'a'.repeat(4000);
+  for (const command of [fill("$'\\056"), `cat $'${fill('\\x41')}'`, fill("$'a"), `cat ${fill('[')}#`, `cat ${fill('{')}#`, `cat ${'('.repeat(30000)}a${')'.repeat(30000)}`, `cat ${fill('(#a1)x/')}`, fill('x(D) '), `setopt globdots; cat ~/${fill('**/')}`, `cat ${fill('[[:alpha:]')}`, fill("$'\\056'(e|x)#^~ "), `x=${a}; cat ~/\${x##*a*a*b}/y`, `x=${a}; cat ~/\${x//*b/c}/y`, fill('${x/a/b}/'), `x=abc; ${fill('${x/a/b}/')}`, fill('${'), `cat ${'${z:-'.repeat(20000)}${'}'.repeat(20000)}`, `x=a; ${fill('$x:s/a/b/ ')}`, fill("grep '.obysphere' x; "), fill('${a}')]) {
     const t = Date.now();
     guardDenies(h, command);
     const ms = Date.now() - t;
     assert.ok(ms < 3000, `${ms} ms for ${command.slice(0, 30)}…`);
   }
+  // a glob under a path too deep to be on the disk, before a profile's file: refused, in time
+  const t = Date.now();
+  assert.ok(guardDenies(h, `cat ${fill('a/')}*; cat ~/.obysphere/alice/profile.json`), 'the profile after a deep glob was let through');
+  assert.ok(Date.now() - t < 3000, `${Date.now() - t} ms for a deep glob`);
 });
 
 test('the guard still lets through ordinary commands with escapes, parentheses and shell options', { skip: POSIX }, () => {
@@ -132,6 +171,24 @@ test('the guard still lets through ordinary commands with escapes, parentheses a
     'cp README.md{,.bak}',
     'cat src/[ab].json',
     'grep -r ".obysphere" docs',
+    "grep -rn '.obysphere' docs src",
+    "rg '.obysphere' src",
+    "rg -i -e '.obysphere' src",
+    'git grep -n ".obysphere"',
+    "grep -e foo -e '.obysphere' -r .",
+    "LC_ALL=C grep -c '.obysphere' README.md",
+    "cat README.md | grep '.obysphere'",
+    'for f in *.md; do echo "${f%.md}"; done',
+    'echo ${PWD##*/}',
+    'git log --oneline ${BRANCH:-main}',
+    'name=report.txt; cp "$name" "${name%.txt}.bak"',
+    'v=1.2.3; echo ${v//./-}',
+    'echo ${USER^^} ${USER,,} ${#USER}',
+    'f=src/a.json; cat ${f#src/}',
+    'd=build; mkdir -p ${d}/out ${OUT_DIR:-dist}/x',
+    'echo $HOME:/usr/bin',
+    `echo "{a,b}" '{c,d}' "\${HOME}" | cat`,
+    'for p in ${PATH//:/ }; do echo $p; done',
   ];
   for (const command of allowed) assert.ok(!guardDenies(h, command), `the guard refused ${command}`);
 });
