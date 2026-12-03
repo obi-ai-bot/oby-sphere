@@ -22,6 +22,9 @@ import { sealedSphere, envelope, asV1, freePort, sleep, waitFor, stop, ROOT, KEY
 
 const line = (s, w) => String(s).split('\n').find((l) => l.includes(w)) || '(none)';
 const page = () => fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+// what seen/ holds, in records: a line each in its logs (a file each, as an older rep.mjs kept them)
+const records = (dir) =>
+  fs.existsSync(dir) ? fs.readdirSync(dir).reduce((n, f) => n + (f.endsWith('.log') ? fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).length : f === 'prune.lock' ? 0 : 1), 0) : 0;
 
 describe('a sealed Sphere whose relay turns hostile, again', () => {
   let s, bob, ui, uiBase;
@@ -299,7 +302,7 @@ describe('a sealed Sphere whose relay turns hostile, again', () => {
         } catch {}
       })();
       await sleep(500);
-      const count = () => (fs.existsSync(seenDir) ? fs.readdirSync(seenDir).length : 0);
+      const count = () => records(seenDir);
       const at = count();
       for (let i = 0; i < 4; i++) assert.equal((await s.rep(['post', `@bob R58-MENTION-${i} look at this`, '--profile', 'mallory'])).code, 0);
       await sleep(1500);
@@ -367,10 +370,22 @@ describe('replays, after seen/ forgets', () => {
     await waitFor(() => s.h.streams() > 0, 5000, 'a stream');
     s.h.inject(ev, data);
   };
+  // days pass: every record in seen/ is that much older. A line keeps its time, in the log of its day
+  // (a file, as an older rep.mjs kept them, its time on the disk)
   const ageSeen = (days) => {
     const dir = path.join(s.home, 'bob', 'seen');
-    const t = (Date.now() - days * 864e5) / 1000;
-    for (const f of fs.readdirSync(dir)) fs.utimesSync(path.join(dir, f), t, t);
+    const ago = days * 864e5;
+    const t = (Date.now() - ago) / 1000;
+    for (const f of fs.readdirSync(dir)) {
+      const day = /^(\d{4}-\d{2}-\d{2})\.log$/.exec(f)?.[1];
+      if (!day) {
+        fs.utimesSync(path.join(dir, f), t, t);
+        continue;
+      }
+      const lines = fs.readFileSync(path.join(dir, f), 'utf8').replace(/^([^\t\n]*\t[^\t\n]*\t)(\d+)/gm, (_, a, at) => a + (Number(at) - ago));
+      fs.rmSync(path.join(dir, f));
+      fs.appendFileSync(path.join(dir, `${new Date(Date.parse(day) - ago).toISOString().slice(0, 10)}.log`), lines, { mode: 0o600 });
+    }
   };
   const asks = {};
   before(async () => {
@@ -458,15 +473,19 @@ describe('replays, after seen/ forgets', () => {
   test('R38: a refused replay leaves nothing in seen/, and seen/ that cannot be written refuses', async () => {
     s.reset();
     const dir = path.join(s.home, 'bob', 'seen');
-    const at = fs.readdirSync(dir).length;
+    const at = records(dir);
     for (let i = 0; i < 30; i++) await inject('message', s.forge({ ...asks.c, id: `m_many${String(i).padStart(5, '0')}`, ts: new Date().toISOString() }));
     await waitFor(() => bob.out.includes('m_many00029'), 8000, `bob to see them\n${bob.out.slice(-1500)}`);
     await sleep(800);
-    assert.equal(fs.readdirSync(dir).length, at, 'no file for a refused replay');
+    assert.equal(records(dir), at, 'no record for a refused replay');
     assert.equal(s.runsWith('DEPLOY-C').length, 1);
     // seen/ can't be written: a new ask isn't answered (fail closed), and the owner is told
     if (process.getuid?.() === 0) return; // root writes anyway
     s.fake.control({ text: 'RAN-UNRECORDED' });
+    // its logs too: a record is a line appended to the day's log, which a folder that can't be
+    // written doesn't keep from being written
+    const logs = fs.readdirSync(dir).filter((f) => f.endsWith('.log'));
+    for (const f of logs) fs.chmodSync(path.join(dir, f), 0o400);
     fs.chmodSync(dir, 0o500);
     try {
       const a = await s.rep(['ask', 'bob', 'R38-UNRECORDED anything?', '--profile', 'alice', '--wait', '8']);
@@ -475,6 +494,7 @@ describe('replays, after seen/ forgets', () => {
       assert.match(bob.out, /not answering[^\n]*(couldn't|can't) (be )?(record|kept|keep)/i, bob.out.slice(-1500));
     } finally {
       fs.chmodSync(dir, 0o700);
+      for (const f of logs) fs.chmodSync(path.join(dir, f), 0o600);
     }
   });
 

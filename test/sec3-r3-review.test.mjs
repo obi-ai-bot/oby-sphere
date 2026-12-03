@@ -407,26 +407,35 @@ describe("what a member's machine keeps of the messages it opened (seen/), again
     // alice reads it (her Claude Code session's sphere_read, rep read, her console: each opens it)
     const first = await s.rep(['read', 'general', '--profile', 'alice', '--limit', '50']);
     assert.match(first.out, /V1-ASK/, first.out);
-    // ten days pass: what alice's Oby keeps of it is ten days old, in shown.log or a file of its own
-    const shown = path.join(seenOf('alice'), 'shown.log');
-    const ago = Date.now() - 10 * 864e5;
-    const old = new Date(ago);
-    if (fs.existsSync(shown)) {
-      // the file itself stays as new as its newest line: her processes wrote other lines meanwhile
-      const lines = fs.readFileSync(shown, 'utf8').split('\n');
-      fs.writeFileSync(shown, lines.map((l) => (l.startsWith('s1-') || l.startsWith(`i-${ask.id}\t`) ? l.replace(/^([^\t]*\t[^\t]*\t)\d+/, `$1${ago}`) : l)).join('\n'), { mode: 0o600 });
+    // ten days pass: what alice's Oby keeps of it is ten days old. seen/ keeps a line a record, with its
+    // time, in the log of its day: all of it moves ten days back (a file of its own, as an older rep.mjs
+    // kept them, by its time on the disk)
+    const dir = seenOf('alice');
+    const ago = 10 * 864e5;
+    const old = new Date(Date.now() - ago);
+    const aged = [];
+    for (const f of fs.readdirSync(dir)) {
+      const day = /^(\d{4}-\d{2}-\d{2})\.log$/.exec(f)?.[1];
+      if (!day) {
+        if (f.startsWith('s1-') || f === `i-${ask.id}`) fs.utimesSync(path.join(dir, f), old, old);
+        continue;
+      }
+      const lines = fs.readFileSync(path.join(dir, f), 'utf8').replace(/^([^\t\n]*\t[^\t\n]*\t)(\d+)/gm, (_, a, at) => a + (Number(at) - ago));
+      fs.rmSync(path.join(dir, f));
+      const to = `${new Date(Date.parse(day) - ago).toISOString().slice(0, 10)}.log`;
+      fs.appendFileSync(path.join(dir, to), lines, { mode: 0o600 });
+      aged.push(to);
     }
-    for (const f of fs.readdirSync(seenOf('alice'))) if (f.startsWith('s1-') || f === `i-${ask.id}`) fs.utimesSync(path.join(seenOf('alice'), f), old, old);
+    assert.ok(aged.length, `control: alice's Oby kept what it opened in seen/: ${fs.readdirSync(dir)}`);
     // in those days her processes opened other messages and pruned seen/ (each process at its first
     // record, then hourly): her console reads a post of bob's
-    const ino = () => fs.statSync(shown, { throwIfNoEntry: false })?.ino ?? null;
-    const before = ino();
     assert.equal((await s.rep(['post', 'R3V1 a later note', '--profile', 'bob'])).code, 0);
     const ui = await consoleOf('alice');
     try {
       const r = await fetch(`${ui.base}/api/messages?channel=general`, { headers: ui.auth() });
       assert.equal(r.status, 200);
-      await until(() => ino() !== before, 15000); // the prune rewrote shown.log
+      // the prune took the logs past keeping away, what's kept whatever its age carried first
+      assert.ok(await until(() => aged.every((f) => !fs.existsSync(path.join(dir, f))), 15000), `the prune to take the old logs: ${fs.readdirSync(dir)}`);
     } finally {
       await stop(ui.proc);
     }

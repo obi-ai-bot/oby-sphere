@@ -3455,11 +3455,20 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
         log(red(`  ⚠ not answering ${asker}'s ask ${msg.id}: this Sphere is sealed, and this ask isn't sealed (the relay may have made it up)`));
         return;
       }
+      // who can ask, before anything is kept of it: an ask from an Oby you decline is declined as
+      // ever, but what seen/ keeps of it goes in the small share of all the Obys you decline: past
+      // that, it isn't kept, so it isn't answered either (a decline sent twice would be a replay)
+      let declinedAsker = false;
+      try {
+        declinedAsker = gate(settingsNow(), { from: gateFrom, sure: who.ok }).decline === 'access';
+      } catch {}
       // the same envelope under another id, or other words under this id: a replay. One sealed
-      // long ago (or ahead of this clock), seen for the first time, is told it expired, below
-      const replayed = opened.sealed ? sec.replay(msg, opened) : null;
+      // long ago (or ahead of this clock), seen for the first time, is told it expired, below. A plain
+      // one from an Oby you decline is kept in their share too
+      const replayed = opened.sealed ? sec.replay(msg, opened, { declined: declinedAsker }) : declinedAsker ? sec.declinedAsk(msg) : null;
       if (replayed && !replayed.stale) {
-        log(red(`  ⚠ not answering ${asker}'s ask ${msg.id}: ${replayed.why}`));
+        if (replayed.full && declinedAsker) log(dim(`  ${asker}'s ask ${msg.id}: you decline ${asker}, and seen/ keeps no more of the asks you decline for now: not answered`));
+        else log(red(`  ⚠ not answering ${asker}'s ask ${msg.id}: ${replayed.why}`));
         return;
       }
       // answered here before, whatever the relay's list of replies says now
@@ -3491,7 +3500,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
       // one sent is remembered here (seen/), so the relay can't have it answered twice
       const reply = async (text, files, meta) => {
         const sent = await sendMessage(api, p, { channel: msg.channel, text, replyTo: msg.id, replyToFrom: from, files, meta, forceSeal: !!msg.sealed, agents: [...agentsById.values()] });
-        sec.answered(msg.id);
+        sec.answered(msg.id, msg.from, declinedAsker ? '!' : replayed?.stale ? '-' : '');
         return sent;
       };
 
@@ -9194,10 +9203,21 @@ const SEEN_KEEP_MS = SEAL_WINDOW_MS + 864e5; // seen/ keeps a little past the wi
 // newest this many
 const SEEN_V1_MAX = 100000;
 const SEEN_IDS_MAX = 20000; // asks a representative remembers taking, in memory
-// what seen/shown.log keeps of the messages a profile's processes opened (shownBefore), at most: past
-// it, nothing more is kept there (a process remembers what it opens itself) until older lines pass
-// their time, and nothing kept is given up for what comes after
-const SHOWN_MAX = 100000;
+// what seen/ keeps for one sender in the window, in records (a line each, about 150 bytes): one
+// pinned for longer than the window has a share of its own; the rest, whom the relay could have made
+// up, share one. Past it, nothing more is kept for them until older records pass their time, and
+// nothing kept is ever given up for what comes after. OBYSPHERE_SEEN_MAX for tests
+const SEEN_SENDER_MAX = Math.max(8, Number(process.env.OBYSPHERE_SEEN_MAX) || 100000);
+// of a share, what processes opened (shownBefore) takes half at most: past it a process remembers what
+// it opens itself, and the other half stays for the asks
+const SEEN_SHOWN_MAX = Math.floor(SEEN_SENDER_MAX / 2);
+// the asks of every Oby you decline, together: past it, one isn't recorded, so it gets no reply either
+const SEEN_DECLINED_MAX = Math.max(4, Math.floor(SEEN_SENDER_MAX / 20));
+// messages sealed outside the window (or ahead of this clock), of every sender together: the relay keeps
+// every envelope a member sent, and can show those again once seen/ let them go, so they don't count in
+// their sender's share. Past it, such an ask gets no "expired" reply (it never runs anyway), and what
+// a process opens of them it remembers itself
+const SEEN_STALE_MAX = SEEN_DECLINED_MAX;
 // a sealed message the relay says was sent this long after its sender sealed it: a copy shown as new
 // (an honest one is posted as it's sealed, seconds apart)
 const SEAL_LATE_MS = 864e5;
@@ -9284,29 +9304,122 @@ function getSec(p) {
   const pub = { seal: keys.seal.x, sign: keys.sign.x };
   const okKey = (x) => typeof x === 'string' && /^[A-Za-z0-9_-]{43}$/.test(x);
   const sha = (s) => createHash('sha256').update(s).digest('hex');
-  let prunedAt = 0;
-  let pruning = null;
-  // seen/ holds, for the window, what this profile's processes saw of sealed messages: <key of an
+  // seen/: what this profile's processes saw of sealed messages, for the window, a line a record in one
+  // log a day (seen/<UTC day>.log): <name>\t<value>\t<when, ms>\t<its sender's id>\t<pool>. <key of an
   // envelope> holds the relay id it first came under (s1-<key>: a v1 envelope addressed to someone,
   // kept whatever its age, as it carries no time); i-<relay id> the key of the envelope first seen under
-  // that id; a-<relay id> says this Oby answered that ask; o-<relay id>, kept whatever its age, that
-  // the relay gave that id to a sealed message this Oby sent. Each is made with O_EXCL, so of two
-  // processes only one is first. A file that can't be made or read is null: not first (refused).
+  // that id; a-<relay id> says this Oby answered that ask; p-<relay id>, a plain ask from an Oby this
+  // profile declines (a Sphere that doesn't seal), taken; o-<relay id>, kept whatever its age, that
+  // the relay gave that id to a sealed message this Oby sent. A line is appended whole (O_APPEND), and
+  // of two processes that append the same name, the first line in the log is the one that counts: no
+  // lock, so nothing waits. A day's log goes whole once its records are past keeping (SEEN_KEEP_MS),
+  // what's kept whatever its age carried into today's first. Each sender has a share (SEEN_SENDER_MAX):
+  // one pinned for longer than the window its own, the rest one between them, so senders the relay
+  // makes up can't take what's kept of anyone else's messages. pool '!' is the share of the asks of
+  // Obys this profile declines (SEEN_DECLINED_MAX), '-' the share of messages sealed outside the
+  // window (SEEN_STALE_MAX), '~' a line moved here (from an older rep.mjs's files, or carried from an
+  // old log), which counts toward no share.
   const seenDir = path.join(p.dir, 'seen');
   let seenErr = null;
-  const first = (name, value) => {
-    const f = path.join(seenDir, name);
+  let prunedAt = 0;
+  let pruning = null;
+  const DAY_MS = 864e5;
+  const LEGACY = '0000-00-00'; // seen/shown.log, which an older rep.mjs keeps: read as the oldest log
+  const LOG_RE = /^(\d{4}-\d{2}-\d{2})\.log$/;
+  const OLD_RE = /^(i|n|s|s1|a|o)-[A-Za-z0-9_-]{1,80}$/; // a record an older rep.mjs kept as a file
+  const CONFLICT = '\0'; // two processes appended a name at midnight, in two days' logs: neither is first
+  const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
+  const logFile = (day) => path.join(seenDir, day === LEGACY ? 'shown.log' : `${day}.log`);
+  const logs = new Map(); // day -> { fd, ino, dev, off, day }: each log, read as it grows
+  const index = new Map(); // name -> { v, at, from, day, last }: its first line, and the last day's log that has it
+  const counts = new Map(); // a sender's id ('' for none), or '!': the records in its share, in the window
+  let checkedAt = 0;
+  let listedAt = 0;
+  const forget = () => {
+    for (const l of logs.values()) {
+      try {
+        fs.closeSync(l.fd);
+      } catch {}
+    }
+    logs.clear();
+    index.clear();
+    counts.clear();
+    listedAt = 0;
+  };
+  const openLog = (day) => {
+    let fd;
     try {
-      fs.mkdirSync(seenDir, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(f, value, { flag: 'wx', mode: 0o600 });
-      return value;
+      fd = fs.openSync(logFile(day), 'r');
     } catch (e) {
-      if (e.code === 'EEXIST') return look(name) ?? null;
+      if (e.code === 'ENOENT') return null;
+      throw e;
+    }
+    const st = fs.fstatSync(fd);
+    const l = { fd, ino: st.ino, dev: st.dev, off: 0, day };
+    logs.set(day, l);
+    return l;
+  };
+  // the lines a log has gained (a line still being written waits)
+  const readNew = (l) => {
+    const size = fs.fstatSync(l.fd).size;
+    if (size <= l.off) return;
+    const buf = Buffer.alloc(size - l.off);
+    const n = fs.readSync(l.fd, buf, 0, buf.length, l.off);
+    const end = buf.subarray(0, n).lastIndexOf(10);
+    if (end < 0) return;
+    const now = Date.now();
+    for (const line of buf.toString('utf8', 0, end).split('\n')) {
+      const [name, v, at, from = '', pool = l.day === LEGACY ? '~' : ''] = line.split('\t');
+      if (!name || !v) continue;
+      const t = Number(at) || 0;
+      const e = index.get(name);
+      if (!e) index.set(name, { v, at: t, from, day: l.day, last: l.day });
+      else if (l.day < e.day) Object.assign(e, { v, at: t, from, day: l.day });
+      else if (l.day > e.last) e.last = l.day;
+      if ((pool === '' || pool === '!' || pool === '-') && now - t <= SEEN_KEEP_MS) {
+        const k = pool || (ID.a.test(from) ? from : '');
+        counts.set(k, (counts.get(k) || 0) + 1);
+      }
+    }
+    l.off += end + 1;
+  };
+  // the logs read up to now: a log gone (the prune), or put in another's place, and all are read
+  // afresh; today's and yesterday's looked for at every look, every log every 10 s
+  const sync = (fresh = false) => {
+    try {
+      const now = Date.now();
+      if (fresh || now - checkedAt > 1000) {
+        checkedAt = now;
+        for (const l of logs.values()) {
+          const st = fs.statSync(logFile(l.day), { throwIfNoEntry: false });
+          if (!st || st.ino !== l.ino || st.dev !== l.dev) {
+            forget();
+            break;
+          }
+        }
+      }
+      if (now - listedAt > 10e3) {
+        listedAt = now;
+        let names = [];
+        try {
+          names = fs.readdirSync(seenDir);
+        } catch (e) {
+          if (e.code !== 'ENOENT') throw e;
+        }
+        for (const n of names) {
+          const day = n === 'shown.log' ? LEGACY : LOG_RE.exec(n)?.[1];
+          if (day && !logs.has(day)) openLog(day);
+        }
+      } else for (const day of [dayOf(now - DAY_MS), dayOf(now)]) if (!logs.has(day)) openLog(day);
+      for (const day of [...logs.keys()].sort()) readNew(logs.get(day));
+      return true;
+    } catch (e) {
       seenErr = e.code || e.message;
-      return null;
+      return false;
     }
   };
-  // what seen/ holds under a name, without making it: null when nothing, undefined when it can't be read
+  // a record an older rep.mjs kept as a file (moved into the logs by the prune): its value, null when
+  // there's none, undefined when it can't be read
   const look = (name) => {
     try {
       return fs.readFileSync(path.join(seenDir, name), 'utf8');
@@ -9316,169 +9429,167 @@ function getSec(p) {
       return undefined;
     }
   };
-  const ageOf = (name) => {
-    if (shown.has(name)) return Date.now() - shown.get(name)[1];
+  // what seen/ holds under a name: { v, at } (its first line, else an older rep.mjs's file), null when
+  // nothing, undefined when it can't be read
+  const get = (name) => {
+    if (!sync()) return undefined;
+    if (index.has(name)) return index.get(name);
+    const v = look(name);
+    if (typeof v !== 'string') return v;
+    let at = 0;
     try {
-      return Date.now() - fs.statSync(path.join(seenDir, name)).mtimeMs;
-    } catch {
-      return 0;
-    }
+      at = fs.statSync(path.join(seenDir, name)).mtimeMs;
+    } catch {}
+    return { v, at };
   };
-  // What this profile's processes opened of sealed messages (shownBefore): <its key> -> the relay id
-  // it came under, and i-<relay id> -> its key, a line each in seen/shown.log, about a hundred bytes a
-  // message (a file each took a disk block and an inode, on every member's machine, for every post any
-  // member made). Each made under seen/shown.lock, so of two processes only one is first (replay()
-  // makes its records under it too), and read into memory as the file grows, through a descriptor held
-  // open on it, so a file put in its place is never read as it. Kept SEEN_KEEP_MS, and at most
-  // SHOWN_MAX lines: past that, nothing more until lines pass their time. A line is never given up for
-  // another's: a relay that lists members of its own making, each sending a little, would otherwise
-  // push out what was kept for everyone else, and a console started again would then open another's
-  // message (and its file) under the id of one it showed.
-  const shownFile = path.join(seenDir, 'shown.log');
-  const shownLock = path.join(seenDir, 'shown.lock');
-  const shown = new Map(); // name -> [value, when, sender]: its first line
-  const shownAt = { fd: null, off: 0, lines: 0 };
-  const shownSync = () => {
-    try {
-      const st = fs.statSync(shownFile, { throwIfNoEntry: false });
-      if (shownAt.fd !== null) {
-        const o = fs.fstatSync(shownAt.fd);
-        if (!st || o.ino !== st.ino || o.dev !== st.dev) {
-          fs.closeSync(shownAt.fd);
-          shownAt.fd = null;
-        }
-      }
-      if (!st) {
-        shown.clear();
-        shownAt.off = shownAt.lines = 0;
-        return true;
-      }
-      if (shownAt.fd === null) {
-        shownAt.fd = fs.openSync(shownFile, 'r');
-        shown.clear();
-        shownAt.off = shownAt.lines = 0;
-      }
-      const size = fs.fstatSync(shownAt.fd).size;
-      if (size <= shownAt.off) return true;
-      const buf = Buffer.alloc(size - shownAt.off);
-      const n = fs.readSync(shownAt.fd, buf, 0, buf.length, shownAt.off);
-      const end = buf.subarray(0, n).lastIndexOf(10); // a line still being written waits
-      if (end < 0) return true;
-      for (const line of buf.toString('utf8', 0, end).split('\n')) {
-        const [name, v, at, from = ''] = line.split('\t');
-        shownAt.lines++;
-        if (name && v && !shown.has(name)) shown.set(name, [v, Number(at) || 0, from]);
-      }
-      shownAt.off += end + 1;
-      return true;
-    } catch (e) {
-      seenErr = e.code || e.message;
-      return false;
+  // whose share a record counts in: an Oby pinned for longer than the window (or this one) has its
+  // own; the rest share one (peers.json read again when it changes)
+  let pins = { at: null, since: new Map() };
+  const settledNow = () => {
+    const at = fileStamp(peersFile);
+    if (at !== pins.at) {
+      const since = new Map();
+      for (const [id, x] of Object.entries(readPeers())) if (ID.a.test(id) && x) since.set(id, Date.parse(x.pinnedAt) || Infinity);
+      pins = { at, since };
     }
+    const before = Date.now() - SEAL_WINDOW_MS;
+    return (from) => from === p.agent.id || (pins.since.get(from) ?? Infinity) < before;
   };
-  // what seen/ holds under a name, shown.log first: null when nothing, undefined when it can't be read
-  const lookAll = (name) => (!shownSync() ? undefined : shown.has(name) ? shown.get(name)[0] : look(name));
-  // fn, with seen/shown.lock held (a holder whose process is gone, or this pid in another start of
-  // it, left it, or it's 30 s old, which no write takes, whatever it holds: moved aside under a name of
-  // its own first, so of two that found it so only one breaks it); null when it can't be had in 2 s
-  const underShownLock = (fn) => {
-    const until = Date.now() + 2000;
-    for (;;) {
-      try {
-        fs.mkdirSync(seenDir, { recursive: true, mode: 0o700 });
-        fs.writeFileSync(shownLock, `${process.pid} ${REP_INSTANCE}`, { flag: 'wx', mode: 0o600 });
-        break;
-      } catch (e) {
-        if (e.code !== 'EEXIST') {
-          seenErr = e.code || e.message;
-          return null;
-        }
-      }
-      // what it holds, as it was read: a lock whose write never came (a full disk, or a process
-      // ended between making it and writing it) holds nothing, and is broken by its age alone
-      let held = null;
-      let age = 0;
-      try {
-        held = fs.readFileSync(shownLock, 'utf8');
-        age = Date.now() - fs.statSync(shownLock).mtimeMs;
-      } catch {}
-      const [w, by] = String(held).split(' ');
-      const pid = Number(w);
-      if (held !== null && (age > 30e3 || (Number.isInteger(pid) && pid > 0 && (!processAlive(pid) || (pid === process.pid && by !== REP_INSTANCE))))) {
-        const aside = `${shownLock}.${process.pid}.${randomBytes(3).toString('hex')}.stale`;
-        let moved = false;
-        try {
-          fs.renameSync(shownLock, aside);
-          moved = true;
-          if (fs.readFileSync(aside, 'utf8') !== held) fs.linkSync(aside, shownLock); // a fresh one, taken meanwhile: put back
-        } catch (e) {
-          if (e.code === 'ENOENT') moved = true; // another broke it first
-        }
-        fs.rmSync(aside, { force: true });
-        if (moved) continue;
-      }
-      if (Date.now() > until) {
-        seenErr = 'another process holds seen/shown.lock';
-        return null;
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  const share = (from, pool) => {
+    if (pool) return counts.get(pool) || 0;
+    const settled = settledNow();
+    if (settled(from)) return counts.get(from) || 0;
+    let n = 0;
+    for (const [k, c] of counts) if (k !== '!' && k !== '-' && !settled(k)) n += c;
+    return n;
+  };
+  // Records that aren't there yet appended to today's log, as one write; then read back, and of each
+  // name the first line counts (an earlier day's log first: and a name this appended that a later
+  // day's log also has, two processes at midnight, counts for neither: CONFLICT). The values that
+  // count, in order; null when they can't be written (seen/ can't be written, or its sender's share
+  // is full: seenErr 'full'). limit: the records the share may hold with these (null: no limit, for
+  // what follows from a record kept, as an answer does from its ask)
+  const claim = (entries, from, { limit = null, pool = '' } = {}) => {
+    if (!sync()) return null;
+    const had = new Map();
+    for (const [name] of entries) {
+      const e = get(name);
+      if (e === undefined) return null;
+      if (e) had.set(name, e.v);
     }
+    const fresh = entries.filter(([name]) => !had.has(name));
+    if (!fresh.length) return entries.map(([name]) => had.get(name));
+    if (limit !== null && share(from, pool) + fresh.length > limit) {
+      seenErr = 'full';
+      return null;
+    }
+    const now = Date.now();
+    const day = dayOf(now);
+    const by = ID.a.test(String(from)) ? from : '';
     try {
-      return fn();
+      fs.mkdirSync(seenDir, { recursive: true, mode: 0o700 });
+      fs.appendFileSync(logFile(day), fresh.map(([name, v]) => `${name}\t${v}\t${now}\t${by}\t${pool}\n`).join(''), { mode: 0o600 });
     } catch (e) {
       seenErr = e.code || e.message;
       return null;
-    } finally {
-      fs.rmSync(shownLock, { force: true });
+    }
+    if (!sync(true)) return null;
+    return entries.map(([name]) => {
+      if (had.has(name)) return had.get(name);
+      const e = index.get(name);
+      if (!e) return CONFLICT; // not read back: taken as another's
+      return e.last > day ? CONFLICT : e.v;
+    });
+  };
+  // the prune's turn, taken by one process at a time and never waited for: a file made with O_EXCL,
+  // broken when its process is gone or it's 10 minutes old (whatever it holds)
+  const pruneLock = path.join(seenDir, 'prune.lock');
+  const takePrune = () => {
+    for (let tries = 0; tries < 2; tries++) {
+      try {
+        fs.mkdirSync(seenDir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(pruneLock, `${process.pid} ${REP_INSTANCE}`, { flag: 'wx', mode: 0o600 });
+        return true;
+      } catch (e) {
+        if (e.code !== 'EEXIST') return false;
+      }
+      let held = '';
+      let age = 0;
+      try {
+        held = fs.readFileSync(pruneLock, 'utf8');
+        age = Date.now() - fs.statSync(pruneLock).mtimeMs;
+      } catch {}
+      const [w, by] = held.split(' ');
+      const pid = Number(w);
+      const gone = Number.isInteger(pid) && pid > 0 && (!processAlive(pid) || (pid === process.pid && by !== REP_INSTANCE));
+      if (!(age > 600e3 || gone)) return false;
+      fs.rmSync(pruneLock, { force: true });
+    }
+    return false;
+  };
+  // lines appended to today's log, a few thousand at a time
+  const append = async (lines) => {
+    for (let i = 0; i < lines.length; i += 4000) {
+      fs.mkdirSync(seenDir, { recursive: true, mode: 0o700 });
+      await fs.promises.appendFile(logFile(dayOf(Date.now())), lines.slice(i, i + 4000).join(''), { mode: 0o600 });
     }
   };
-  // shown.log written again with what's kept (the lock held): each name's first line, younger than
-  // SEEN_KEEP_MS
-  const rewriteShown = () => {
-    if (!shownSync()) return;
-    const now = Date.now();
-    const lines = [...shown].filter(([, [, at]]) => now - at <= SEEN_KEEP_MS);
-    const tmp = `${shownFile}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
-    fs.writeFileSync(tmp, lines.map(([name, [v, at, from]]) => `${name}\t${v}\t${at}\t${from}\n`).join(''), { mode: 0o600 });
-    fs.renameSync(tmp, shownFile);
-    shownSync();
-  };
-  // what seen/ holds under a name (shown.log, or a file of replay()'s or an older rep.mjs's), else this
-  // value, kept in shown.log with its sender: null when it can't be (seen/ can't be written, or
-  // shown.log holds SHOWN_MAX lines: the hourly prune makes room as they pass their time). A v1
-  // envelope addressed to someone (s1-) carries no time, so it's a file, as replay() makes it, which
-  // the prune keeps whatever its age (the newest SEEN_V1_MAX): seen again under another id, however
-  // much later, it isn't taken as new
-  const firstShown = (name, value, from) =>
-    underShownLock(() => {
-      const had = lookAll(name);
-      if (had !== null) return had ?? null;
-      if (name.startsWith('s1-')) return first(name, value);
-      if (shownAt.lines >= SHOWN_MAX) return null;
-      fs.appendFileSync(shownFile, `${name}\t${value}\t${Date.now()}\t${ID.a.test(String(from)) ? from : ''}\n`, { mode: 0o600 });
-      if (!shownSync()) return null;
-      return shown.has(name) ? shown.get(name)[0] : null;
-    });
-  // at most hourly, a step at a time (it never holds up the representative): what's past keeping
-  // goes; of the v1 keys, and of the ids given this Oby's messages, kept whatever their age, the
-  // newest SEEN_V1_MAX of each stay
+  // at most hourly, in the background (it never holds up the representative), by one process at a time:
+  // what an older rep.mjs kept (shown.log, a file a record) moved into today's log, and its files gone;
+  // a day's log whose records are all past keeping gone, what's kept whatever its age (s1-, o-) carried
+  // into today's first: the newest SEEN_V1_MAX of each
+  const lasting = (name) => name.startsWith('s1-') || name.startsWith('o-');
   const prune = () => {
     if (pruning || Date.now() - prunedAt < 3600e3) return pruning;
     prunedAt = Date.now();
     pruning = (async () => {
-      const lasting = [];
-      const own = [];
-      for await (const e of await fs.promises.opendir(seenDir)) {
-        const f = path.join(seenDir, e.name);
-        try {
-          const age = Date.now() - (await fs.promises.stat(f)).mtimeMs;
-          if (e.name.startsWith('s1-')) lasting.push([age, f]);
-          else if (e.name.startsWith('o-')) own.push([age, f]);
-          else if (age > SEEN_KEEP_MS) await fs.promises.rm(f, { force: true });
-        } catch {}
+      if (!fs.existsSync(seenDir) || !takePrune()) return;
+      try {
+        const now = Date.now();
+        const keptNow = (name, at) => lasting(name) || now - at <= SEEN_KEEP_MS;
+        // an older rep.mjs's records: its lines and files, each moved with its time
+        const old = [];
+        const gone = [];
+        for (const name of await fs.promises.readdir(seenDir)) {
+          const f = path.join(seenDir, name);
+          // an older rep.mjs's lock, once no write of its could hold it (one that runs still may)
+          if (name === 'shown.lock' || /^shown\.(lock|log)\..*\.(stale|tmp)$/.test(name)) {
+            if (now - ((await fs.promises.stat(f).catch(() => null))?.mtimeMs ?? 0) > 600e3) gone.push(f);
+          }
+          else if (name === 'shown.log') {
+            for (const line of (await fs.promises.readFile(f, 'utf8')).split('\n')) {
+              const [n, v, at, from = ''] = line.split('\t');
+              if (n && v && keptNow(n, Number(at) || 0)) old.push(`${n}\t${v}\t${Number(at) || 0}\t${ID.a.test(from) ? from : ''}\t~\n`);
+            }
+            gone.push(f);
+          } else if (OLD_RE.test(name)) {
+            try {
+              const [v, st] = await Promise.all([fs.promises.readFile(f, 'utf8'), fs.promises.stat(f)]);
+              if (v && !/[\t\n]/.test(v) && keptNow(name, st.mtimeMs)) old.push(`${name}\t${v}\t${Math.floor(st.mtimeMs)}\t\t~\n`);
+            } catch {}
+            gone.push(f);
+          }
+        }
+        await append(old);
+        for (const f of gone) await fs.promises.rm(f, { force: true }).catch(() => {});
+        // a day's log past keeping: what lasts carried (the newest SEEN_V1_MAX of each kind), then it goes
+        listedAt = 0;
+        sync(true);
+        const past = [...logs.keys()].filter((d) => d !== LEGACY && Date.parse(d) + DAY_MS < now - SEEN_KEEP_MS);
+        if (past.length) {
+          const keep = { s1: [], o: [] };
+          for (const [name, e] of index) if (lasting(name)) keep[name.startsWith('o-') ? 'o' : 's1'].push([name, e]);
+          const carried = [];
+          for (const list of Object.values(keep)) {
+            list.sort((a, b) => b[1].at - a[1].at);
+            for (const [name, e] of list.slice(0, SEEN_V1_MAX)) if (past.includes(e.day) && e.last === e.day) carried.push(`${name}\t${e.v}\t${e.at}\t${ID.a.test(e.from) ? e.from : ''}\t~\n`);
+          }
+          await append(carried);
+          for (const d of past) await fs.promises.rm(logFile(d), { force: true }).catch(() => {});
+        }
+      } finally {
+        fs.rmSync(pruneLock, { force: true });
       }
-      for (const kept of [lasting, own]) if (kept.length > SEEN_V1_MAX) for (const [, f] of kept.sort((a, b) => b[0] - a[0]).slice(0, kept.length - SEEN_V1_MAX)) await fs.promises.rm(f, { force: true }).catch(() => {});
-      if (fs.existsSync(shownFile)) underShownLock(rewriteShown);
     })()
       .catch(() => {})
       .finally(() => (pruning = null));
@@ -9510,15 +9621,20 @@ function getSec(p) {
     }
     return !declines.s || accessFor(declines.s, handle) === 'decline';
   };
-  // A signed message shown before under another id, by this process or (seen/: shown.log, and the
-  // records replay() keeps for asks) any other of this profile, or another one shown before under its
-  // id: why it isn't taken as what it says, or null, and then it's remembered both ways (<its key> ->
-  // the id, i-<id> -> its key): here, and in seen/shown.log (made under its lock, so of two processes
-  // only one is first) unless its sender is an Oby this profile declines, whose messages leave nothing
-  // on the disk (as for notifications). One refused leaves nothing.
+  // A signed message shown before under another id, by this process or (seen/) any other of this
+  // profile, or another one shown before under its id: why it isn't taken as what it says, or null,
+  // and then it's remembered both ways (<its key> -> the id, i-<id> -> its key): here, and in seen/
+  // (of two processes, the first line counts) unless its sender is an Oby this profile declines, whose
+  // messages leave nothing on the disk (as for notifications), or its sender's share holds half of
+  // what it may (SEEN_SHOWN_MAX; for one sealed outside the window, the share of those holds half:
+  // then this process alone remembers it). One refused leaves nothing.
   const shownBefore = (m, v2, handle) => {
     const { k, same } = envName(m, v2);
-    const read = (name) => (bound.has(name) ? bound.get(name) : lookAll(name));
+    const read = (name) => {
+      if (bound.has(name)) return bound.get(name);
+      const e = get(name);
+      return e && e.v;
+    };
     const other = `another message was shown before as ${m.id}: the relay may have put this one in its place`;
     const again = (was) => `it's the message shown before as ${ID.m.test(was) ? was : 'another message'}, shown again under another id: the relay may have replayed it`;
     let had = read(`i-${m.id}`);
@@ -9527,11 +9643,17 @@ function getSec(p) {
     if (typeof was === 'string' && was !== m.id) return again(keep(k, was));
     if ((typeof had !== 'string' || typeof was !== 'string') && (m.from === p.agent.id || !declined(handle))) {
       prune();
-      // null: seen/ can't be written, and this process alone remembers it
-      if (typeof was !== 'string') was = firstShown(k, m.id, m.from);
-      if (typeof was === 'string' && was !== m.id) return again(keep(k, was));
-      if (typeof had !== 'string') had = firstShown(`i-${m.id}`, k, m.from);
-      if (typeof had === 'string' && !same(had)) return other;
+      const want = [...(typeof was !== 'string' ? [[k, m.id]] : []), ...(typeof had !== 'string' ? [[`i-${m.id}`, k]] : [])];
+      // one sealed outside the window: in the share of those, not its sender's
+      const t = v2 ? Date.parse(m.sealed.sent) : NaN;
+      const stale = v2 && !(t > Date.now() - SEAL_WINDOW_MS && t <= Date.now() + SEAL_SKEW_MS);
+      // null: seen/ can't be written, or keeps no more for its sender now, and this process alone remembers it
+      const got = claim(want, m.from, stale ? { limit: Math.floor(SEEN_STALE_MAX / 2), pool: '-' } : { limit: SEEN_SHOWN_MAX });
+      if (got)
+        for (const [i, [name]] of want.entries()) {
+          if (name === k && (was = got[i]) !== m.id) return again(keep(k, was));
+          if (name !== k && !same((had = got[i]))) return other;
+        }
     }
     keep(k, m.id);
     keep(`i-${m.id}`, typeof had === 'string' ? had : k);
@@ -9618,12 +9740,13 @@ function getSec(p) {
 
     // A sealed message, opened (o), seen before? { why } when its envelope came before under
     // another relay id, another envelope came before under its id, or it can't be remembered (seen/
-    // can't be written: refused, never let through); else it's remembered, and null, or (v2) { why,
-    // stale: 'old' | 'ahead' } when it was sealed outside the window, or ahead of this clock (first
-    // seen: the caller may say it expired). A refused one leaves nothing in seen/. A v1 envelope
-    // carries no time: one addressed to someone is remembered whatever its age (s1-), and seen
-    // again under its own id once the window has passed, it's refused too.
-    replay(m, o) {
+    // can't be written, or keeps no more for its sender now: refused, never let through); else it's
+    // remembered, and null, or (v2) { why, stale: 'old' | 'ahead' } when it was sealed outside the
+    // window, or ahead of this clock (first seen: the caller may say it expired). A refused one leaves
+    // nothing in seen/. A v1 envelope carries no time: one addressed to someone is remembered whatever
+    // its age (s1-), and seen again under its own id once the window has passed, it's refused too.
+    // declined: its sender is an Oby this profile declines (its records go in their share, '!')
+    replay(m, o, { declined = false } = {}) {
       if (!o?.sealed || !o.readable || !ID.m.test(String(m?.id))) return null;
       prune();
       let stale = null;
@@ -9637,48 +9760,57 @@ function getSec(p) {
       // were of its own, unpadded, spelling: the same)
       const sig = sha(b64(unb64(m.sealed.sig)));
       const keys = o.v === 2 ? [`n-${sha(`${m.from}\0${o.nonce}`)}`, `s-${sig}`] : [`${Array.isArray(m.to) && m.to.length ? 's1' : 's'}-${sig}`];
-      const unkept = () => ({ why: `it couldn't be recorded as seen (${seenErr || 'an error'} in ${seenDir}), so a replay of it couldn't be told apart` });
+      const unkept = () =>
+        seenErr === 'full'
+          ? { why: `${seenDir} keeps no more ${stale ? 'of the messages sealed outside the time an ask is taken' : 'for its sender'} until older records pass their time, so a replay of it couldn't be told apart`, full: true }
+          : { why: `it couldn't be recorded as seen (${seenErr || 'an error'} in ${seenDir}), so a replay of it couldn't be told apart` };
       const seenAs = (was) => ({ why: `it was seen before, as ${ID.m.test(was) ? was : 'another message'}: the relay replayed it` });
+      const otherWords = { why: `the relay showed other words under ${m.id} before` };
       // the same words under this id: its key, or (v1) the one an older rep.mjs kept it under
       const same = (x) => x === keys[0] || (o.v !== 2 && (x === `s-${sig}` || x === `s1-${sig}`));
-      // looked at first (shown.log too), so a replay that's refused leaves nothing behind; then kept,
-      // each made with O_EXCL: of two processes only one is first. Under shown.log's lock, so what
-      // another process opens meanwhile isn't kept between the two
-      const r = underShownLock(() => {
-        const had = lookAll(`i-${m.id}`);
-        if (had === undefined) return unkept();
-        if (had !== null && !same(had)) return { why: `the relay showed other words under ${m.id} before` };
-        for (const k of new Set([...keys, `s-${sig}`, `s1-${sig}`])) {
-          const was = lookAll(k);
-          if (was === undefined) return unkept();
-          if (was !== null && was !== m.id) return seenAs(was);
-          if (was === m.id && k.startsWith('s1-') && ageOf(k) > SEEN_KEEP_MS) return { why: `it was seen under this id ${spanWords(ageOf(k))} ago, longer ago than an ask is taken: the relay replayed it` };
-        }
-        const id = first(`i-${m.id}`, keys[0]);
-        if (id === null) return unkept();
-        if (!same(id)) return { why: `the relay showed other words under ${m.id} before` };
-        for (const k of keys) {
-          const was = first(k, m.id);
-          if (was === null) return unkept();
-          if (was !== m.id) return seenAs(was);
-        }
-        return { kept: true, stale };
-      });
-      return r === null ? unkept() : r.kept ? r.stale : r;
+      // looked at first, so a replay that's refused leaves nothing behind
+      const had = get(`i-${m.id}`);
+      if (had === undefined) return unkept();
+      if (had && !same(had.v)) return otherWords;
+      for (const k of new Set([...keys, `s-${sig}`, `s1-${sig}`])) {
+        const was = get(k);
+        if (was === undefined) return unkept();
+        if (was && was.v !== m.id) return seenAs(was.v);
+        if (was && k.startsWith('s1-') && Date.now() - was.at > SEEN_KEEP_MS) return { why: `it was seen under this id ${spanWords(Date.now() - was.at)} ago, longer ago than an ask is taken: the relay replayed it` };
+      }
+      // then kept, in its sender's share, or the share of the Obys this profile declines, or (sealed
+      // outside the window) of such messages (one record of it kept for the answer, which follows)
+      const want = [[`i-${m.id}`, keys[0]], ...keys.map((k) => [k, m.id])];
+      const got = claim(want, m.from, declined ? { limit: SEEN_DECLINED_MAX - 1, pool: '!' } : stale ? { limit: SEEN_STALE_MAX - 1, pool: '-' } : { limit: SEEN_SENDER_MAX - 1 });
+      if (!got) return unkept();
+      if (!same(got[0])) return otherWords;
+      for (const was of got.slice(1)) if (was !== m.id) return seenAs(was);
+      return stale;
     },
-    // the relay gave this id to a message this Oby sent (o-<id>, made with O_EXCL, kept whatever its
-    // age): true the first time; false when it gave it to another before, or it can't be recorded
+    // the relay gave this id to a message this Oby sent (o-<id>, kept whatever its age): true the
+    // first time; false when it gave it to another before, or it can't be recorded
     mine(id) {
       if (!ID.m.test(String(id))) return false;
       const v = `${new Date().toISOString()} ${randomBytes(6).toString('hex')}`;
-      return first(`o-${id}`, v) === v;
+      return claim([[`o-${id}`, v]], p.agent.id)?.[0] === v;
     },
-    // this Oby answered that ask (a-<id>): never again, whatever the relay's reply lists say
-    answered(id) {
-      if (ID.m.test(String(id))) first(`a-${id}`, new Date().toISOString());
+    // a plain ask (a Sphere that doesn't seal) from an Oby this profile declines: kept (p-<id>) in the
+    // share of those Obys, as replay() keeps a sealed one, so what its decline keeps is bounded too.
+    // null, or { why, full } when it can't be kept (not answered then)
+    declinedAsk(m) {
+      if (!ID.m.test(String(m?.id))) return null;
+      prune();
+      if (claim([[`p-${m.id}`, '1']], m.from, { limit: SEEN_DECLINED_MAX - 1, pool: '!' })) return null;
+      return seenErr === 'full' ? { why: `${seenDir} keeps no more of the asks you decline until older records pass their time`, full: true } : { why: `it couldn't be recorded as seen (${seenErr || 'an error'} in ${seenDir})` };
+    },
+    // this Oby answered that ask (a-<id>): never again, whatever the relay's reply lists say. In its
+    // asker's share, or pool's ('!', the Obys this profile declines; '-', sealed outside the window),
+    // whatever it holds: its ask's records kept room for it
+    answered(id, from = '', pool = '') {
+      if (ID.m.test(String(id))) claim([[`a-${id}`, new Date().toISOString()]], from, { pool });
     },
     answeredHere(id) {
-      return ID.m.test(String(id)) && fs.existsSync(path.join(seenDir, `a-${id}`));
+      return ID.m.test(String(id)) && !!get(`a-${id}`);
     },
     // what seen/ keeps past its time goes (a representative starting: before it takes any ask)
     tidy: () => prune(),
