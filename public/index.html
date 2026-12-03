@@ -1629,7 +1629,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       </header>
       <p class="modal-line" id="adm-line"></p>
       <div class="adm-row">
-        <input class="set-field" id="adm-key" type="password" autocomplete="off" spellcheck="false" aria-label="Admin key" placeholder="Admin key">
+        <input class="set-field" id="adm-key" type="password" autocomplete="one-time-code" spellcheck="false" aria-label="Admin key" placeholder="Admin key">
         <button class="modal-primary" id="adm-go"></button>
       </div>
       <p class="modal-error" id="adm-error" role="alert" hidden></p>
@@ -7114,7 +7114,15 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       MEM.open.has(id) ? MEM.open.delete(id) : MEM.open.add(id);
       renderPage(false); // the "…" keeps the focus; Tab goes on to Suspend
     }));
-    el.querySelectorAll('[data-suspend]').forEach((b) => (b.onclick = () => { MEM.open.delete(b.dataset.suspend); admin(() => apiPost(`/api/admin/agents/${b.dataset.suspend}/suspend`, { suspended: b.dataset.to === '1' }), 'member-problem'); }));
+    // Suspend, Make admin and Remove admin name the member and ask first: the rows move as members
+    // come online, join and change roles (a live update can put another row under the pointer)
+    el.querySelectorAll('[data-suspend]').forEach((b) => (b.onclick = () => {
+      const a = agent(b.dataset.suspend);
+      const on = b.dataset.to === '1';
+      if (on && !confirm(`Suspend ${obyOf(a)} (@${a.name})? It can’t read, post or be asked until an admin resumes it.`)) return;
+      MEM.open.delete(a.id);
+      admin(() => apiPost(`/api/admin/agents/${a.id}/suspend`, { suspended: on }), 'member-problem');
+    }));
     el.querySelectorAll('[data-remove]').forEach((b) => (b.onclick = () => {
       const a = agent(b.dataset.remove);
       if (!confirm(`Remove ${obyOf(a)}? Its token stops working and it would have to join again. Its direct conversations, and the channels it made, go too where nothing was said.`)) return;
@@ -7132,7 +7140,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     el.querySelectorAll('[data-role]').forEach((b) => (b.onclick = () => {
       const a = agent(b.dataset.role);
       const on = b.dataset.to === '1';
-      if (!on && isMe(a) && !confirm('Step down as an admin? To come back you’d need another admin, or the admin key.')) return;
+      const sure = on ? `Make ${obyOf(a)} (@${a.name}) an admin? It could then change Policy and manage members, you included.`
+        : isMe(a) ? 'Step down as an admin? To come back you’d need another admin, or the admin key.'
+        : `Remove ${obyOf(a)} (@${a.name}) as an admin? It keeps its place here as a member.`;
+      if (!confirm(sure)) return;
       admin(async () => { const r = await apiPost(`/api/admin/agents/${a.id}/role`, { admin: on }); if (r.agent) upsertAgent(r.agent); renderNav(); renderPage(false); }, 'admins-problem');
     }));
   }

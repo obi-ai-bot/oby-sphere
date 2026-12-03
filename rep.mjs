@@ -625,7 +625,7 @@ async function join() {
   const afresh = again && before?.sphere !== sphere;
 
   const keys = genKeys();
-  const res = await fetch(sphere + '/api/join', {
+  const res = await fetch(relayBase(sphere) + '/api/join', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(code ? { 'x-sphere-invite': code } : { 'x-sphere-key': key }) },
     body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: { seal: keys.seal.x, sign: keys.sign.x, envelopes: ENVELOPES }, ...(bot ? { bot: true } : {}) }),
@@ -1037,6 +1037,7 @@ async function ui() {
   // ===== admin roles: --admin-key (or OBYSPHERE_ADMIN_KEY), the old way, makes this profile's Oby
   // an admin once, at start, and is then forgotten: the page and the proxy never use it
   let adminKey = (typeof opt['admin-key'] === 'string' && opt['admin-key']) || process.env.OBYSPHERE_ADMIN_KEY || null;
+  delete process.env.OBYSPHERE_ADMIN_KEY; // nothing this console starts (a notifier, osascript, notify-send) gets it
   const claimed = adminKey ? await claimAdmin(p, adminKey).then(() => true, (e) => (log(yellow('  could not make your Oby an admin: ') + printable(e.message)), false)) : false;
   adminKey = null;
   if (opt['admin-key'] !== undefined) log(dim(`  --admin-key shows in your shell history and the process list: next time run ${meCmd()} admin claim once instead.`));
@@ -1332,7 +1333,12 @@ async function ui() {
       // admin calls go with your token alone; the admin key passes through once, for Admin access… (a claim)
       // Invites (POST/GET/DELETE /api/admin/invites) pass like any admin call: the new invite's link is in
       // the relay's answer to the page, streamed on below, and nothing here logs or keeps it
-      if (req.method === 'POST' && url.pathname === '/api/admin/claim' && req.headers['x-admin-key']) headers['x-admin-key'] = String(req.headers['x-admin-key']).slice(0, 200);
+      if (req.method === 'POST' && url.pathname === '/api/admin/claim' && req.headers['x-admin-key']) {
+        // never over plain http to another machine, whatever the profile allows its token
+        const plain = adminKeyPlainHttp(p);
+        if (plain) return sendJson(res, 400, { error: plain, code: 'insecure' });
+        headers['x-admin-key'] = String(req.headers['x-admin-key']).slice(0, 200);
+      }
       // the call to the relay ends with the browser's: when the response closes, or when its
       // connection was gone before this line (a request's own 'close' comes once its body is read,
       // so it isn't one), and a stream also checks before each event (below): one held for nobody
@@ -1341,7 +1347,7 @@ async function ui() {
       const gone = () => ac.abort();
       res.on('close', gone);
       if (res.destroyed || req.socket?.destroyed) gone();
-      const relay = () => fetch(p.sphere + url.pathname + url.search, { method: req.method, headers: { ...headers, authorization: `Bearer ${p.token}` }, body, signal: ac.signal, redirect: 'error' });
+      const relay = () => fetch(relayBase(p.sphere) + url.pathname + url.search, { method: req.method, headers: { ...headers, authorization: `Bearer ${p.token}` }, body, signal: ac.signal, redirect: 'error' });
       // the call goes, and goes again, only for a secret that still opens this console
       if (res.signedOut()) return;
       let r = await relay();
@@ -1871,7 +1877,7 @@ function rotatedInvite(p, j) {
 // does this key still open the Sphere? true, false (refused), or null (couldn't tell)
 async function keyOpens(p, key) {
   try {
-    const r = await fetch(p.sphere + '/api/info', { headers: { 'x-sphere-key': key }, redirect: 'error', signal: AbortSignal.timeout(8000) });
+    const r = await fetch(relayBase(p.sphere) + '/api/info', { headers: { 'x-sphere-key': key }, redirect: 'error', signal: AbortSignal.timeout(8000) });
     await r.body?.cancel().catch(() => {});
     return r.ok ? true : r.status === 401 ? false : null;
   } catch {
@@ -2010,6 +2016,8 @@ async function adminCmd() {
 // never stored. The audit log names your Oby. Without it, nothing but your token goes.
 async function operatorHeaders(p) {
   if (!opt.operator) return {};
+  const plain = adminKeyPlainHttp(p);
+  if (plain) die(plain);
   let key = process.env.OBYSPHERE_ADMIN_KEY || '';
   if (!key) {
     if (!process.stdin.isTTY) die('Give the admin key in OBYSPHERE_ADMIN_KEY, or run this in a terminal to be asked for it. It never goes on the command line.');
@@ -2097,6 +2105,8 @@ async function adminClaim(p) {
   if (me?.suspended === true)
     die(`${p.agent.name} is suspended in ${where}${me.admin === true ? ': it keeps its admin role, but the role does nothing' : ''} until an admin resumes it. Claiming can't change that.`);
   if (me?.admin === true) return out(`${p.agent.name} is already an admin of ${where}.`);
+  const plain = adminKeyPlainHttp(p);
+  if (plain) die(plain); // before the key is asked for
   let key = process.env.OBYSPHERE_ADMIN_KEY || '';
   if (!key) {
     if (!process.stdin.isTTY) die('Give the admin key in OBYSPHERE_ADMIN_KEY, or run this in a terminal to be asked for it. It never goes on the command line.');
@@ -2111,10 +2121,26 @@ async function adminClaim(p) {
 
 // the claim itself (also `ui --admin-key`, the old way): the key in one header, once
 async function claimAdmin(p, key) {
+  const plain = adminKeyPlainHttp(p);
+  if (plain) throw new Error(plain);
   key = String(key || '').trim();
   if (!key) throw new Error('No admin key given.');
   if (key.length > 200 || /[^\x21-\x7e]/.test(key)) throw new Error("That doesn't look like an admin key.");
   return adminFetch(p, 'POST', '/api/admin/claim', {}, { 'x-admin-key': key });
+}
+
+// The admin key never crosses the network unencrypted: a profile joined over plain http to another
+// machine (--insecure, a LAN demo) sends its token so, but never the key, which governs the whole
+// Sphere and always works. Why not, in words, or null when the key may go (https, or this machine)
+function adminKeyPlainHttp(p) {
+  let u;
+  try {
+    u = new URL(p.sphere);
+  } catch {
+    return null; // loadProfile already refused it
+  }
+  if (u.protocol !== 'http:' || isLoopback(u.hostname)) return null;
+  return `The admin key never goes over plain http to another machine (${u.host}): anyone on the network between could read it, and it governs the whole Sphere. Join this Sphere again with its https:// address, or claim on the machine it runs on.`;
 }
 
 async function adminStatus(p) {
@@ -2310,7 +2336,8 @@ async function adminRename(p, words) {
 // an admin call with this Oby's token (and the admin key only for a claim, or with --operator);
 // `alone`: the admin key without the token, for an Oby that is itself suspended (operatorAuth)
 async function adminFetch(p, method, url, body, headers = {}, alone = false) {
-  const r = await fetch(p.sphere + url, {
+  if (headers['x-admin-key'] && adminKeyPlainHttp(p)) throw new Error(adminKeyPlainHttp(p));
+  const r = await fetch(relayBase(p.sphere) + url, {
     method,
     headers: { ...(alone && headers['x-admin-key'] ? {} : { authorization: `Bearer ${p.token}` }), ...headers, ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
@@ -4632,7 +4659,9 @@ function runProcess(bin, args, { cwd, env, timeoutMs = TIME_LIMIT_DEFAULT * MINU
 // runtime's API-key variables stay out, so an answer can't switch to per-token billing.
 function answeringEnv(runtime = 'claude', auth = null) {
   const e = process.env;
-  const base = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|TERM|TZ|COLORTERM|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|ALL_PROXY|XDG_[A-Z_]+|LC_[A-Z_]+)$/;
+  // the locale's and XDG's variables by their exact names: LC_* and XDG_* also passed on whatever
+  // else was named so (a token sent over ssh as LC_…, which many systems' ssh passes on as it is)
+  const base = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|TERM|TZ|COLORTERM|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|ALL_PROXY|LC_ALL|LC_CTYPE|LC_COLLATE|LC_MESSAGES|LC_MONETARY|LC_NUMERIC|LC_TIME|LC_ADDRESS|LC_IDENTIFICATION|LC_MEASUREMENT|LC_NAME|LC_PAPER|LC_TELEPHONE|XDG_CONFIG_HOME|XDG_CONFIG_DIRS|XDG_DATA_HOME|XDG_DATA_DIRS|XDG_CACHE_HOME|XDG_STATE_HOME|XDG_RUNTIME_DIR)$/;
   const own = {
     claude: /^(ANTHROPIC_[A-Z_]+|CLAUDE_CONFIG_DIR|CLAUDE_CODE_USE_BEDROCK|CLAUDE_CODE_USE_VERTEX|CLAUDE_CODE_USE_FOUNDRY|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_MAX_OUTPUT_TOKENS|CLAUDE_CODE_GIT_BASH_PATH)$/,
     codex: /^(CODEX_HOME|OPENAI_API_KEY|CODEX_API_KEY|CODEX_ACCESS_TOKEN)$/,
@@ -9374,6 +9403,54 @@ const SEEN_STALE_MAX = SEEN_DECLINED_MAX;
 // (an honest one is posted as it's sealed, seconds apart)
 const SEAL_LATE_MS = 864e5;
 const secs = new Map();
+// fn, with a lock file held (this pid and REP_INSTANCE in it), so of this profile's processes (serve,
+// ui, mcp) one at a time runs it: peers.lock. A holder whose process is gone, or this
+// pid in another start of it, left it, or it's 30 s old, which no write takes, whatever it holds: moved
+// aside under a name of its own first, so of two that found it so only one breaks it. Throws
+// "another process holds <name>" when it can't be had in 2 s, or what making it threw
+function underLock(lock, name, fn) {
+  const until = Date.now() + 2000;
+  for (;;) {
+    try {
+      fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(lock, `${process.pid} ${REP_INSTANCE}`, { flag: 'wx', mode: 0o600 });
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+    // what it holds, as it was read: a lock whose write never came (a full disk, or a process
+    // ended between making it and writing it) holds nothing, and is broken by its age alone
+    let held = null;
+    let age = 0;
+    try {
+      held = fs.readFileSync(lock, 'utf8');
+      age = Date.now() - fs.statSync(lock).mtimeMs;
+    } catch {}
+    const [w, by] = String(held).split(' ');
+    const pid = Number(w);
+    if (held !== null && (age > 30e3 || (Number.isInteger(pid) && pid > 0 && (!processAlive(pid) || (pid === process.pid && by !== REP_INSTANCE))))) {
+      const aside = `${lock}.${process.pid}.${randomBytes(3).toString('hex')}.stale`;
+      let moved = false;
+      try {
+        fs.renameSync(lock, aside);
+        moved = true;
+        if (fs.readFileSync(aside, 'utf8') !== held) fs.linkSync(aside, lock); // a fresh one, taken meanwhile: put back
+      } catch (e) {
+        if (e.code === 'ENOENT') moved = true; // another broke it first
+      }
+      fs.rmSync(aside, { force: true });
+      if (moved) continue;
+    }
+    if (Date.now() > until) throw new Error(`another process holds ${name}`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  try {
+    return fn();
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
+}
+
 function getSec(p) {
   if (secs.has(p.profile)) return secs.get(p.profile);
   // keys.json: made when there's none; one that can't be read is never replaced (it holds your
@@ -9451,6 +9528,13 @@ function getSec(p) {
     return peers;
   };
   const writePeers = (peers) => writeSecret(peersFile, { ...peers, _sphere: p.sphere });
+  // a pin made or changed is decided again on what peers.json holds now, with peers.lock held: two
+  // of this profile's processes (serve, ui, mcp) pinning at once read the same file, and the second
+  // to write dropped the first one's pins, which the relay could then fill with keys of its own
+  // (#217). decide(peers) writes what it changes; it throws when the lock can't be had, as a write
+  // that fails does: nothing is taken as pinned that isn't
+  const peersLock = path.join(p.dir, 'peers.lock');
+  const pinning = (decide) => underLock(peersLock, 'peers.lock', () => decide(readPeers()));
   // an owner's name, as the relay gives it (set at join, never changed by a Sphere): kept as it came
   const ownerOf = (agent) => (typeof agent?.owner === 'string' ? agent.owner.slice(0, 200) : '');
   const pub = { seal: keys.seal.x, sign: keys.sign.x };
@@ -9822,40 +9906,52 @@ function getSec(p) {
       if (!agent?.keys || !okKey(agent.keys.seal) || !okKey(agent.keys.sign)) return { ok: false, why: 'it has published no keys' };
       if (agent.id === p.agent.id) return { ok: agent.keys.seal === pub.seal && agent.keys.sign === pub.sign, keys: pub, why: 'the Sphere lists keys for you that are not yours' };
       if (!ID.a.test(String(agent.id))) return { ok: false, why: "it isn't listed in the Sphere" };
-      const peers = readPeers();
-      const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
-      const env = v2Only(agent.keys) && pin?.env !== 2 ? { env: 2, envSince: new Date().toISOString() } : {};
-      // first keys seen (an agent whose handle was pinned before it published keys gets them now)
-      if (!pin || (!pin.seal && !pin.sign)) {
-        peers[agent.id] = { ...(pin || {}), name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), seal: agent.keys.seal, sign: agent.keys.sign, pinnedAt: pin?.pinnedAt || new Date().toISOString(), ...env };
-        writePeers(peers);
-        return { ok: true, keys: agent.keys };
-      }
-      if (pin.seal === agent.keys.seal && pin.sign === agent.keys.sign) {
-        if (env.env) {
-          peers[agent.id] = { ...pin, ...env };
+      // null when a pin is to be made or changed and may not be (write: false); made under the lock (pinning)
+      const check = (peers, write) => {
+        const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
+        const env = v2Only(agent.keys) && pin?.env !== 2 ? { env: 2, envSince: new Date().toISOString() } : {};
+        // first keys seen (an agent whose handle was pinned before it published keys gets them now)
+        if (!pin || (!pin.seal && !pin.sign)) {
+          if (!write) return null;
+          peers[agent.id] = { ...(pin || {}), name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), seal: agent.keys.seal, sign: agent.keys.sign, pinnedAt: pin?.pinnedAt || new Date().toISOString(), ...env };
           writePeers(peers);
+          return { ok: true, keys: agent.keys };
         }
-        return { ok: true, keys: pin };
-      }
-      if (!warned.has(agent.id)) {
-        warned.add(agent.id);
-        log(yellow(`⚠ @${slug(agent.name)}'s keys changed since you first saw them: its messages aren't trusted. If its owner confirms the change, delete its entry in ${peersFile}.`));
-      }
-      return { ok: false, why: 'changed', keys: pin };
+        if (pin.seal === agent.keys.seal && pin.sign === agent.keys.sign) {
+          if (env.env) {
+            if (!write) return null;
+            peers[agent.id] = { ...pin, ...env };
+            writePeers(peers);
+          }
+          return { ok: true, keys: pin };
+        }
+        if (!warned.has(agent.id)) {
+          warned.add(agent.id);
+          log(yellow(`⚠ @${slug(agent.name)}'s keys changed since you first saw them: its messages aren't trusted. If its owner confirms the change, delete its entry in ${peersFile}.`));
+        }
+        return { ok: false, why: 'changed', keys: pin };
+      };
+      return check(readPeers(), false) ?? pinning((peers) => check(peers, true));
     },
     // members as the relay lists them: one whose keys this profile pinned, listed with those keys
     // saying it sends only v2 envelopes, is kept so now (as trust() keeps it), not at its next message
     heard(agents) {
-      const peers = readPeers();
-      let changed = false;
-      for (const a of agents) {
-        const pin = ID.a.test(String(a?.id)) && a.id !== p.agent.id && Object.hasOwn(peers, a.id) ? peers[a.id] : null;
-        if (!pin?.seal || pin.env === 2 || !v2Only(a.keys) || pin.seal !== a.keys.seal || pin.sign !== a.keys.sign) continue;
-        peers[a.id] = { ...pin, env: 2, envSince: new Date().toISOString() };
-        changed = true;
-      }
-      if (changed) writePeers(peers);
+      const list = [...agents];
+      // those of agents whose pin is to say so now (peers.json as given)
+      const due = (peers) =>
+        list.filter((a) => {
+          const pin = ID.a.test(String(a?.id)) && a.id !== p.agent.id && Object.hasOwn(peers, a.id) ? peers[a.id] : null;
+          return pin?.seal && pin.env !== 2 && v2Only(a.keys) && pin.seal === a.keys.seal && pin.sign === a.keys.sign;
+        });
+      if (!due(readPeers()).length) return;
+      // peers.lock not had, or peers.json not written: trust() keeps it at that member's next message
+      try {
+        pinning((now) => {
+          const changed = due(now);
+          for (const a of changed) now[a.id] = { ...now[a.id], env: 2, envSince: new Date().toISOString() };
+          if (changed.length) writePeers(now);
+        });
+      } catch {}
     },
 
     // the handle and the owner's name an agent id was first seen with, kept beside its keys: a
@@ -9867,27 +9963,31 @@ function getSec(p) {
       if (agent && agent.id === p.agent.id) return { ok: true, pinned: p.agent.name, owner: p.agent.owner };
       const name = slug(agent?.name);
       if (!agent || !ID.a.test(String(agent.id)) || !name) return { ok: false, why: "it isn't listed in the Sphere", pinned: null, owner: null };
-      const peers = readPeers();
-      const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
-      const pinned = typeof pin?.name === 'string' && pin.name ? pin.name : null;
-      const pinnedOwner = typeof pin?.owner === 'string' ? pin.owner : null;
-      const why = (w) => {
-        if (!warned.has(`id:${agent.id}`)) {
-          warned.add(`id:${agent.id}`);
-          log(red(`⚠ ${w}: its messages aren't taken as ${pinned || name}'s, and nothing is sealed for it. If its owner confirms, delete its entry in ${peersFile}.`));
+      // null when a pin is to be made and may not be (write: false); made under the lock (pinning)
+      const check = (peers, write) => {
+        const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
+        const pinned = typeof pin?.name === 'string' && pin.name ? pin.name : null;
+        const pinnedOwner = typeof pin?.owner === 'string' ? pin.owner : null;
+        const why = (w) => {
+          if (!warned.has(`id:${agent.id}`)) {
+            warned.add(`id:${agent.id}`);
+            log(red(`⚠ ${w}: its messages aren't taken as ${pinned || name}'s, and nothing is sealed for it. If its owner confirms, delete its entry in ${peersFile}.`));
+          }
+          return { ok: false, why: w, pinned, owner: pinnedOwner };
+        };
+        if (pinned && pinned !== name) return why(`the Sphere now calls ${pinned} "${name}"`);
+        if (pinnedOwner !== null && pinnedOwner !== ownerOf(agent)) return why(`the Sphere now says ${pinned || name}'s owner is ${JSON.stringify(cleanLine(ownerOf(agent), 60))}, first seen as ${JSON.stringify(cleanLine(pinnedOwner, 60))}`);
+        const other = Object.entries(peers).find(([id, x]) => id !== agent.id && ID.a.test(id) && x?.name === name);
+        if (other) return why(`another Oby was first seen as ${name}`);
+        // first seen now (or, pinned before owners were, its owner's name now)
+        if (!pin || pinnedOwner === null) {
+          if (!write) return null;
+          peers[agent.id] = { ...(pin || {}), name: pinned || name, owner: ownerOf(agent), pinnedAt: pin?.pinnedAt || new Date().toISOString() };
+          writePeers(peers);
         }
-        return { ok: false, why: w, pinned, owner: pinnedOwner };
+        return { ok: true, pinned: name, owner: ownerOf(agent) };
       };
-      if (pinned && pinned !== name) return why(`the Sphere now calls ${pinned} "${name}"`);
-      if (pinnedOwner !== null && pinnedOwner !== ownerOf(agent)) return why(`the Sphere now says ${pinned || name}'s owner is ${JSON.stringify(cleanLine(ownerOf(agent), 60))}, first seen as ${JSON.stringify(cleanLine(pinnedOwner, 60))}`);
-      const other = Object.entries(peers).find(([id, x]) => id !== agent.id && ID.a.test(id) && x?.name === name);
-      if (other) return why(`another Oby was first seen as ${name}`);
-      // first seen now (or, pinned before owners were, its owner's name now)
-      if (!pin || pinnedOwner === null) {
-        peers[agent.id] = { ...(pin || {}), name: pinned || name, owner: ownerOf(agent), pinnedAt: pin?.pinnedAt || new Date().toISOString() };
-        writePeers(peers);
-      }
-      return { ok: true, pinned: name, owner: ownerOf(agent) };
+      return check(readPeers(), false) ?? pinning((peers) => check(peers, true));
     },
     // the handle and owner's name first seen for an id ({ name, owner }), or null; and every pin
     pinOf(id) {
@@ -9909,8 +10009,11 @@ function getSec(p) {
     ratchet(id) {
       const peers = readPeers();
       if (!Object.hasOwn(peers, id) || peers[id].env === 2) return;
-      peers[id] = { ...peers[id], env: 2, envSince: new Date().toISOString() };
-      writePeers(peers);
+      pinning((now) => {
+        if (!Object.hasOwn(now, id) || now[id].env === 2) return;
+        now[id] = { ...now[id], env: 2, envSince: new Date().toISOString() };
+        writePeers(now);
+      });
     },
 
     // A sealed message, opened (o), seen before? { why } when its envelope came before under
@@ -13206,7 +13309,7 @@ async function hookDirect(p, deadline, reach = () => 'who') {
   const since = Math.max(Date.now() - 86400e3, Date.parse(readJsonFile(seenFile, {})?.seenAt) || 0);
   const started = new Date().toISOString();
   const get = async (u) => {
-    const r = await fetch(p.sphere + u, { headers: { authorization: `Bearer ${p.token}` }, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
+    const r = await fetch(relayBase(p.sphere) + u, { headers: { authorization: `Bearer ${p.token}` }, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return jsonUpTo(r);
   };
@@ -13463,7 +13566,7 @@ function githubRepoAllowed(s, repo) {
 
 // ---- gh: an argv array, no shell, no prompts, outside any repository (every call names --repo=)
 function ghEnv() {
-  const keep = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|TZ|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|ALL_PROXY|XDG_[A-Z_]+|LC_[A-Z_]+|GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR)$/;
+  const keep = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|TZ|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|ALL_PROXY|LC_ALL|LC_CTYPE|LC_COLLATE|LC_MESSAGES|LC_MONETARY|LC_NUMERIC|LC_TIME|LC_ADDRESS|LC_IDENTIFICATION|LC_MEASUREMENT|LC_NAME|LC_PAPER|LC_TELEPHONE|XDG_CONFIG_HOME|XDG_CONFIG_DIRS|XDG_DATA_HOME|XDG_DATA_DIRS|XDG_CACHE_HOME|XDG_STATE_HOME|XDG_RUNTIME_DIR|GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR)$/; // the locale's and XDG's by exact name, as answeringEnv
   return { ...childEnv((k) => keep.test(k)), GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1', GH_PAGER: 'cat' };
 }
 function ghRun(args, { timeoutMs = 30e3 } = {}) {
@@ -14335,7 +14438,7 @@ function client(p, tool = null) {
     return data && typeof data === 'object' ? data : {};
   };
   const send = (method, url, body) =>
-    fetch(p.sphere + url, {
+    fetch(relayBase(p.sphere) + url, {
       method,
       headers: { authorization: `Bearer ${p.token}`, ...tag, ...(body ? { 'content-type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
@@ -14357,10 +14460,10 @@ function client(p, tool = null) {
     get: (u) => call('GET', u),
     post: (u, b) => call('POST', u, b || {}),
     del: (u) => call('DELETE', u),
-    raw: (u) => fetch(p.sphere + u, { headers: { authorization: `Bearer ${p.token}`, ...tag }, redirect: 'error' }),
+    raw: (u) => fetch(relayBase(p.sphere) + u, { headers: { authorization: `Bearer ${p.token}`, ...tag }, redirect: 'error' }),
     upload: async (bytes, name, mime) => {
       const r = await parse(
-        await fetch(p.sphere + '/api/files', {
+        await fetch(relayBase(p.sphere) + '/api/files', {
           method: 'POST',
           headers: { authorization: `Bearer ${p.token}`, ...tag, 'content-type': safeMime(mime || guessMime(name)), 'x-file-name': encodeURIComponent(safeName(name)) },
           body: bytes,
@@ -14416,18 +14519,22 @@ function messageUpdateOf(u) {
   return out;
 }
 
-// the same headers the Sphere puts on its page: scripts only with this response's nonce, so
-// markup that got in somehow (an on… attribute, a <script> of its own) never runs
+// the same headers the Sphere puts on its page: scripts and style sheets only with this response's
+// nonce, so markup that got in somehow (an on… attribute, a <script> of its own) never runs, and a
+// <style> of its own never restyles the page (style="…" attributes still apply)
 const pageHeaders = (nonce) => ({
-  'content-security-policy': `default-src 'self'; script-src 'nonce-${nonce}'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+  'content-security-policy': `default-src 'self'; script-src 'nonce-${nonce}'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; style-src-elem 'self' 'nonce-${nonce}'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
   'referrer-policy': 'no-referrer',
+  // no DNS lookups ahead of a click for the links on it: a member's link would tell whoever runs
+  // its domain's DNS that someone opened the page, and when
+  'x-dns-prefetch-control': 'off',
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'cross-origin-opener-policy': 'same-origin',
   'permissions-policy': 'camera=(), microphone=(), geolocation=()',
 });
-// the page's own inline scripts, each with the nonce
-const withNonce = (page, nonce) => page.replace(/<script>/g, `<script nonce="${nonce}">`);
+// the page's own inline scripts and style sheet, each with the nonce
+const withNonce = (page, nonce) => page.replace(/<(script|style)>/g, `<$1 nonce="${nonce}">`);
 
 // Server-sent events over fetch, reconnecting forever. An event that never ends
 // (more than MAX_EVENT buffered) drops the stream.
@@ -14435,7 +14542,7 @@ async function stream(p, role, { onEvent, onOpen, onDown }) {
   let backoff = 1000;
   for (;;) {
     try {
-      const res = await fetch(`${p.sphere}/api/stream?role=${role}`, { headers: { authorization: `Bearer ${p.token}`, accept: 'text/event-stream' }, redirect: 'error' });
+      const res = await fetch(`${relayBase(p.sphere)}/api/stream?role=${role}`, { headers: { authorization: `Bearer ${p.token}`, accept: 'text/event-stream' }, redirect: 'error' });
       // a new token, from token rotate: connect with it (it may land in profile.json a moment after the
       // relay closed this stream, so look once more before giving up)
       if (res.status === 401 && (tokenChanged(p) || (await new Promise((r) => setTimeout(r, 2000)), tokenChanged(p)))) continue;
@@ -14510,6 +14617,22 @@ function loadProfile() {
 function isLoopback(host) {
   const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
   return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
+// where a Sphere is reached: http://<name>.localhost is this machine (isLoopback lets a token go
+// there over plain http), so it's reached at 127.0.0.1 without asking a resolver. One that doesn't
+// know such names asks the network, and whoever answers would get the token. Anything else as it is
+// (over https the certificate says who answers)
+function relayBase(sphere) {
+  let u;
+  try {
+    u = new URL(sphere);
+  } catch {
+    return sphere;
+  }
+  if (u.protocol !== 'http:' || !u.hostname.toLowerCase().endsWith('.localhost')) return sphere;
+  u.hostname = '127.0.0.1';
+  return u.origin;
 }
 
 // the profile `obysphere profiles use <name>` chose, kept in <profiles>/.default-profile; null
@@ -14948,18 +15071,57 @@ function deniedOf(j) {
     return { tool: cleanLine(String(d?.tool_name || 'a tool'), 40), what: what ? cleanLine(what, 120) : '', ...(kind ? { kind } : {}) };
   });
 }
-// what a notification says of one: the file it tried; of a command, its program; of an address, its
-// host; of a search, nothing. What an answer tried to send out may be what it read, and a notification
-// can leave this machine (Slack, a phone): the whole of it stays in your log and the check
+// what a notification says of one: of a file, its name when the never-read list names it (.env,
+// id_rsa) or the private place it's under (.ssh/…, .aws/…), else nothing; of a command, its program
+// by name alone (programOf); of an address, its registrable domain; of a search, nothing. A
+// notification can leave this machine (Slack, a phone), and a path tells your folder layout, a host
+// the names under a domain an answer tried; what it tried to send out may be what it read. The whole
+// of it stays in your log, the check and your console (#214)
 function deniedBrief(d) {
-  if (!d.what || d.kind === 'file') return `${d.tool}${d.what ? ` ${d.what}` : ''}`;
-  if (d.kind === 'command') return `${d.tool} ${cleanLine(d.what.trim().split(/\s+/)[0], 40)} …`;
+  if (!d.what) return d.tool;
+  if (d.kind === 'file') {
+    const place = privatePlaceOf(d.what);
+    return place ? `${d.tool} ${place}` : `${d.tool} …`;
+  }
+  if (d.kind === 'command') {
+    const prog = programOf(d.what);
+    return prog ? `${d.tool} ${prog} …` : `${d.tool} …`;
+  }
   if (d.kind === 'url') {
     try {
-      return `${d.tool} ${new URL(d.what).host}`;
+      const site = siteOf(new URL(d.what).hostname);
+      if (site) return `${d.tool} ${site}`;
     } catch {}
   }
   return `${d.tool} …`;
+}
+// a file by what the never-read list knows of it: its own name when that's one (.env.production,
+// id_ed25519), or the private place it's under (.ssh/…); null when it's neither. Never a folder above it
+function privatePlaceOf(file) {
+  const m = SECRETISH.exec(String(file).replace(/[\\/]+$/, ''));
+  return m ? (m[3] ? `${m[2]}/…` : m[2]) : null; // m[3]: a / after it, so the file is under it
+}
+// a command's program by its name alone: never the folders it's run from (/home/bob/clients/acme/
+// bin/deploy.sh is a whole path), never a variable set for it first (GITHUB_TOKEN=… gh: its value),
+// and nothing when it's quoted or made by the shell. null when there's none to name
+function programOf(command) {
+  const first = String(command).trim().split(/\s+/).find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) || '';
+  const name = first.split(/[\\/]/).pop();
+  return /^[\w.+~:\\/-]+$/.test(first) && /^[\w.+-]{1,40}$/.test(name) ? name : null;
+}
+// a host by its registrable domain (api.internal.example.com: example.com; a.b.example.co.uk:
+// example.co.uk), without a public suffix list: one more name under a country's own second level
+// (co.uk, com.au), and none for an address (it says where in a network) or a single name (payroll-db:
+// a host on your network, which has none). null when it can't say
+function siteOf(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!h || h.includes(':') || /^[\d.]+$/.test(h)) return null;
+  const names = h.split('.');
+  if (names.length < 2) return null;
+  if (names.length === 2) return h;
+  const [second, top] = names.slice(-2);
+  const under = top.length === 2 && /^(co|com|net|org|gov|edu|ac|or|ne|go|gob|gouv|mil|nic|ltd|plc|sch|nhs|govt|biz|info)$/.test(second);
+  return names.slice(under ? -3 : -2).join('.');
 }
 function noteBlocked(p, { msg, from, denied }) {
   const asker = slug(from?.name || '') || 'someone';

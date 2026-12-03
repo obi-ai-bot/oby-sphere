@@ -127,9 +127,12 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   // words as the relay sent them: no control or direction-override characters
   const clean = (s, max = 80) => String(s ?? '').replace(/[\u0000-\u001F\u007F-\u009F؜‎‏‪-‮⁦-⁩]/g, '').trim().slice(0, max);
+  // the join key a link carried, kept for this tab only (sessionStorage): a reload shows the door
+  // again, and nothing outlives the tab. Kept for good (localStorage, before #213), it opened the
+  // Sphere's door from this browser for whoever used it later
   const store = {
-    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-    set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
+    get(k) { try { return sessionStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch {} },
   };
   // an invite (#127): a link that works once and expires, `#invite=inv_….<secret>`. Read like a key,
   // but never kept in this browser: it's used once
@@ -158,7 +161,7 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
   };
 
   // what the link carried: read, then out of the address bar (history, a screenshot, a link passed
-  // on). Its key is kept in this browser only once it has opened the Sphere (openWith): any page can
+  // on). Its key is kept in this tab only once it has opened the Sphere (openWith): any page can
   // link here with a key of its own, which never replaces the one kept. A bookmark of the console's
   // old pages here gets a line.
   const hp = new URLSearchParams(location.hash.slice(1).replace(/\+/g, '%2B'));
@@ -169,9 +172,10 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
   const moved = ['page', 'mode', 'c'].some((k) => hp.has(k));
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
   // what the console's page kept here when this address served it (before #193) goes: when it last
-  // showed each conversation, by name (obysphere.read), its view, its welcome, an admin key
+  // showed each conversation, by name (obysphere.read), its view, its welcome, an admin key; and the
+  // join key this page kept for good (before #213)
   try {
-    for (const k of OLD_KEPT) localStorage.removeItem(k);
+    for (const k of [...OLD_KEPT, KEY_STORE]) localStorage.removeItem(k);
     sessionStorage.removeItem('obysphere.admin');
   } catch {}
 
@@ -727,7 +731,7 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
     if (r.status === 429) return closed('Too many tries from this address. Try again in a minute.');
     if (!r.ok) return closed(`The Sphere didn’t answer (HTTP ${r.status}). Try again in a moment.`);
     const j = await r.json().catch(() => null);
-    store.set(KEY_STORE, key); // it opened the Sphere: kept for the next visit
+    store.set(KEY_STORE, key); // it opened the Sphere: kept while this tab is open
     door(j?.sphere, key);
     if (how === 'pasted') $('h1').focus(); // opened from the field: the focus goes to what it opened
   }

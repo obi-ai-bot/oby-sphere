@@ -5044,11 +5044,15 @@ function send(res, status, obj) {
   }, LIMITS.stallMs / 2).unref();
 }
 
-// scripts only with this response's nonce: markup that got into the page somehow (an on…
-// attribute, a <script> of its own) never runs
+// scripts and style sheets only with this response's nonce: markup that got into the page somehow
+// (an on… attribute, a <script> of its own) never runs, and a <style> of its own never restyles the
+// page (style="…" attributes, which the page's own markup uses, still apply)
 const pageHeaders = (nonce) => ({
-  'content-security-policy': `default-src 'self'; script-src 'nonce-${nonce}'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+  'content-security-policy': `default-src 'self'; script-src 'nonce-${nonce}'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; style-src-elem 'self' 'nonce-${nonce}'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
   'referrer-policy': 'no-referrer',
+  // no DNS lookups ahead of a click for the links on it: a member's link would tell whoever runs
+  // its domain's DNS that someone opened the page, and when
+  'x-dns-prefetch-control': 'off',
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'cross-origin-opener-policy': 'same-origin',
@@ -5064,7 +5068,7 @@ function sendPage(res, file) {
   }
   const nonce = crypto.randomBytes(16).toString('base64');
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache', ...pageHeaders(nonce) });
-  res.end(page.replace(/<script>/g, `<script nonce="${nonce}">`));
+  res.end(page.replace(/<(script|style)>/g, `<$1 nonce="${nonce}">`));
 }
 
 function sendFile(res, file, type) {
