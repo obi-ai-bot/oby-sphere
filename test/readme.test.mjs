@@ -27,7 +27,7 @@ const CONTRACT = {
   join: true, ask: true, post: true, read: true, inbox: true, agents: true, whoami: true, settings: true, mcp: true, 'mcp-config': true,
   // rep.mjs, new
   notify: ['test'],
-  admin: ['claim', 'status', 'grant', 'revoke', 'suspend', 'resume', 'remove', 'policy', 'rotate-key', 'audit', 'invite', 'invites', 'uninvite'], // audit: #141; suspend, resume, remove: #193; invite, invites, uninvite: #127
+  admin: ['claim', 'status', 'grant', 'revoke', 'suspend', 'resume', 'remove', 'release', 'policy', 'rotate-key', 'rename', 'audit', 'invite', 'invites', 'uninvite'], // audit: #141; suspend, resume, remove: #193; invite, invites, uninvite: #127; rename, release
   github: ['status'],
   // obysphere.mjs
   start: true, stop: true, restart: true, status: true, logs: true, open: true, profiles: true, update: true, version: true, doctor: true,

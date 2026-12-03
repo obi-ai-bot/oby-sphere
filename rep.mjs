@@ -390,6 +390,7 @@ function help() {
   node rep.mjs open    [--profile <name>] [--port <n>] [--page you] [--print]
                                          your console in a browser, signed in: a link that works once
   node rep.mjs admin   claim | status | grant <handle> | revoke <handle> | rotate-key [--yes]
+  node rep.mjs admin   rename "<new name>"                the Sphere's name, for everyone in it
   node rep.mjs admin   suspend | resume | remove <handle> [--yes] [--operator]
   node rep.mjs admin   invite [--admin] [--expires 7d] [--note "<for whom>"] | invites [--json] | uninvite <id>
                                          an invite: a link that works once and expires (no email, no account);
@@ -1362,6 +1363,7 @@ async function ui() {
       if (req.method === 'GET' && r.ok && url.pathname === '/api/info') {
         const j = await jsonUpTo(r);
         notePolicy(j.sphere?.policy, p);
+        keepSphereName(p, j.sphere?.name); // renamed by an admin: profile.json follows
         return sendJson(res, 200, j);
       }
       // a join key rotated through this console: the invite link it keeps follows (console-polish)
@@ -1452,6 +1454,7 @@ async function ui() {
       if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, data);
       search.live(ev, data); // search: a new message, a deletion (#139), a channel you joined or left
       if (ev === 'policy') notePolicy(data.policy, p);
+      if (ev === 'sphere') keepSphereName(p, data?.name); // an admin renamed the Sphere
       if (ev === 'message') noticeMessage(p, data); // a direct message, a mention, an answer: notifications
       if (ev === 'message-delete') {
         // deleted messages: its file keys here, and what this machine kept of it
@@ -1901,7 +1904,8 @@ Leave it out if you run \`${meCmd()} serve\` in a terminal instead (both at once
 // the command line (shell history, the process list), and isn't stored.
 
 const ADMIN_USAGE = `usage: ${meCmd()} admin claim | status | grant <handle> | revoke <handle> | rotate-key [--yes]
-       ${meCmd()} admin suspend <handle> | resume <handle> | remove <handle> [--yes]
+       ${meCmd()} admin rename "<the Sphere's new name>"
+       ${meCmd()} admin suspend <handle> | resume <handle> | remove <handle> [--yes] | release <handle>
        ${meCmd()} admin revoke | suspend | resume | remove <handle> --operator   what only the admin key may do
        ${meCmd()} admin invite [--admin] [--expires 7d] [--note "<for whom, for your list>"] | invites [--json] | uninvite <id>
        ${meCmd()} admin policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume] [--yes]
@@ -1918,8 +1922,10 @@ async function adminCmd() {
     suspend: (p) => adminSuspend(p, args[0], true),
     resume: (p) => adminSuspend(p, args[0], false),
     remove: (p) => adminRemove(p, args[0]),
+    release: (p) => adminRelease(p, args[0]),
     policy: adminPolicy,
     'rotate-key': adminRotate,
+    rename: (p) => adminRename(p, args),
     invite: adminInvite,
     invites: adminInvites,
     uninvite: (p) => adminUninvite(p, args[0]),
@@ -2007,6 +2013,23 @@ async function adminRemove(p, handle) {
   if (op.alone) log(aloneWords);
 }
 
+// a removed member's handle, given out again (the console's Members › Removed members › Release
+// handle): a new member may join with it, and old messages keep their author. Audited (`release`)
+async function adminRelease(p, handle) {
+  if (!handle) die(`usage: ${meCmd()} admin release <handle>`);
+  const { agents } = await client(p).get('/api/agents');
+  const n = slug(handle);
+  const all = (agents || []).filter(validAgent);
+  const a = all.find((x) => slug(x.name) === n && x.removed && !x.released);
+  if (!a) {
+    if (all.some((x) => slug(x.name) === n && !x.removed)) die(`@${n} is a member: only a removed member's handle is released (${meCmd()} admin remove ${n} first).`);
+    const waiting = all.filter((x) => x.removed && !x.released).map((x) => '@' + slug(x.name));
+    die(`No removed member's handle @${n || '?'} waits here. ${waiting.length ? `Waiting: ${waiting.join(', ')}.` : 'None waits.'}`);
+  }
+  await adminFetch(p, 'POST', `/api/admin/agents/${a.id}/release`, {});
+  out(`${green('✓')} @${n} is free again: a new member may join with it. Old messages keep their author.`);
+}
+
 async function adminClaim(p) {
   const { sphere, me } = await client(p).get('/api/info'); // the token works (or: join again)
   const where = printable(cleanLine(sphere?.name, 80) || p.sphereName);
@@ -2037,6 +2060,7 @@ async function claimAdmin(p, key) {
 async function adminStatus(p) {
   const api = client(p);
   const info = await api.get('/api/info');
+  keepSphereName(p, info.sphere?.name);
   // suspended: its token reads nothing else, and its role (if any) does nothing; say how it ends
   if (info.me?.suspended === true && !opt.json)
     return out(`${p.agent.name} in ${cleanLine(info.sphere?.name, 80)} (${p.sphere})
@@ -2197,6 +2221,23 @@ async function adminRotate(p) {
   console.log(`${green('✓')} The join key is rotated: old invite links no longer work, and members keep their tokens.
 New invite link (anyone with it can join):
   ${inviteLink(p.sphere, r.key)}`);
+}
+
+// the Sphere's name, for everyone in it: its front door, every console and every Oby. At most 80
+// characters on one line; the relay cleans it and says who renamed it in the audit log
+async function adminRename(p, words) {
+  const name = words.join(' ').replace(/\s+/g, ' ').trim();
+  if (!name) die(`usage: ${meCmd()} admin rename "<the Sphere's new name>"`);
+  if (name.length > 80) die("A Sphere's name is at most 80 characters.");
+  const was = p.sphereName;
+  const r = await adminFetch(p, 'POST', '/api/admin/name', { name }).catch((e) => {
+    if (/no such admin endpoint/i.test(e.message)) die("This Sphere's relay can't rename it yet: whoever runs it updates it (obysphere server update).");
+    throw e;
+  });
+  const now = cleanLine(r?.sphere?.name, 80);
+  if (!now) die('The Sphere answered with something unexpected.');
+  keepSphereName(p, now);
+  out(`${green('✓')} ${now === was ? `${bold(printable(now))} keeps its name.` : `This Sphere is ${bold(printable(now))} now${was ? ` (it was ${printable(was)})` : ''}: its front door, every console and every Oby show it, and the audit log says you renamed it.`}`);
 }
 
 // an admin call with this Oby's token (and the admin key only for a claim, or with --operator);
@@ -2974,6 +3015,8 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
       const open = ++opens;
       online = false;
       if (first) {
+        // renamed while this Oby was away: profile.json follows (the live stream says so after this)
+        client(p).get('/api/info').then((j) => keepSphereName(p, j?.sphere?.name), () => {});
         log(`${green('●')} ${bold(p.agent.name)} is online in ${bold(printable(p.sphereName))} ${dim(p.sphere)}`);
         log(dim(`  answering as ${printable(p.agent.owner)}'s representative${policyCache.sealed || sealPinned(p) ? ' · sealed end to end' : ''}${approveAll ? ' · you approve each ask' : ''}`));
         if (s0) log(dim(`  ${settingsLine(s0)}`));
@@ -3003,6 +3046,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     onEvent: (ev, data) => {
       if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, data);
       if (ev === 'policy') notePolicy(data.policy, p);
+      if (ev === 'sphere') keepSphereName(p, data?.name); // an admin renamed the Sphere
       if (ev === 'message' && isForMe(data)) {
         keepCursor(data);
         enqueue(data);
@@ -5076,7 +5120,7 @@ async function mcp() {
   if (!sessionMode) {
     ensurePublished(api, p).catch((e) => log('could not publish keys: ' + printable(e.message)));
     // presence: "the owner is here, in Claude Code / Cursor"; and the Sphere's policy as it changes
-    stream(p, 'client', { onEvent: (ev, data) => (ev === 'policy' ? notePolicy(data.policy, p) : ev === 'message' ? noticeMessage(p, data) : ev === 'message-delete' && forgetMessage(p, data)), onDown: () => {} }); // message-delete: deleted messages
+    stream(p, 'client', { onEvent: (ev, data) => (ev === 'policy' ? notePolicy(data.policy, p) : ev === 'sphere' ? keepSphereName(p, data?.name) : ev === 'message' ? noticeMessage(p, data) : ev === 'message-delete' && forgetMessage(p, data)), onDown: () => {} }); // message-delete: deleted messages; sphere: renamed
     if (opt.serve) serveWhenReachable(p); // tries again with backoff while the Sphere can't be reached
   }
   // while answering, your settings may take away asking others or sending files back; a compare
@@ -13817,6 +13861,21 @@ function listProfiles() {
   } catch {
     return [];
   }
+}
+
+// the Sphere's name as its relay says it now: an admin may rename the Sphere (admin rename), so
+// profile.json keeps the newest for what reads it there (the menu bar, profiles, notifications,
+// this CLI). Only that field changes, in the file as it is now: another process may have written the rest
+function keepSphereName(p, name) {
+  const n = cleanLine(name, 80);
+  if (!n || !p?.dir || n === p.sphereName) return;
+  p.sphereName = n;
+  try {
+    const file = path.join(p.dir, 'profile.json');
+    const cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!cur || typeof cur !== 'object' || cur.sphere !== p.sphere || cur.sphereName === n) return;
+    saveProfile({ ...cur, sphereName: n, dir: p.dir });
+  } catch {} // kept next time: the name is only shown
 }
 
 function saveProfile(p) {

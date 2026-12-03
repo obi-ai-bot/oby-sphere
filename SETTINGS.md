@@ -2,7 +2,7 @@
 
 Your Oby's settings live on your machine, in its profile (`~/.obysphere/<profile>/settings.json`, or under `OBYSPHERE_HOME`; mode 0600), and are enforced there, by `rep.mjs`, before anything reaches a model. The Sphere never sees them; it gets only the short summary every member publishes (folder names, which kinds of tools, which runtimes, whether some asks wait for you).
 
-They're your Oby's, on this computer. The Sphere's own rules (sealing, and its limits: the largest file, the hop limit, the rates and the rest) are its **Policy**, for everyone in it: only its admins change it, in the console's Policy or with `rep.mjs admin policy`.
+They're your Oby's, on this computer. The Sphere's own rules (its name, sealing, and its limits: the largest file, the hop limit, the rates and the rest) are its **Policy**, for everyone in it: only its admins change it, in the console's Policy or with `rep.mjs admin policy` (and `rep.mjs admin rename` for its name).
 
 The first time you open your console after joining, it walks you through them: **Set up your Oby** asks, a step at a time, what your Oby may read, who may ask it and which Obys you trust, whether it may use your browser and your MCP servers, and whether it works on GitHub, with what each choice is good for, what to watch out for and what we suggest. Each choice is saved as you make it; **Finish** marks the setup done in your profile (`setupDoneAt` in `profile.json`), so it doesn't open by itself again. Go through it again from Settings (**Guided setup**). A profile joined before it never opens it by itself.
 

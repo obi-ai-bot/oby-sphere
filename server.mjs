@@ -283,13 +283,22 @@ function apply(op, liveEvents = true) {
       const v45 = !!f.envKeyHash && !f.envKeyHashes && !!S.sphere.envKeyHashes;
       const back = (v3 ? !!S.sphere.envKeyHash : v45) && !!f.keyHash && f.keyHash !== before && retired.includes(f.keyHash);
       const envBack = v45 && f.envKeyHash !== S.sphere.envKeyHash && (back || retired.includes(f.envKeyHash) || S.sphere.envKeyHashes.includes(f.envKeyHash));
-      const { keyHash: _k, envKeyHash: _e, ...rest } = f;
+      // a name an older relay's start sets back: 0.6.1 and before write SPHERE_NAME at every start
+      // whenever it differs from the stored name, which would undo an admin's rename. Once this version
+      // has started here (envNames), a name that is neither an admin's rename nor this version's start,
+      // and that the environment has already given, isn't taken
+      const nameBack = typeof f.name === 'string' && !f.renamed && !f.envNames && !!S.sphere.envNames && S.sphere.envNames.includes(f.name) && f.name !== S.sphere.name;
+      const nameBefore = S.sphere.name;
+      const { keyHash: _k, envKeyHash: _e, renamed: _r, ...rest } = f;
+      if (nameBack) delete rest.name;
       const kept = { ...(f.keyHash && !back ? { keyHash: f.keyHash } : {}), ...(f.envKeyHash && !envBack ? { envKeyHash: f.envKeyHash } : {}) };
       if (v45 && kept.envKeyHash && kept.envKeyHash !== S.sphere.envKeyHash) kept.envKeyHashes = [...S.sphere.envKeyHashes, kept.envKeyHash];
       Object.assign(S.sphere, sphereRecord({ ...S.sphere, ...rest, ...kept }));
       if (S.sphere.keyHash !== before && before) S.sphere.retiredKeyHashes = [...(S.sphere.retiredKeyHashes || []).filter((h) => h !== before), before].slice(-RETIRED_KEYS_KEPT);
       // a new join key: viewers who came in with the old one are out
       if (liveEvents && S.sphere.keyHash !== before) for (const st of [...streams]) if (st.role === 'viewer' && !st.admin && st.keyHash !== S.sphere.keyHash) endStream(st);
+      // a new name: every console and Oby shows it at once (the join key reads it too, in /api/info)
+      if (S.sphere.name !== nameBefore) ev.push(['sphere', { name: S.sphere.name }, ALL]);
       break;
     }
     case 'policy':
@@ -407,11 +416,18 @@ function apply(op, liveEvents = true) {
 // RETIRED_KEYS_KEPT), so an older relay's start can't set one again (see apply)
 const ENV_KEYS_KEPT = 64;
 const RETIRED_KEYS_KEPT = 256;
+// envNames: every SPHERE_NAME (or --name) applied at a start (the newest ENV_NAMES_KEPT), so the
+// environment's name is applied when the operator changes it, never again because it differs from
+// the stored one: an admin may have renamed the Sphere since (POST /api/admin/name, see init)
+const ENV_NAMES_KEPT = 16;
+const SPHERE_NAME_MAX = 80; // a Sphere's name, from SPHERE_NAME or an admin's rename
+const nameList = (l) => (Array.isArray(l) ? l.filter((n) => typeof n === 'string' && n.length > 0 && n.length <= SPHERE_NAME_MAX).slice(-ENV_NAMES_KEPT) : []);
 const hashList = (l, max) => (Array.isArray(l) ? l.filter((h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h)).slice(-max) : []);
 function sphereRecord(s) {
   const envKeys = hashList(s.envKeyHashes, ENV_KEYS_KEPT);
   const retired = hashList(s.retiredKeyHashes, RETIRED_KEYS_KEPT);
-  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}), ...(envKeys.length ? { envKeyHashes: envKeys } : {}), ...(retired.length ? { retiredKeyHashes: retired } : {}) };
+  const envNames = nameList(s.envNames);
+  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}), ...(envKeys.length ? { envKeyHashes: envKeys } : {}), ...(retired.length ? { retiredKeyHashes: retired } : {}), ...(envNames.length ? { envNames } : {}) };
   if (s.key) out.keyHash = sha(String(s.key));
   if (s.adminKey) out.adminKeyHash = sha(String(s.adminKey));
   return out;
@@ -3854,6 +3870,23 @@ async function route(req, res, url) {
       });
       return send(res, 200, { key });
     }
+    // ===== the Sphere's name: what its front door, every console and every Oby call it. Words on one
+    // line, at most 80 characters; the same for everyone, so it changes nothing about who reads what
+    // (the join key reads it already, in /api/info). Audited (`rename`), and every stream hears it
+    if (m === 'POST' && p === '/api/admin/name') {
+      const body = await readJson(req);
+      if (typeof body.name !== 'string') throw err(400, 'bad_request', 'name is the Sphere\'s new name, in words.');
+      const name = cleanLine(body.name, SPHERE_NAME_MAX + 1);
+      if (!name) throw err(400, 'bad_request', 'A Sphere\'s name can\'t be empty.');
+      if (name.length > SPHERE_NAME_MAX) throw err(400, 'bad_request', `A Sphere's name is at most ${SPHERE_NAME_MAX} characters.`);
+      await store.commit((b) => {
+        stillAdmin();
+        if (name === S.sphere.name) return;
+        b.push({ t: 'sphere', fields: { name, renamed: true } });
+        b.audit('rename', { actor, detail: `the Sphere's name: ${S.sphere.name} → ${name}${by}` });
+      });
+      return send(res, 200, { sphere: { name: S.sphere.name } });
+    }
     // ===== invites: a link that works once and expires; listed and revoked. Its link is in the answer to
     // the admin who makes it, and nowhere else
     if (m === 'POST' && p === '/api/admin/invites') {
@@ -4852,11 +4885,23 @@ async function init() {
   strongEnough('The join key (SPHERE_KEY / --key)', CFG.key);
   strongEnough('The admin key (SPHERE_ADMIN_KEY / --admin-key)', CFG.adminKey);
   const info = await store.init();
-  // what the command line or environment says wins over what's stored (name, limits);
+  // what the command line or environment says wins over what's stored (limits);
   // `--sealed` / SPHERE_SEALED only sets the first value: the operator's switch is kept after
   await store.commit((b) => {
     const fields = {};
-    if (CFG.name && CFG.name !== S.sphere.name) fields.name = cleanLine(CFG.name, 80);
+    // the name in the environment (SPHERE_NAME / --name): applied when the operator sets one never
+    // applied before, never because it differs from the stored one (an admin may have renamed the
+    // Sphere since: a restart, a cold start or another instance must not undo it). A Sphere from
+    // before this version takes it as before (it differs: it's applied), and keeps it as applied
+    const envName = CFG.name ? cleanLine(CFG.name, 80) : '';
+    const named = S.sphere.envNames || [];
+    if (envName && !named.includes(envName)) {
+      if (envName !== S.sphere.name) {
+        fields.name = envName;
+        b.audit('rename', { actor: 'operator', detail: `the Sphere's name was set from SPHERE_NAME at start: ${S.sphere.name} → ${envName}` });
+      }
+      fields.envNames = [...named, envName].slice(-ENV_NAMES_KEPT);
+    }
     // the join key in the environment: applied when the operator changed it to a value never applied
     // before, never just because it differs from the stored one (an admin may have rotated the key
     // since: a restart, a cold start or another instance must not bring a leaked key back), nor

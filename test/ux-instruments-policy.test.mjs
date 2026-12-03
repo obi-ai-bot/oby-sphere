@@ -386,7 +386,11 @@ describe('the console', () => {
 
   test("Policy uses the console's own controls: no native select or number field", () => {
     const pol = between('// ===== Policy:', '// Admins: members who govern this Sphere');
-    assert.doesNotMatch(pol, /<select|type="number"|<input/);
+    assert.doesNotMatch(pol, /<select|type="number"/);
+    // The one text field is the Sphere's name: every other control is the console's own.
+    const inputs = pol.match(/<input\b[^>]*>/g) || [];
+    assert.equal(inputs.length, 1, inputs.join('\n'));
+    assert.match(inputs[0], /class="set-field set-text" name="name"/);
     assert.match(pol, /role="spinbutton"/);
     assert.match(pol, /role="listbox"/);
   });
