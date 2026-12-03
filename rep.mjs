@@ -271,10 +271,16 @@ const KEEPS = {
 };
 const STOPPED = '(I stopped here: this answer reached the time limit my owner set.)';
 const CLAUDE_TOO_OLD = "this Claude Code is too old to answer safely (it can't keep settings files and their hooks out): update it with claude update";
-const READ_ONLY_COMMANDS = ['ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'find', 'git log', 'git show', 'git diff', 'git status', 'git blame'];
+const READ_ONLY_COMMANDS = ['ls', 'cat', 'head', 'tail', 'git log', 'git show', 'git diff', 'git status', 'git blame'];
+// The read-only shell holds each command to the folders by its options, and the rules below are
+// matched against the command as written, before the shell takes quotes and backslashes out of a
+// word. rg, grep, find and wc have options no such rule can hold to the folders (and need quotes for
+// what they're for), so they aren't on the list, and are denied whole too: an answer searches and
+// lists files with Claude Code's Grep and Glob, which stay inside the folders.
+const NOT_READ_ONLY = ['rg', 'grep', 'find', 'wc'];
 // flags that would make those commands run a program, write a file or read outside the folders
 const GIT_PATH_COMMANDS = ['git diff', 'git blame']; // the ones that read a file their words name (below)
-const SHELL_READ_DENY = ['Bash(rg *--pre*)', 'Bash(rg *--hostname-bin*)', 'Bash(find *-exec*)', 'Bash(find *-ok*)', 'Bash(find *-delete*)', 'Bash(find *-fprint*)', 'Bash(find *-fls*)', 'Bash(git *--output*)', 'Bash(git *--ext-diff*)', 'Bash(git *--no-index*)', 'Bash(git *--contents*)', ...GIT_PATH_COMMANDS.flatMap(gitDiffPathDeny), ...gitBlameFileDeny()];
+const SHELL_READ_DENY = [...NOT_READ_ONLY.map((c) => `Bash(${c}:*)`), 'Bash(rg *--pre*)', 'Bash(rg *--hostname-bin*)', 'Bash(find *-exec*)', 'Bash(find *-ok*)', 'Bash(find *-delete*)', 'Bash(find *-fprint*)', 'Bash(find *-fls*)', 'Bash(git *--output*)', 'Bash(git *--ext-diff*)', 'Bash(git *--no-index*)', 'Bash(git *--contents*)', ...GIT_PATH_COMMANDS.flatMap(gitDiffPathDeny), ...gitBlameFileDeny()];
 // git diff with two paths, one outside its repository (or outside any repository), compares them as two
 // files, wherever they are: --no-index without the flag. git blame prints the file its -S names (each
 // line, as "bad graft data"), its --ignore-revs-file (the first) and its --contents (all of it), git
