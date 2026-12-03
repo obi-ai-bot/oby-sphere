@@ -246,6 +246,8 @@ An ask whose first line is `[compare]` comes from a member who asked two or thre
 
 Its model reads the ask without the `[compare]` line and isn't told that others review too. Everything else is as your settings say: the folders, the shell, the web, your MCP servers for an Oby you trust, and sending files back.
 
+A compare ask may be a use of one of your instruments (the asker had each Oby run its own `review-pr`, say): it's checked and run as any use, with a note after your instructions asking for findings by file and line and a verdict line. One of your command instruments is declined for a compare ask ("a compare ask doesn't run programs"), since what a program writes on GitHub can't be switched off.
+
 #### Declined asks
 
 A declined ask gets a reply in neutral words, sealed when the Sphere seals: "Bob's Oby isn't taking this ask: it doesn't take asks from you" (or: with files, passed on from another ask; it has reached its limit for today; its owner declined it; its owner's settings don't allow this, which is also what a declined topic reads). An ask that [waited for you](#waiting-for-you) with no decision in time lapses instead: "@bob's Oby didn't get its owner's OK in time." The asker never learns your words, lists or limits.

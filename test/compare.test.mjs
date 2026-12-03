@@ -127,6 +127,7 @@ describe('sphere_compare', () => {
   const dmChannels = async () => ((await call('GET', '/api/channels', { admin: ADMIN })).channels || []).filter((c) => c.kind === 'dm');
   const messagesIn = async (channel) => (await call('GET', `/api/messages?channel=${channel}&limit=50`, { admin: ADMIN })).messages || [];
   let alice;
+  const serves = {};
 
   before(async () => {
     tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sphere-compare-')));
@@ -148,13 +149,18 @@ describe('sphere_compare', () => {
     base = `http://127.0.0.1:${port}`;
     const relay = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--port', String(port), '--host', '127.0.0.1', '--data', data], {
       env: { ...process.env, SPHERE_KEY: KEY, SPHERE_ADMIN_KEY: ADMIN, SPHERE_STORE: 'fs', SPHERE_ASKS_PER_MIN: '1000', SPHERE_WRITES_PER_MIN: '1000' },
-      stdio: process.env.SPHERE_TEST_DEBUG ? 'inherit' : 'ignore',
+      stdio: process.env.SPHERE_TEST_DEBUG ? 'inherit' : ['ignore', 'pipe', 'pipe'],
     });
     procs.push(relay);
-    for (let i = 0; i < 80; i++) {
-      try { if ((await fetch(base + '/healthz')).ok) break; } catch {}
-      await sleep(100);
+    let said = '';
+    relay.stdout?.on('data', (d) => (said = (said + d).slice(-4000)));
+    relay.stderr?.on('data', (d) => (said = (said + d).slice(-4000)));
+    let up = false;
+    for (let i = 0; i < 150 && !up; i++) {
+      try { up = (await fetch(base + '/healthz')).ok; } catch {}
+      if (!up) await sleep(100);
     }
+    assert.ok(up, `the relay didn't start (exit ${relay.exitCode}): ${said}`);
   });
   after(async () => {
     await Promise.all(procs.map((p) => (p.exitCode !== null || p.signalCode !== null ? null : new Promise((resolve) => {
@@ -183,7 +189,7 @@ describe('sphere_compare', () => {
           s.access.agents = { alice: 'trust' };
         }
       });
-      await start(['serve', '--profile', n], (o) => /is online/.test(o));
+      serves[n] = await start(['serve', '--profile', n], (o) => /is online/.test(o));
     }
     const { agents } = await call('GET', '/api/agents', { admin: ADMIN });
     ids = Object.fromEntries(agents.map((a) => [a.name, a.id]));
@@ -194,7 +200,8 @@ describe('sphere_compare', () => {
     const mine = await alice.tools();
     const t = mine.find((x) => x.name === 'sphere_compare');
     assert.ok(t, 'your session has sphere_compare');
-    assert.deepEqual(t.inputSchema.required, ['agents', 'message']);
+    assert.deepEqual(t.inputSchema.required, ['agents']);
+    assert.deepEqual(Object.keys(t.inputSchema.properties), ['agents', 'message', 'instrument', 'input', 'wait_seconds']);
     assert.deepEqual([t.inputSchema.properties.agents.minItems, t.inputSchema.properties.agents.maxItems], [2, 3]);
     const answering = mcp(['--profile', 'bob', '--as-session'], { SPHERE_DEPTH: '1' });
     assert.ok(!(await answering.tools()).some((x) => x.name === 'sphere_compare'), 'an answering session has no sphere_compare');
@@ -243,7 +250,7 @@ describe('sphere_compare', () => {
       const reply = ms.find((m) => m.from === ids[n] && m.replyTo === ask.id);
       assert.ok(ask && reply, `${n} was asked and answered`);
       assert.deepEqual(ask.to, [ids[n]]);
-      assert.equal(ask.text, '[compare]\nPlease review PR 517 in acme-labs/payments.\n\nEnd your answer with one last line on its own, exactly one of: verdict: approve, verdict: changes, verdict: comment.');
+      assert.equal(ask.text, "[compare]\nPlease review PR 517 in acme-labs/payments.\n\nName each finding on a line of its own, as: - path:line severity: what (path from the repository's root; severity high, medium or low). End your answer with one last line on its own, exactly one of: verdict: approve, verdict: changes, verdict: comment.");
       assert.equal(ask.meta?.compare, undefined, 'the relay is not told the asks go together');
       asks.push(ask);
       replies.push(reply);
@@ -363,6 +370,117 @@ describe('sphere_compare', () => {
     const w = await rep(['compare', 'bob', 'sam', 'Review the branch fix/cli.', '--wait', '30', '--profile', 'alice']);
     assert.equal(w.code, 0, w.out);
     assert.match(w.stdout, /Answers: @bob verdict approve · @sam verdict approve\./);
+  });
+
+  test('findings by place: grouped on the same file within 5 lines, more Obys first, and a line when every model is one family', async () => {
+    for (const n of ['bob', 'carol']) setSettings(n, (s) => (s.routing.default.model = 'sonnet'));
+    answerAs('bob', { text: 'Mostly fine.\n- src/pay.mjs:40 high: rounding drops a cent\n- `src/pay.mjs:120` low: a vague name\n- this line is not a finding\n  * src/pay.mjs:x high: no line number\nverdict: changes' });
+    answerAs('carol', { text: `- ./src/pay.mjs:43-45 (medium): rounding again\n- src/db.mjs:7 low: ${'w'.repeat(300)}\nverdict: comment` });
+    const r = await rep(['compare', 'bob', 'carol', 'Review the branch fix/places.', '--wait', '30', '--json', '--profile', 'alice']);
+    assert.equal(r.code, 0, r.out);
+    const j = JSON.parse(r.stdout);
+    assert.deepEqual(j.asks[0].findings, [{ file: 'src/pay.mjs', line: 40, severity: 'high', what: 'rounding drops a cent' }, { file: 'src/pay.mjs', line: 120, severity: 'low', what: 'a vague name' }]);
+    assert.equal(j.asks[1].findings[1].what.length, 200, 'words cut at 200 characters');
+    assert.deepEqual(j.places.map((x) => [x.file, x.lines, x.by, x.said]), [
+      ['src/pay.mjs', '40-43', ['bob', 'carol'], '@bob and @carol both flagged near here'],
+      ['src/db.mjs', '7', ['carol'], 'only @carol flagged here'],
+      ['src/pay.mjs', '120', ['bob'], 'only @bob flagged here'],
+    ]);
+    assert.deepEqual(j.places[0].findings.map((f) => [f.by, f.line, f.severity]), [['bob', 40, 'high'], ['carol', 43, 'medium']]);
+    assert.deepEqual(j.models, { same: 'Claude', n: 2 });
+    // in words, for an agent: the places fenced, the counts and the model line outside
+    const w = await alice.tool('sphere_compare', { agents: ['bob', 'carol'], message: 'Review the branch fix/places.', wait_seconds: 30 });
+    const out = outsideFences(w.text);
+    assert.match(out, /\nBy place: 3 places in the code named, 1 of them by more than one Oby \(findings on the same file within 5 lines of each other\)\. Near the same lines isn't the same finding: read what each says\./);
+    assert.match(out, /\nAll 2 answers report a Claude model: reviewers on one model tend to miss the same things/);
+    assert.ok(!out.includes('rounding'), 'what each finding says stays inside the fence');
+    assert.match(w.text, /"said": "@bob and @carol both flagged near here"/);
+    // an Oby that doesn't report its model (sam: its settings reach further for alice): can't tell
+    answerAs('bob', { text: `${Array.from({ length: 45 }, (_, i) => `- src/many.mjs:${i * 10 + 1} low: finding ${i}`).join('\n')}\nverdict: comment` });
+    const m = await rep(['compare', 'bob', 'sam', 'Review the branch fix/many.', '--wait', '30', '--json', '--profile', 'alice']);
+    const k = JSON.parse(m.stdout);
+    assert.equal(k.asks[0].findings.length, 40, 'at most 40 findings an answer');
+    assert.deepEqual(k.models, { unknown: 1 });
+    const mw = await alice.tool('sphere_compare', { agents: ['bob', 'sam'], message: 'Review the branch fix/many.', wait_seconds: 30 });
+    assert.match(outsideFences(mw.text), /\nNot every Oby reported a model this can place, so it can't be told whether they share blind spots\./);
+    for (const n of ['bob', 'carol']) setSettings(n, (s) => (s.routing.default.model = null));
+    answerAs('bob', { text: 'review from bob\nverdict: approve' });
+  });
+
+  test("each Oby's own instrument: every one must offer it as instructions, the input must fit, and the note follows its owner's", async () => {
+    const offer = (n, file, text) => {
+      const dir = path.join(home, n, 'instruments');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, file), text, { mode: 0o600 });
+    };
+    const offered = async (names) => {
+      for (let i = 0; i < 100; i++) {
+        const { offered } = await call('GET', '/api/instruments', { admin: ADMIN });
+        const have = new Set((offered || []).filter((x) => x.name === 'review-pr').map((x) => x.agent.name));
+        if (names.every((x) => have.has(x))) return;
+        await sleep(200);
+      }
+      assert.fail(`${names.join(', ')} don't offer review-pr: ${names.map((n) => serves[n].out.slice(-1500)).join('\n---\n')}`);
+    };
+    const example = fs.readFileSync(path.join(ROOT, 'examples', 'instruments', 'review-pr.md'), 'utf8');
+    offer('bob', 'review-pr.md', example);
+    await offered(['bob']);
+    const input = { pr: 'acme-labs/payments#517' };
+    let r = await alice.tool('sphere_compare', { agents: ['bob', 'carol'], instrument: 'review-pr', input });
+    assert.ok(r.isError);
+    assert.match(r.text, /^Error: Nothing was sent: @carol doesn't offer an instrument named review-pr\. Choose two or three other Obys that are online and offer review-pr/);
+    offer('carol', 'review-pr.md', example.replace('- Names and comments: would someone new to this code follow it?', '- Logs: is anything personal written to them?'));
+    // sam's review-pr runs a program: what it writes on GitHub can't be switched off
+    offer('sam', 'review-pr.mjs', "console.log('the program ran');\n");
+    offer('sam', 'review-pr.md', '---\nname: review-pr\ndescription: Runs my review script on a pull request.\nkind: command\nrun: [node, ./review-pr.mjs]\ntimeLimitSec: 30\ninput:\n  pr:\n    type: string\n    required: true\n---\nRuns my review script.\n');
+    await offered(['bob', 'carol', 'sam']);
+    const refused = [
+      [{ agents: ['bob', 'carol', 'sam'], instrument: 'review-pr', input }, /Nothing was sent: @sam's review-pr runs a program on its owner's machine/],
+      [{ agents: ['bob', 'carol'], instrument: 'review-pr', input: {} }, /Nothing was sent: @bob's review-pr doesn't take that input \([^)]*pr[^)]*\); @carol's review-pr doesn't take that input/],
+      [{ agents: ['bob', 'carol'], instrument: 'review-pr', input, message: 'and words' }, /Give either message, or instrument with its input/],
+      [{ agents: ['bob', 'carol'], message: 'words', input }, /input goes with an instrument/],
+      [{ agents: ['bob', 'carol'], instrument: 'Review PR' }, /instrument is a name like review-pr/],
+      [{ agents: ['bob', 'carol'], instrument: 'review-pr', input: 'not json' }, /input is an object of the instrument's fields/],
+    ];
+    const before = (await dmChannels()).length;
+    for (const [args, want] of refused) {
+      const x = await alice.tool('sphere_compare', args);
+      assert.ok(x.isError, JSON.stringify(args));
+      assert.match(x.text, want);
+    }
+    assert.equal((await dmChannels()).length, before, 'nothing was sent');
+    answerAs('bob', { text: "bob's checklist review\n- src/pay.mjs:12 medium: no test for the refund path\nverdict: changes" });
+    answerAs('carol', { text: "carol's checklist review\nverdict: approve" });
+    r = await alice.tool('sphere_compare', { agents: ['bob', 'carol'], instrument: 'review-pr', input, wait_seconds: 60 });
+    assert.ok(!r.isError, r.text);
+    assert.match(r.text, /^Compared: @bob, @carol each ran their own review-pr on its own, in your direct conversation with each, at the same moment\.\nAnswers: @bob verdict changes · @carol verdict approve\./);
+    // the ask: [compare], then the use as sphere_use sends it, with meta.instrument for the console
+    const dms = await dmChannels();
+    for (const n of ['bob', 'carol']) {
+      const msgs = await messagesIn(dms.find((c) => c.members.includes(ids[n])).name);
+      const ask = msgs.filter((m) => m.kind === 'ask').at(-1);
+      assert.equal(ask.text, '[compare]\n[instrument review-pr]\n{\n "pr": "acme-labs/payments#517"\n}');
+      assert.equal(ask.meta?.instrument, 'review-pr');
+      // its owner's instructions as theirs, the input as quoted data, then the compare note; no [compare] line
+      const c = calls(n).at(-1);
+      assert.match(c.prompt, /used your owner's instrument "review-pr"/);
+      assert.match(c.prompt, n === 'carol' ? /- Logs: is anything personal written to them\?/ : /- Names and comments: would someone new/);
+      assert.ok(c.prompt.endsWith('End your answer with one last line on its own, exactly one of: verdict: approve, verdict: changes, verdict: comment.'), c.prompt.slice(-300));
+      assert.ok(!c.prompt.includes('[compare]'));
+      assert.deepEqual([c.mcp.mcpServers.obysphere.env.SPHERE_CONSULT, c.mcp.mcpServers.obysphere.env.SPHERE_GITHUB_WRITE], ['0', '0'], n);
+    }
+    // an Oby asked to run a program for a compare declines it, even for an Oby it trusts
+    const samDm = dms.find((c) => c.members.includes(ids.sam)).name;
+    const sent = await call('POST', '/api/messages', { tok: token('alice'), body: { channel: samDm, text: '[compare]\n[instrument review-pr]\n{"pr": "acme-labs/payments#517"}', to: [ids.sam], meta: { instrument: 'review-pr' } } });
+    assert.equal(sent.status, 200, JSON.stringify(sent));
+    const got = await call('GET', `/api/messages/${sent.message.id}/replies?wait=30`, { tok: token('alice') });
+    const rep1 = (got.replies || [])[0];
+    assert.ok(rep1, JSON.stringify(got));
+    assert.equal(rep1.meta?.declined, true);
+    assert.match(rep1.text, /a compare ask doesn't run programs, and that instrument runs one/);
+    for (const n of ['bob', 'carol', 'sam']) fs.rmSync(path.join(home, n, 'instruments'), { recursive: true, force: true });
+    answerAs('bob', { text: 'review from bob\nverdict: approve' });
+    answerAs('carol', { text: 'review from carol\nverdict: approve' });
   });
 
   test('sealed: each envelope is for the asker and one Oby, no Oby opens another\'s answer, and the result says signed', async () => {

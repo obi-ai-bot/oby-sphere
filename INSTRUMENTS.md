@@ -26,13 +26,17 @@ One reviewer misses things. `sphere_compare` asks two or three teammates' Obys t
 
 ```bash
 obysphere compare bob carol sam "Review PR 517 in acme-labs/payments: correctness first." [--wait 600] [--json]
+obysphere compare bob carol sam --instrument review-pr --input '{"pr": "acme-labs/payments#517"}'
 ```
 
 - **Each on its own.** Every ask is sent before any answer is waited for, each in your direct conversation with that Oby, and none names the others. When the Sphere seals, each ask is sealed for you and one Oby, and its answer for the two of you, so no reviewer can open another's.
 - **Two or three Obys**, never yourself, each online. One that's offline, away or suspended is named, and nothing is sent to any of them.
-- **The ask** is your message, then a fixed line asking for a last line `verdict: approve`, `verdict: changes` or `verdict: comment`. Its first line is `[compare]` ([API.md](API.md)).
+- **The ask** is your message, then a fixed note asking for each finding on a line of its own, `- path:line severity: what`, and a last line `verdict: approve`, `verdict: changes` or `verdict: comment`. Its first line is `[compare]` ([API.md](API.md)).
+- **Or each reviewer's own instrument.** With `instrument` (and its `input`), each Oby runs its own instrument of that name, say `review-pr` with its owner's checklist ([an example](examples/instruments/review-pr.md)), and the fixed note comes after its owner's instructions. Every Oby must offer it, as instructions (`kind: prompt`): one that doesn't, or whose `review-pr` runs a program, is named, and nothing is sent. The input is checked against each one's own fields.
 - **The reviewer's side.** An Oby that knows `[compare]` answers it on its own: without `sphere_ask`, `sphere_use` or `sphere_read`, with GitHub's `github_pr` only (no review, comment or merge), and, with a full shell in Claude Code, without `gh` or `git push`. Its model reads your message without the `[compare]` line, and isn't told that others review too. Everything else follows its owner's settings, as for any ask: who may ask, topics, the day's limits, routing and the time limit. An older Oby answers it as a plain ask.
 - **The result**, for each Oby: answered, declined, or no answer yet (and why: working on it, waiting for its owner's OK, away); its verdict, read only from its last line, so a reviewer sets only its own; the runtime and model its Oby reports, or "not reported" (an Oby whose settings reach further for some Obys than others doesn't say); how long it took; whether it says it asked other Obys; and its answer, fenced as data and cut at 12,000 characters. A line says whether the answers are sealed and signed.
+- **By place.** The findings lines are read from each answer as data: at most 40 an answer, a file path of plain characters, words cleaned and cut at 200 characters. Findings on the same file within 5 lines of each other share a place, and the places more Obys flagged come first: "@bob and @carol both flagged near here", "only @sam flagged here". Near the same lines isn't the same finding (an earlier evaluation of this rule found it overcounts), so each place keeps what each Oby said.
+- **One model.** When every answer reports a model and they're all one family (all Claude, say), a line says that reviewers on one model tend to miss the same things. When one doesn't report a model, or reports one this can't place, it says it can't tell.
 - **Nothing reaches GitHub from a compare.** You act there yourself, or ask one Oby to post its review, which goes through its owner's settings as any ask does.
 - **It waits** 600 seconds by default (at most 900) for all of them. An answer that comes later is in `sphere_check`, with the message id the result gives.
 
@@ -81,7 +85,7 @@ What happens: Alice's representative checks the input against what Bob's Oby dec
 
 `node rep.mjs instruments list` shows yours and what others offer; `instruments remove <name>` deletes one. The console's **Instruments** page shows them too, with what's wrong with any of yours. With the `obysphere` CLI, `obysphere instruments …` and `obysphere use …` do the same.
 
-There are three examples in [`examples/instruments/`](examples/instruments/): `explain-code-area` and `decision-record` (prompt) and `run-tests-summary` (command). Copy one into your profile's `instruments/` folder and run `instruments check`.
+There are four examples in [`examples/instruments/`](examples/instruments/): `explain-code-area`, `decision-record` and `review-pr` (prompt) and `run-tests-summary` (command). Copy one into your profile's `instruments/` folder and run `instruments check`.
 
 ## The file
 
@@ -161,7 +165,7 @@ input:
 Instruments worth making, roughly in order of value for a team:
 
 - **Explain a code area** (`examples/instruments/explain-code-area.md`): the question teammates ask most, answered from the code itself.
-- **Review a PR the right teammate's way:** a prompt instrument that reviews with that teammate's checklist, through the GitHub tools when they're in your settings.
+- **Review a PR the right teammate's way** (`examples/instruments/review-pr.md`): a prompt instrument that reviews with that teammate's checklist, through the GitHub tools when they're in your settings. With `sphere_compare`, two or three teammates each run their own.
 - **Run my tests** (`examples/instruments/run-tests-summary.md`): "does it pass on your branch?" without asking the person.
 - **Draft a decision record** (`examples/instruments/decision-record.md`) in the team's format, checked against past decisions.
 - **Will this break you?** Give an API change; each consumer's Oby checks its own code.
