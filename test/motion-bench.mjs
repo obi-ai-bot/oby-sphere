@@ -66,7 +66,13 @@ try {
   let busyUs = 0, end = 0;
   for (const e of onMain) { const s = Math.max(e.ts, end), f = e.ts + e.dur; if (f > s) busyUs += f - s; end = Math.max(end, f); }
   const sum = (name) => onMain.filter((e) => e.name === name).reduce((a, e) => a + e.dur, 0) / 1000 / 6;
-  const idle = { mainThreadMsPerSec: +(busyUs / 1000 / 6).toFixed(1), styleMsPerSec: +sum('UpdateLayoutTree').toFixed(1), paintMsPerSec: +sum('Paint').toFixed(1), loopsRunning: loops };
+  // and how many composited layers the page has at rest (each one costs memory), read after the trace
+  let layers = null;
+  cdp.on('LayerTree.layerTreeDidChange', (e) => { if (e.layers) layers = e.layers.length; });
+  await cdp.send('LayerTree.enable');
+  await sleep(800);
+  await cdp.send('LayerTree.disable');
+  const idle = { mainThreadMsPerSec: +(busyUs / 1000 / 6).toFixed(1), styleMsPerSec: +sum('UpdateLayoutTree').toFixed(1), paintMsPerSec: +sum('Paint').toFixed(1), loopsRunning: loops, layers };
   log('idle', JSON.stringify(idle));
   if (process.argv.includes('--why')) { // what the main thread was busy with at rest, by event
     const by = {};
