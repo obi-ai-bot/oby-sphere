@@ -322,6 +322,19 @@ if (!chromium) {
           });
         });
 
+        test("switching to Conversation, the conversation it opens isn't shown unread", EACH, async (t) => {
+          await run(t, alice.url, vp, async (page) => {
+            await title(page, 'Overview').waitFor();
+            await consolePost(bob.url, '/api/messages', { channel: 'general', text: `While Alice is on the Overview (${vp.name})` });
+            await page.locator('#log').getByText('post', { exact: true }).first().waitFor();
+            await page.waitForTimeout(300);
+            await (await sidePanel(page)).getByRole('tab', { name: 'Conversation' }).click();
+            await page.locator('#thread').getByText(`While Alice is on the Overview (${vp.name})`).waitFor();
+            const open = await page.evaluate(() => { const b = document.querySelector('#channels .connector.is-active'); return { ch: b?.dataset.ch, unread: b?.classList.contains('is-unread') }; });
+            assert.deepEqual(open, { ch: 'general', unread: false });
+          });
+        });
+
         test('New exchange asks another Oby, and Traffic shows its answer', EACH, async (t) => {
           const question = `What is two plus two? (asked at ${vp.name} width)`;
           await run(t, alice.url, vp, async (page) => {

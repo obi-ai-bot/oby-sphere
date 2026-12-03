@@ -2295,7 +2295,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     a11yModal(m);
     const ms = motionMs('--t-pop'), box = m.querySelector('.modal');
     const out = [m.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: 'ease-out', fill: 'forwards' })];
-    if (box) out.push(box.animate([{ transform: 'none' }, { transform: `translateY(calc(var(--rise) / 2)) scale(${getComputedStyle(document.documentElement).getPropertyValue('--pop-scale').trim() === '1' ? 1 : 0.98})` }], { duration: ms, easing: 'ease-out', fill: 'forwards' }));
+    if (box) out.push(box.animate([{ transform: 'none' }, { transform: `translateY(calc(var(--rise) / 2)) scale(${motionToken('--pop-scale') === '1' ? 1 : 0.98})` }], { duration: ms, easing: 'ease-out', fill: 'forwards' }));
     m.leaveAnims = out;
     Promise.all(out.map((a) => a.finished)).then(() => {
       if (!m.leaving) return; // shown again meanwhile
@@ -2446,7 +2446,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     Object.assign(mark.style, { left: `${z.x}px`, top: `${z.y}px`, width: `${z.w}px`, height: `${z.h}px`, background: cs.backgroundColor, boxShadow: cs.boxShadow, borderRadius: cs.borderRadius });
     box.prepend(mark); // first, under the items (they're positioned too, so they paint over it)
     to.classList.add('is-marked');
-    const ease = getComputedStyle(document.documentElement).getPropertyValue('--ease-spring').trim() || 'ease-out';
+    const ease = motionToken('--ease-spring') || 'ease-out';
     mark.animate([{ translate: `${a.x - z.x}px ${a.y - z.y}px`, width: `${a.w}px`, height: `${a.h}px` }, { translate: '0 0', width: `${z.w}px`, height: `${z.h}px` }], { duration: ms, easing: ease })
       .finished.catch(() => {}).finally(() => {
         to.classList.remove('is-marked'); // its own background, at once (is-still: no transition)
@@ -2459,8 +2459,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const ms = motionMs(token);
     if (!el || !ms || document.hidden) return;
     for (const a of el.getAnimations()) if (a.id === 'enter') a.cancel();
-    const root = getComputedStyle(document.documentElement), by = rise ? parseFloat(root.getPropertyValue('--rise')) || 0 : 0;
-    const a = el.animate([{ opacity: 0, transform: `translateY(${by}px)` }, { opacity: 1, transform: 'none' }], { duration: ms, easing: root.getPropertyValue('--ease-out').trim() || 'ease-out' });
+    const by = rise ? parseFloat(motionToken('--rise')) || 0 : 0;
+    const a = el.animate([{ opacity: 0, transform: `translateY(${by}px)` }, { opacity: 1, transform: 'none' }], { duration: ms, easing: motionToken('--ease-out') || 'ease-out' });
     a.id = 'enter';
   }
   function syncHash() {
@@ -2489,10 +2489,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       renderNav();
       renderPage(true);
     } else {
+      renderFeed(); // first: it marks the open conversation read, so the side panel doesn't show it unread
       renderChannels();
       renderMembers();
       renderHead();
-      renderFeed();
       renderLive();
       renderTo();
     }
@@ -2636,7 +2636,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       // read at its top, the rows below make room by sliding down; scrolled down, nothing moves (the
       // browser keeps your place)
       const h = log.firstElementChild?.offsetHeight || 0;
-      if (top && ms && h && !document.hidden) for (const r of [...log.children].slice(1, 24)) r.animate([{ transform: `translateY(${-h}px)` }, { transform: 'none' }], { duration: ms, easing: getComputedStyle(document.documentElement).getPropertyValue('--ease-move').trim(), composite: 'add' });
+      if (top && ms && h && !document.hidden) for (const r of [...log.children].slice(1, 24)) r.animate([{ transform: `translateY(${-h}px)` }, { transform: 'none' }], { duration: ms, easing: motionToken('--ease-move'), composite: 'add' });
     }
     if (S.page === 'audit') dirty();
     if (S.page === 'admins' && S.admin && ev.type === 'invite') loadInvites(); // made, used or revoked
@@ -9150,22 +9150,27 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // over. An Oby rock that is the same rock (data-rock) isn't touched at all: its eyes keep looking
   // where they look, and its lit stone isn't drawn again. Nodes move with moveBefore where the
   // browser has it (focus and animations survive the move), else insertBefore.
-  // a motion token's duration in ms, as the stylesheet has it now (reduced motion's too)
-  const motionMs = (k) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(k)) || 0;
+  // a motion token as the stylesheet has it (reduced motion's too), read once and again only when
+  // reduced motion is turned on or off: reading it on every redraw would make the page work out its
+  // styles each time; motionMs is a duration's milliseconds
+  const MOTION = new Map();
+  const motionToken = (k) => { if (!MOTION.has(k)) MOTION.set(k, getComputedStyle(document.documentElement).getPropertyValue(k).trim()); return MOTION.get(k); };
+  const motionMs = (k) => parseFloat(motionToken(k)) || 0;
+  matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change', () => MOTION.clear());
   const PATCH = document.createElement('template'), PATCH_SVG = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   const PATCH_KEYS = ['id', 'data-key', 'data-page', 'data-map-page', 'data-ch', 'data-live', 'data-member', 'data-pending', 'data-held'];
   function patch(el, html) {
     if (el?.nodeType !== 1) { el.innerHTML = html; return; } // not an element of this page (a stand-in, in a test)
     const from = el.namespaceURI === PATCH_SVG.namespaceURI ? PATCH_SVG : PATCH; // an SVG's children are read as SVG
     // a list marked data-flip (a table of asks): where its rows were, to slide them from there
-    const flip = motionMs('--t-move') && !document.hidden ? [...el.querySelectorAll('[data-flip] > [data-page], [data-flip] > [data-key]')].slice(0, 60) : [];
+    const flip = !document.hidden && el.querySelector('[data-flip]') && motionMs('--t-move') ? [...el.querySelectorAll('[data-flip] > [data-page], [data-flip] > [data-key]')].slice(0, 60) : [];
     const was = new Map(flip.map((r) => [r, r.getBoundingClientRect().top]));
     from.innerHTML = html;
     patchKids(el, from.content || from);
     from.innerHTML = '';
     for (const [r, top] of was) {
       const dy = r.isConnected ? top - r.getBoundingClientRect().top : 0;
-      if (Math.abs(dy) > 0.5) r.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: motionMs('--t-move'), easing: getComputedStyle(document.documentElement).getPropertyValue('--ease-move').trim(), composite: 'add' });
+      if (Math.abs(dy) > 0.5) r.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: motionMs('--t-move'), easing: motionToken('--ease-move'), composite: 'add' });
     }
   }
   const patchKey = (n) => { if (n.nodeType !== 1) return null; for (const a of PATCH_KEYS) { const v = n.getAttribute(a); if (v) return `${a}=${v}`; } return null; };
