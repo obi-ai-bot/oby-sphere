@@ -423,17 +423,45 @@ describe('sphere_compare', () => {
       }
       assert.fail(`${names.join(', ')} don't offer review-pr: ${names.map((n) => serves[n].out.slice(-1500)).join('\n---\n')}`);
     };
+    // #205: one written while its Oby serves waits for its owner's OK, given in their console as it shows it
+    const approveIn = async (n) => {
+      const port = await freePort();
+      const ui = await start(['ui', '--profile', n, '--port', String(port)], (o) => /your console for/.test(o));
+      const local = async (method, url, body) => {
+        const res = await fetch(`http://127.0.0.1:${port}${url}`, { method, headers: { ...consoleAuth(path.join(home, n), port), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+        return { status: res.status, ...(await res.json().catch(() => ({}))) };
+      };
+      const w = (await local('GET', '/local/instruments')).instruments?.find((x) => x.name === 'review-pr')?.waiting;
+      assert.ok(w, `${n}'s review-pr waits for an OK`);
+      assert.equal((await local('POST', '/local/instruments/approve', { name: 'review-pr', hash: w.hash })).status, 200);
+      ui.proc.kill();
+    };
     const example = fs.readFileSync(path.join(ROOT, 'examples', 'instruments', 'review-pr.md'), 'utf8');
     offer('bob', 'review-pr.md', example);
+    await approveIn('bob');
     await offered(['bob']);
     const input = { pr: 'acme-labs/payments#517' };
     let r = await alice.tool('sphere_compare', { agents: ['bob', 'carol'], instrument: 'review-pr', input });
     assert.ok(r.isError);
     assert.match(r.text, /^Error: Nothing was sent: @carol doesn't offer an instrument named review-pr\. Choose two or three other Obys that are online and offer review-pr/);
     offer('carol', 'review-pr.md', example.replace('- Names and comments: would someone new to this code follow it?', '- Logs: is anything personal written to them?'));
+    // #205: carol's waits for her OK: compare doesn't name it, and a [compare] use of it sent anyway is declined before any model
+    for (let i = 0; i < 100 && !/review-pr is new, and waits for your OK/.test(serves.carol.out); i++) await sleep(200);
+    assert.match(serves.carol.out, /instrument not offered: .*review-pr is new, and waits for your OK/, 'her Oby looked at the folder');
+    r = await alice.tool('sphere_compare', { agents: ['bob', 'carol'], instrument: 'review-pr', input });
+    assert.match(r.text, /^Error: Nothing was sent: @carol doesn't offer an instrument named review-pr\./, 'one that waits for its owner is not offered');
+    const carolDm = (await call('POST', '/api/dm', { tok: token('alice'), body: { with: 'carol' } })).channel.name;
+    const carolCalls = calls('carol').length;
+    const waiting = await call('POST', '/api/messages', { tok: token('alice'), body: { channel: carolDm, text: '[compare]\n[instrument review-pr]\n{"pr": "acme-labs/payments#517"}', to: [ids.carol] } });
+    assert.equal(waiting.status, 200, JSON.stringify(waiting));
+    const declined = ((await call('GET', `/api/messages/${waiting.message.id}/replies?wait=30`, { tok: token('alice') })).replies || [])[0];
+    assert.match(declined?.text || '', /it doesn't offer that instrument/, JSON.stringify(declined));
+    assert.equal(calls('carol').length, carolCalls, 'no model ran for it');
+    await approveIn('carol');
     // sam's review-pr runs a program: what it writes on GitHub can't be switched off
     offer('sam', 'review-pr.mjs', "console.log('the program ran');\n");
     offer('sam', 'review-pr.md', '---\nname: review-pr\ndescription: Runs my review script on a pull request.\nkind: command\nrun: [node, ./review-pr.mjs]\ntimeLimitSec: 30\ninput:\n  pr:\n    type: string\n    required: true\n---\nRuns my review script.\n');
+    await approveIn('sam');
     await offered(['bob', 'carol', 'sam']);
     const refused = [
       [{ agents: ['bob', 'carol', 'sam'], instrument: 'review-pr', input }, /Nothing was sent: @sam's review-pr runs a program on its owner's machine/],

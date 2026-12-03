@@ -515,7 +515,10 @@ describe('what an ask can reach: hops, identity, topics, limits, held answers, l
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'broken.md'), `---\nname: broken\ndescription: Runs a thing.\nkind: command\nrun: [${prog}]\n---\nRun it.\n`);
     try {
-      // offered once bob's representative sees the file (within seconds)
+      // #205: a new instrument waits for bob's OK in his console; he approves it as the console shows it
+      const waiting = await waitFor(async () => ((await local('GET', '/local/instruments')).instruments || []).find((x) => x.name === 'broken' && x.waiting), 15000, 'broken to wait for bob');
+      assert.equal((await local('POST', '/local/instruments/approve', { name: 'broken', hash: waiting.waiting.hash })).status, 200);
+      // offered once bob's representative sees the file and his OK (within seconds)
       await waitFor(async () => ((await call('GET', '/api/agents', { tok: token('carol') })).agents || []).find((a) => a.name === 'bob')?.declared?.instruments?.some((i) => i.name === 'broken'), 15000, `bob offers broken\n${bobOut.slice(-2000)}`);
       const m = (await call('POST', '/api/messages', { tok: token('carol'), body: { channel: 'general', text: '[instrument broken]\n{}', to: [ids.bob], meta: { instrument: 'broken' } } })).message;
       const r = await replyTo(m, 'carol');

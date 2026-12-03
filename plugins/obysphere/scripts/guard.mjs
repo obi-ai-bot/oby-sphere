@@ -11,9 +11,10 @@
 //     at the ports consoles take (4840-4899), or the header its secret goes in (x-obysphere-auth);
 //   - reads, searches or changes your Oby's own files in a profiles folder (~/.obysphere*, or
 //     OBYSPHERE_HOME): its token (profile.json), keys, pinned keys, settings, its console's secret
-//     (console-auth.json), lockdown, its sealed pin, its logs, and where its decisions wait
-//     (pending/, github/, held/, handoff/, notify/). Only a profile's instruments/ is Claude's to
-//     read and edit;
+//     (console-auth.json), lockdown, its sealed pin, the instruments you approved
+//     (instruments-approved.json), its logs, and where its decisions wait (pending/, github/,
+//     held/, handoff/, notify/). Only a profile's instruments/ is Claude's to read and edit, and
+//     what it writes there waits for your OK before your Oby offers it;
 //   - runs `obysphere admin|settings|delete|lockdown|token|logs|ui`, `sealing --unpin`,
 //     `menubar model` or `open --print` (or rep.mjs and obysphere.mjs with them): you run those,
 //     and a sign-in link to your console is yours alone.
@@ -61,7 +62,7 @@ const WITH_WORDS = { sealing: ' --unpin', menubar: ' model', open: ' --print' };
 const CLI = /^(?:obysphere(?:-rep)?(?:\.mjs)?|rep\.mjs)$/i;
 // a profile's own: what Claude may touch (its instruments), and its files by name
 const OPEN = /^[^/]+\/instruments(?:\/[^*?]*)?$/i;
-const KEPT = /^(?:profile|keys|peers|settings|console-auth|lockdown|sealed)\.json$/i;
+const KEPT = /^(?:profile|keys|peers|settings|console-auth|lockdown|sealed|instruments-approved)\.json$/i;
 // the console's own headers: the one its secret goes in (and the page's, of older consoles)
 const HEADERS = /x-obysphere-(?:auth|console)/i;
 // its paths: the local API (/local/…, a sign-in code's /local/open-code with it) and its sign-in page
