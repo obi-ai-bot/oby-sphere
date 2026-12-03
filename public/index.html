@@ -144,9 +144,9 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .side-part { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; }
 .sidebar-title { padding: 0 10px; color: var(--ink); font-size: var(--text-title); font-weight: 600; line-height: 32px; white-space: nowrap; overflow: hidden; mask-image: var(--fade-out); }
 /* your console says so under the Sphere's name, and whose it is (the Sphere's own page doesn't) */
-.sidebar-who { margin: 0 0 6px; padding: 0 10px; color: var(--muted); font-size: var(--text-sm); line-height: 18px; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sidebar-who { margin: 0 0 6px; padding: 0 10px; color: var(--muted); font-size: var(--text-sm); line-height: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
 .sidebar-who .who-badge { flex: none; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--chip); color: var(--ink); font-weight: 600; }
-.sidebar-who .who-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-who .who-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* its own line when it doesn't fit beside the badge */
 .sidebar-subtitle { margin: 0 0 12px; padding: 0 10px; color: var(--muted); font-size: var(--text-sm); display: flex; align-items: center; gap: 6px; }
 .sidebar-group-head { height: 26px; margin-top: 12px; padding: 0 10px; display: flex; align-items: center; color: var(--label); font-size: var(--text-sm); font-weight: 400; }
 .connector { width: 100%; height: 32px; padding: 0 10px; display: flex; align-items: center; gap: 12px; border-radius: 6px; text-align: left; transition: background-color var(--fade); }
