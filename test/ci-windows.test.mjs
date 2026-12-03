@@ -5,7 +5,8 @@
 // no network beyond this machine: every home, profile and app folder is a temp folder. `npm test`.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +14,8 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { mcpSession } from './mcp-protocol-helpers.mjs';
 import { parseYaml } from './docker-image-helpers.mjs';
+import { fnSource } from './accessibility-helpers.mjs';
+import vm from 'node:vm';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -156,6 +159,88 @@ describe('a downloaded file is saved under the name Windows gives it', () => {
     assert.ok(saved && !/[.\s]$/.test(saved), out);
     const zone = fs.readFileSync(`${path.join(downloads, saved)}:Zone.Identifier`, 'utf8');
     assert.match(zone, /^\[ZoneTransfer\]\r?\nZoneId=3/);
+  });
+});
+
+// ================================================================ the desktop notification on Windows
+
+// What a member writes, made to leave a PowerShell string: ASCII quotes, the curly ones PowerShell
+// also takes as quotes, a subexpression, a backtick, line breaks, and letters outside ASCII. In a
+// code page like Japanese Windows' (932), the UTF-8 bytes of "Áe" read as "ﾃ‘", a closing quote.
+const MARK_VAR = 'CI_TOAST_MARK';
+const HOSTILE = [
+  ['bob asked you', `x'); New-Item -ItemType File -Path $env:${MARK_VAR}; ('`],
+  [`Bob Test’s Oby`, `‘); New-Item -ItemType File -Path $env:${MARK_VAR}; (’ and $(New-Item -ItemType File -Path $env:${MARK_VAR}) and \`$x`],
+  ['Café Áe', `Áe) | Out-Null; New-Item -ItemType File -Path $env:${MARK_VAR} #\nsecond line\r\nthird ё 🙂`],
+];
+
+// rep.mjs's desktopNotifyPlain, run as on Windows: what it starts, and the script it writes on stdin
+async function toastOnWindows(title, body) {
+  const src = fs.readFileSync(REP, 'utf8');
+  const seen = {};
+  const spawnFake = (exe, args) => {
+    const child = new EventEmitter();
+    child.kill = () => {};
+    child.stdin = { on() {}, end(input) { seen.input = input; setImmediate(() => child.emit('close', 0)); } };
+    Object.assign(seen, { exe, args: [...args] }); // an array of this realm, not the vm's
+    return child;
+  };
+  const ctx = vm.createContext({
+    process: { platform: 'win32' },
+    programPath: (n) => `C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\${n}`,
+    spawn: spawnFake,
+    path,
+    Buffer,
+    setTimeout,
+    clearTimeout,
+    NOTIFY_TIMEOUT_MS: 5000,
+    notifierIcon: () => null,
+  });
+  vm.runInContext(`${fnSource('desktopNotifyPlain', src)}; this.f = desktopNotifyPlain;`, ctx);
+  const how = await ctx.f({ profile: 'alice' }, title, body, 'http://alice.localhost:4849/', 'asked');
+  return { ...seen, how };
+}
+
+describe("the desktop notification on Windows (a PowerShell toast)", () => {
+  // #216: the words went into the script inside single quotes, quotes doubled; PowerShell reads a
+  // script on stdin in the console's code page, so letters outside ASCII came out garbled, and in a
+  // code page where UTF-8's bytes spell a quote, they could end the string
+  test("the script PowerShell reads is plain ASCII, and holds the words only as data it decodes", async () => {
+    const runs = [];
+    for (const [title, body] of HOSTILE) runs.push({ title, body, ...(await toastOnWindows(title, body)) });
+    for (const { input } of runs) assert.match(input, /^[\x20-\x7e\n]*$/, `plain ASCII, whatever the code page:\n${input}`);
+    for (const { title, body, exe, args, input } of runs) {
+      assert.equal(path.win32.basename(exe), 'powershell.exe');
+      assert.deepEqual(args, ['-NoProfile', '-NonInteractive', '-Command', '-'], 'the script on stdin, never on the command line');
+      for (const w of ['New-Item', 'Out-Null', 'Bob Test', 'Café', 'second line']) assert.ok(!input.includes(w), `no word of the message in the script itself: ${w}`);
+      // the words come back whole, each line break a space, as the toast shows them
+      const words = [...input.matchAll(/FromBase64String\('([A-Za-z0-9+/=]*)'\)/g)].map((m) => Buffer.from(m[1], 'base64').toString('utf8'));
+      assert.deepEqual(words, [title, body].map((s) => s.replace(/[\r\n]+/g, ' ')));
+    }
+  });
+
+  // #216: the toast's quoting was never run by a real PowerShell
+  test('Windows only: PowerShell reads the words back exactly, and runs none of them', { skip: !WIN && 'Windows only (CI runs it on windows-latest)' }, async (t) => {
+    const dir = tmp('toast');
+    const mark = path.join(dir, 'ran');
+    const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    for (const [title, body] of HOSTILE) {
+      const { input } = await toastOnWindows(title, body);
+      // the same script, but instead of showing the toast, it prints the toast's XML (base64, so the
+      // console's code page can't change it)
+      const lines = input.split('\n');
+      const show = lines.findIndex((l) => l.includes('CreateToastNotifier'));
+      assert.ok(show > 0, input);
+      const script = [...lines.slice(0, show), '[Console]::Out.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($x.GetXml())))', ''].join('\n');
+      const r = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-Command', '-'], { input: script, encoding: 'utf8', timeout: 60000, windowsHide: true, env: { ...process.env, [MARK_VAR]: mark } });
+      if (/TypeNotFound|Unable to find type/.test(r.stderr || '')) return t.skip(`this Windows has no toast types: ${r.stderr.trim().slice(0, 300)}`);
+      assert.equal(r.status, 0, r.stderr);
+      const xml = Buffer.from(r.stdout.trim().split(/\r?\n/).at(-1), 'base64').toString('utf8');
+      const unxml = (s) => s.replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d))).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+      const node = (id) => unxml(new RegExp(`<text id="${id}">([\\s\\S]*?)</text>`).exec(xml)?.[1] ?? '');
+      assert.deepEqual([node(1), node(2)], [title, body].map((s) => s.replace(/[\r\n]+/g, ' ')), xml);
+      assert.ok(!fs.existsSync(mark), 'nothing in the words ran');
+    }
   });
 });
 
