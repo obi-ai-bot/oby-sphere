@@ -114,7 +114,8 @@ test('a message a cut removed is no longer served by another instance that slept
   for (let i = 0; i < 130; i++) await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: `more ${i}` } });
   assert.equal((await call(A.base, 'GET', `/api/messages/${m.id}`, { token: bob.token })).status, 404, 'A cut the post');
   const b1 = base();
-  for (let i = 0; i < 80 && base() === b1; i++) await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: `after ${i}` } });
+  // until the next compaction: the tail outgrows the snapshot (some 180 writes at most here, wherever the last one fell)
+  for (let i = 0; i < 400 && base() === b1; i++) await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: `after ${i}` } });
   assert.ok(base() > b1, 'a compaction folded the cut');
   // B is asked only now
   const one = await call(B.base, 'GET', `/api/messages/${m.id}`, { token: bob.token });

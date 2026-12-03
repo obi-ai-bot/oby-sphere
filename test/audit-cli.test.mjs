@@ -340,7 +340,7 @@ describe('audit export and verify on the fs store', () => {
   test('a wrong key fails at #1', async () => {
     const r = await m.rep(['admin', 'audit', 'verify', '--profile', 'alice'], { OBYSPHERE_ADMIN_KEY: OTHER });
     assert.equal(r.code, 1, r.out);
-    assert.match(r.stdout, /✗ Event #1 \(join, \d+ \w{3} \d\d:\d\d\) doesn't check with this key: it was changed, or the key is wrong\. Nothing from #1 on is proven\./);
+    assert.match(r.stdout, /✗ Event #1 \(wrap, \d+ \w{3} \d\d:\d\d\) doesn't check with this key: it was changed, or the key is wrong\. Nothing from #1 on is proven\./);
     assert.match(r.stdout, /The relay says its chain is verified: that's its own word/);
     const f = await m.rep(['admin', 'audit', 'verify', exported], { OBYSPHERE_ADMIN_KEY: OTHER });
     assert.equal(f.code, 1);

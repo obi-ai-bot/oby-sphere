@@ -26,6 +26,8 @@ const KEY = 'join-key-invite-tests-0123456789';
 const ADMIN = 'admin-key-invite-tests-0123456789';
 const CODE = /#invite=(inv_[A-Za-z0-9_-]{12})\.([A-Za-z0-9_-]{22,128})$/;
 const sha = (x) => crypto.createHash('sha256').update(x).digest('hex');
+// the stored form (#208): keyed under a key derived from the admin key
+const keyed = (x) => 'k1:' + crypto.createHmac('sha256', crypto.createHmac('sha256', ADMIN).update('obysphere/credentials/v1').digest()).update(sha(x)).digest('hex');
 
 const freePort = () => new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -285,7 +287,7 @@ describe('invites on the relay (fs store)', () => {
     await sleep(1200); // the snapshot is written at once for an invite; give the disk a moment anyway
     const snap = fs.readFileSync(path.join(dir, 'sphere.json'), 'utf8');
     assert.ok(!snap.includes(secret));
-    assert.equal(JSON.parse(snap).invites[id].secretHash, sha(secret));
+    assert.equal(JSON.parse(snap).invites[id].secretHash, keyed(secret));
     for (const f of ['messages.jsonl', 'audit.jsonl']) assert.ok(!fs.readFileSync(path.join(dir, f), 'utf8').includes(secret), f);
     assert.ok(!relay.log().includes(secret), 'nor the relay’s log');
   });
@@ -361,7 +363,7 @@ describe('invites on the Redis store', () => {
     const open = codeOf((await call('POST', '/api/admin/invites', { at: B.base, token: carol.token, body: {} })).link);
     const log = JSON.stringify(fake.kv.get('inv:log').v);
     for (const c of [one, admin, revoked, open]) assert.ok(!log.includes(c.secret), 'no secret in the log');
-    assert.ok(log.includes(sha(open.secret)), 'its hash');
+    assert.ok(log.includes(keyed(open.secret)), 'its hash');
     // every instance goes; a new one starts from the log alone
     for (const p of procs.splice(0)) await stop(p);
     const C = await instance();
