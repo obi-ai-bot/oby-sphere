@@ -191,9 +191,12 @@ function seal({ keys, from, channel, to = [], readers, text }) {
     const w = gcm(kek, cek);
     wrapped[r.id] = { iv: b64(w.iv), ct: b64(w.ct), tag: b64(w.tag) };
   }
-  const sealed = { v: 1, epk: b64(epk), iv: b64(body.iv), ct: b64(body.ct), tag: b64(body.tag), to: wrapped, sig: '' };
-  const digest = crypto.createHash('sha256').update(canonical({ v: 1, from, channel, to: [...to].sort(), replyTo: null, cause: null, depth: 0, epk: sealed.epk, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, readers: Object.keys(wrapped).sort() })).digest();
-  sealed.sig = b64(crypto.sign(null, digest, crypto.createPrivateKey({ key: { kty: 'OKP', crv: 'Ed25519', d: keys.sign.d, x: keys.sign.x }, format: 'jwk' })));
+  const sealed = { v: 2, epk: b64(epk), iv: b64(body.iv), ct: b64(body.ct), tag: b64(body.tag), to: wrapped, sig: '', nonce: b64(crypto.randomBytes(16)), sent: new Date().toISOString(), commit: b64(crypto.createHash('sha256').update('obysphere/commit/v2\0').update(cek).digest()), sig2: '' };
+  const fields = { from, channel, to: [...to].sort(), replyTo: null, cause: null, depth: 0, epk: sealed.epk, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, readers: Object.keys(wrapped).sort() };
+  const priv = crypto.createPrivateKey({ key: { kty: 'OKP', crv: 'Ed25519', d: keys.sign.d, x: keys.sign.x }, format: 'jwk' });
+  const sign = (signed) => b64(crypto.sign(null, crypto.createHash('sha256').update(canonical(signed)).digest(), priv));
+  sealed.sig = sign({ v: 1, ...fields });
+  sealed.sig2 = sign({ v: 2, ...fields, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit });
   return sealed;
 }
 

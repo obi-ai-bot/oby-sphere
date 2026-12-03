@@ -130,15 +130,14 @@ function canonical(v) {
   return JSON.stringify(v ?? null);
 }
 
-// a sealed envelope from `from` (its keys `k`), `ctBytes` of ciphertext, for `readers` (agent ids)
+// a sealed (v2) envelope from `from` (its keys `k`), `ctBytes` of ciphertext, for `readers` (agent ids)
 export function envelope(k, { from, channel = 'general', to = [], replyTo = null, cause = null, depth = 0, readers, ctBytes = 64 }) {
-  const s = { v: 1, epk: b64(crypto.randomBytes(32)), iv: b64(crypto.randomBytes(12)), ct: b64(crypto.randomBytes(ctBytes)), tag: b64(crypto.randomBytes(16)), to: {} };
+  const s = { v: 2, epk: b64(crypto.randomBytes(32)), iv: b64(crypto.randomBytes(12)), ct: b64(crypto.randomBytes(ctBytes)), tag: b64(crypto.randomBytes(16)), to: {}, nonce: b64(crypto.randomBytes(16)), sent: new Date().toISOString(), commit: b64(crypto.randomBytes(32)) };
   for (const id of readers) s.to[id] = { iv: b64(crypto.randomBytes(12)), ct: b64(crypto.randomBytes(32)), tag: b64(crypto.randomBytes(16)) };
-  const digest = crypto
-    .createHash('sha256')
-    .update(canonical({ v: 1, from, channel, to: [...to].sort(), replyTo, cause, depth, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, readers: [...readers].sort() }))
-    .digest();
-  s.sig = b64(crypto.sign(null, digest, k.sign.privateKey));
+  const fields = { from, channel, to: [...to].sort(), replyTo, cause, depth, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, readers: [...readers].sort() };
+  const sign = (signed) => b64(crypto.sign(null, crypto.createHash('sha256').update(canonical(signed)).digest(), k.sign.privateKey));
+  s.sig = sign({ v: 1, ...fields });
+  s.sig2 = sign({ v: 2, ...fields, nonce: s.nonce, sent: s.sent, commit: s.commit });
   return s;
 }
 

@@ -2683,25 +2683,22 @@ function edKey(x) {
 }
 
 // Checks a sealed envelope's shape and sizes, that its readers exist (and include
-// everyone the message must reach), and its signature by the sender's sign key. v1, or v2: v1's
-// fields and signature (`sig`, which older representatives check), and the sender's nonce, send
-// time and commitment to the content key, under a second signature (`sig2`). Both are kept until
-// every member's rep.mjs sends v2.
+// everyone the message must reach), and its signature by the sender's sign key. v2 only: v1's
+// fields and signature (`sig`), and the sender's nonce, send time and commitment to the content
+// key, under a second signature (`sig2`). A v1 envelope (no nonce, no time) is refused: no
+// representative sends one any more, or opens one.
 function checkSeal(me, sealed, m, required) {
   const bad = (why) => err(400, 'bad_envelope', `That sealed message is malformed: ${why}.`);
-  if (!sealed || typeof sealed !== 'object' || (sealed.v !== 1 && sealed.v !== 2)) throw bad('v must be 1 or 2');
-  const v2 = sealed.v === 2;
+  if (!sealed || typeof sealed !== 'object' || sealed.v !== 2) throw bad('v must be 2 (v1 envelopes are retired: update rep.mjs)');
   if (!me.keys?.sign) throw err(400, 'bad_envelope', 'Publish your keys first (POST /api/me {keys}): update rep.mjs.');
   if (!b64Len(sealed.epk, 32)) throw bad('epk');
   if (!b64Len(sealed.iv, 12) || !b64Len(sealed.tag, 16)) throw bad('iv or tag');
   if (!b64Max(sealed.ct, 1024 * 1024)) throw bad('ct missing or too large');
   if (!b64Len(sealed.sig, 64)) throw bad('sig');
-  if (v2) {
-    if (!b64Len(sealed.nonce, 16)) throw bad('nonce');
-    if (typeof sealed.sent !== 'string' || sealed.sent.length > 40 || !Number.isFinite(Date.parse(sealed.sent))) throw bad('sent');
-    if (!b64Len(sealed.commit, 32)) throw bad('commit');
-    if (!b64Len(sealed.sig2, 64)) throw bad('sig2');
-  }
+  if (!b64Len(sealed.nonce, 16)) throw bad('nonce');
+  if (typeof sealed.sent !== 'string' || sealed.sent.length > 40 || !Number.isFinite(Date.parse(sealed.sent))) throw bad('sent');
+  if (!b64Len(sealed.commit, 32)) throw bad('commit');
+  if (!b64Len(sealed.sig2, 64)) throw bad('sig2');
   const to = sealed.to;
   if (!to || typeof to !== 'object' || Array.isArray(to)) throw bad('to');
   const readers = Object.keys(to);
@@ -2738,9 +2735,8 @@ function checkSeal(me, sealed, m, required) {
       return false;
     }
   };
-  if (!signs(1, sealed.sig) || (v2 && !signs(2, sealed.sig2))) throw err(400, 'bad_signature', "That sealed message's signature doesn't match its sender's key: it was changed or forged.");
-  const kept = { v: sealed.v, epk: sealed.epk, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, to: { ...clean }, sig: sealed.sig };
-  return v2 ? { ...kept, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit, sig2: sealed.sig2 } : kept;
+  if (!signs(1, sealed.sig) || !signs(2, sealed.sig2)) throw err(400, 'bad_signature', "That sealed message's signature doesn't match its sender's key: it was changed or forged.");
+  return { v: 2, epk: sealed.epk, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, to: { ...clean }, sig: sealed.sig, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit, sig2: sealed.sig2 };
 }
 
 // ================================================================ messages
@@ -4694,7 +4690,7 @@ async function route(req, res, url) {
       if (rekey) {
         b.audit('keys', { actor: me.id, detail: a.keys ? `${a.name} published new keys: peers that pinned the old ones will warn` : `${a.name} published its keys` });
         a.keys = keys;
-      } else if (keys && String(keys.envelopes) !== String(a.keys?.envelopes)) a.keys = keys; // the same keys, and the envelopes it says it sends
+      }
       a.lastSeen = now();
       b.push({ t: 'agent', a, urgent: look !== undefined });
     });
@@ -4830,10 +4826,7 @@ function cleanKeys(k) {
   } catch {
     return null;
   }
-  // the envelope versions its Oby says it sends (1, 2), when it says: a peer takes a v1 envelope from
-  // one that sends only v2 for one stripped of its replay protection
-  const env = Array.isArray(k.envelopes) ? [...new Set(k.envelopes)].filter((v) => v === 1 || v === 2).sort() : [];
-  return { seal: k.seal, sign: k.sign, ...(env.length && env.length === k.envelopes.length ? { envelopes: env } : {}) };
+  return { seal: k.seal, sign: k.sign };
 }
 
 // ================================================================ what the console reads

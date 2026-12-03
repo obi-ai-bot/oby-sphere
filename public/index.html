@@ -7854,7 +7854,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const w = m.answering && typeof m.answering === 'object' ? m.answering : null;
     const asker = w && typeof w.name === 'string' && w.name ? `@${w.name}` : '';
     const words = {
-      forged: () => 'Its signature didn’t verify: treat it as forged',
+      forged: () => (typeof m.refused === 'string' && m.refused ? `Refused: ${m.refused}` : 'Its signature didn’t verify: treat it as forged'),
       unsealed: () => 'Not sealed: the relay could have written it',
       unsure: () => `Not sure who this is: ${m.fromUnsure}`,
       hop: () => 'Passed on: asked while answering another ask',

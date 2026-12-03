@@ -386,67 +386,50 @@ describe("what a member's machine keeps of the messages it opened (seen/), again
     assert.ok(b.out.includes('LOCK-ANSWER-2'), `bob's sealed ask got no answer, minutes after a lock holding no pid was left:\n${b.out.slice(-600)}\n--- alice:\n${alice.out.slice(-1500)}`);
   });
 
-  // S3-R3-REVIEW-03. Before S3-R3-CHAINS-02's fix, every record shownBefore made was a file in seen/,
-  // and the prune keeps an s1- file (a v1 envelope addressed to someone, an ask) whatever its age
-  // (the newest 100,000): a v1 envelope carries no time, so SEAL_LATE_MS can't tell a replay of one,
-  // and API.md says such an ask "is kept whatever its age". Now shownBefore's records are lines in
-  // seen/shown.log, and rewriteShown keeps none older than SEEN_KEEP_MS (nine days), s1- ones too (and
-  // the prune deletes shown.log whole once it's that old). A v1 ask alice's processes opened (one
-  // between two other members, sealed for everyone in the channel; or one to her that only her
-  // console or Claude Code session opened), shown again by the relay under a new id after nine days,
-  // reads as a new, verified ask to every later process: S3-R2-CONSUMERS-03, for v1 envelopes.
-  test("a v1 ask alice's processes opened isn't read as a new ask when the relay shows it again under another id ten days later", { timeout: 120000 }, async (t) => {
+  // S3-R3-REVIEW-03. A v1 envelope carries no time, so nothing told a replay of a v1 ask from a new one
+  // once seen/ let its record go: the prune kept such records whatever their age, and a v1 ask shown
+  // again under a new id after nine days read as a new, verified ask (S3-R2-CONSUMERS-03, for v1
+  // envelopes). v1 envelopes are retired now (#219): the relay refuses one, and one it shows anyway is
+  // never opened, by any of alice's processes, first time or later, and leaves nothing in seen/
+  test("a v1 ask the relay shows alice is never opened or taken as its sender's, and leaves nothing in seen/", { timeout: 120000 }, async (t) => {
     reset();
     t.after(() => (lies.length = 0));
     const { ids } = s;
-    // carol's Oby runs an older rep.mjs (v1 envelopes); she asks bob in #general, sealed for everyone there
+    // carol's ask to bob in #general, in a v1 envelope she signed, sealed for everyone there
     const m = { from: ids.carol, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
     const sealed = envelope({ readers: Object.fromEntries(['alice', 'bob', 'carol'].map((n) => [ids[n], s.keysOf(n).seal.x])), inner: { text: 'V1-ASK Carol asks Bob: wire the deposit to the new account today?', files: [] }, sign: s.keysOf('carol').sign, m, v: 1 });
     const posted = await s.call('POST', '/api/messages', { tok: s.profile('carol').token, body: { channel: 'general', text: '', to: [ids.bob], files: [], sealed } });
-    assert.equal(posted.status, 200, JSON.stringify(posted));
-    const ask = posted.message;
-    // alice reads it (her Claude Code session's sphere_read, rep read, her console: each opens it)
-    const first = await s.rep(['read', 'general', '--profile', 'alice', '--limit', '50']);
-    assert.match(first.out, /V1-ASK/, first.out);
-    // ten days pass: what alice's Oby keeps of it is ten days old. seen/ keeps a line a record, with its
-    // time, in the log of its day: all of it moves ten days back (a file of its own, as an older rep.mjs
-    // kept them, by its time on the disk)
-    const dir = seenOf('alice');
-    const ago = 10 * 864e5;
-    const old = new Date(Date.now() - ago);
-    const aged = [];
-    for (const f of fs.readdirSync(dir)) {
-      const day = /^(\d{4}-\d{2}-\d{2})\.log$/.exec(f)?.[1];
-      if (!day) {
-        if (f.startsWith('s1-') || f === `i-${ask.id}`) fs.utimesSync(path.join(dir, f), old, old);
-        continue;
-      }
-      const lines = fs.readFileSync(path.join(dir, f), 'utf8').replace(/^([^\t\n]*\t[^\t\n]*\t)(\d+)/gm, (_, a, at) => a + (Number(at) - ago));
-      fs.rmSync(path.join(dir, f));
-      const to = `${new Date(Date.parse(day) - ago).toISOString().slice(0, 10)}.log`;
-      fs.appendFileSync(path.join(dir, to), lines, { mode: 0o600 });
-      aged.push(to);
-    }
-    assert.ok(aged.length, `control: alice's Oby kept what it opened in seen/: ${fs.readdirSync(dir)}`);
-    // in those days her processes opened other messages and pruned seen/ (each process at its first
-    // record, then hourly): her console reads a post of bob's
-    assert.equal((await s.rep(['post', 'R3V1 a later note', '--profile', 'bob'])).code, 0);
+    assert.equal(posted.status, 400, JSON.stringify(posted));
+    assert.equal(posted.code, 'bad_envelope');
+    assert.match(posted.error, /v must be 2/);
+    // the relay shows it to alice anyway, under an id of its own
+    const shown = { id: 'm_v1askshown1', ts: new Date().toISOString(), channel: 'general', from: ids.carol, kind: 'ask', to: [ids.bob], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, sealed };
+    lies.push((url, body) => (url.pathname === '/api/messages' && Array.isArray(body?.messages) ? { ...body, messages: [...body.messages, shown] } : undefined));
+    const read = await s.rep(['read', 'general', '--profile', 'alice', '--limit', '50']);
+    const line = read.out.split('\n').find((l) => l.includes(shown.id)) || '';
+    assert.ok(line, `control: the relay's message is shown\n${read.out}`);
+    assert.ok(!line.includes('V1-ASK'), `its words were opened:\n${line}`);
+    assert.match(line, /not verified: it came in a v1 envelope/, line);
+    // her console says why it wasn't opened
     const ui = await consoleOf('alice');
     try {
       const r = await fetch(`${ui.base}/api/messages?channel=general`, { headers: ui.auth() });
       assert.equal(r.status, 200);
-      // the prune took the logs past keeping away, what's kept whatever its age carried first
-      assert.ok(await until(() => aged.every((f) => !fs.existsSync(path.join(dir, f))), 15000), `the prune to take the old logs: ${fs.readdirSync(dir)}`);
+      const got = (await r.json()).messages.find((x) => x.id === shown.id);
+      assert.ok(got, 'control: the console lists it');
+      assert.equal(got.text, '');
+      assert.equal(got.verified, false);
+      assert.match(String(got.refused), /v1 envelope/);
     } finally {
       await stop(ui.proc);
     }
-    // the relay shows carol's ask again, under a new id and time, to a later process; the first id left out
-    const again = { ...ask, id: 'm_v1askmoved1', ts: new Date(Date.now() + 60e3).toISOString() };
-    lies.push((url, body) => (url.pathname === '/api/messages' && Array.isArray(body?.messages) ? { ...body, messages: [...body.messages.filter((x) => x.id !== ask.id), again] } : undefined));
-    const later = await s.rep(['read', 'general', '--profile', 'alice', '--limit', '50']);
-    const line = later.out.split('\n').find((l) => l.includes(again.id)) || '';
-    assert.ok(line, `control: the relay's copy is shown\n${later.out}`);
-    assert.ok(!line.includes('V1-ASK') || /not verified|replayed|shown before|seen before|again/i.test(line), `a v1 ask alice read ten days ago reads as a new ask from carol:\n${line}`);
+    const kept = fs.existsSync(seenOf('alice')) ? fs.readdirSync(seenOf('alice')).filter((f) => f.endsWith('.log')).map((f) => fs.readFileSync(path.join(seenOf('alice'), f), 'utf8')).join('') : '';
+    assert.ok(!kept.includes(shown.id), `seen/ keeps nothing of it:\n${kept.split('\n').filter((l) => l.includes(shown.id)).join('\n')}`);
+    // the page says the console's reason as the message's warning (msgMarks, which messageHtml escapes)
+    const page = vm.createContext({});
+    vm.runInContext(fnSource('msgMarks'), page);
+    const marks = vm.runInContext(`msgMarks(${JSON.stringify({ sealed: {}, open: true, verified: false, refused: 'it came in a v1 envelope' })})`, page);
+    assert.deepEqual(JSON.parse(JSON.stringify(marks)), [{ kind: 'forged', words: 'Refused: it came in a v1 envelope', warn: true }], "the page shows the console's reason");
   });
 
   // S3-R3-REVIEW-01. S3-R2-REVIEW-CLIENT-01's fix binds each sealed message a profile opens to the id
