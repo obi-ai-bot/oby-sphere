@@ -36,15 +36,17 @@ before(async () => {
 });
 after(async () => { fn?.kill(); await fake?.close(); });
 
-test('on Vercel: the Redis store, sealed by default, the page and the docs', async () => {
-  const h = await (await fetch(at('/healthz'))).json();
-  assert.equal(h.store, 'redis');
-  assert.equal(h.sealed, true);
+test('on Vercel: the Redis store, sealed by default, the page; no code or docs served', async () => {
+  assert.deepEqual(await (await fetch(at('/healthz'))).json(), { ok: true }, 'nothing about the Sphere without a key (#193)');
+  const { sphere } = await (await fetch(at('/api/info'), { headers: { 'x-sphere-key': KEY } })).json();
+  assert.equal(sphere.store, 'redis');
+  assert.equal(sphere.policy.sealed, true);
   const page = await fetch(at('/'));
   assert.match(page.headers.get('content-type'), /text\/html/);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
-  assert.equal((await fetch(at('/rep.mjs'))).status, 200);
-  assert.equal((await fetch(at('/api.md'))).status, 200);
+  assert.equal(page.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.equal((await fetch(at('/rep.mjs'))).status, 401);
+  assert.equal((await fetch(at('/api.md'))).status, 401);
 });
 
 test('forwarded headers are trusted: HSTS over https, the public URL, rate limits by client address', async () => {
@@ -99,7 +101,9 @@ test('a start that failed on a network error is tried again, not kept until the 
     await sleep(2100);
     const again = await fetch(url('/healthz'));
     assert.equal(again.status, 200, 'the next request after the pause starts it again');
-    assert.equal((await again.json()).store, 'redis');
+    assert.deepEqual(await again.json(), { ok: true });
+    const info = await fetch(url('/api/info'), { headers: { 'x-sphere-key': KEY } });
+    assert.equal((await info.json()).sphere.store, 'redis');
   } finally {
     f.kill();
     await flaky.close();

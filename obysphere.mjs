@@ -1288,7 +1288,10 @@ async function serviceRun() {
 
 // ================================================================ status, version, doctor
 
-async function relayHealth(base) {
+// whether a Sphere answers, from /healthz, which says only that (#193: nothing about a Sphere
+// without a key). Its version, store, sealing and pause come from /api/info, with the token of a
+// profile on this machine that's a member there; a relay from before says them on /healthz too.
+async function relayHealth(base, token = null) {
   let u;
   try {
     u = new URL('/healthz', base);
@@ -1296,15 +1299,37 @@ async function relayHealth(base) {
     return { ok: false, error: 'not a link' };
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return { ok: false, error: 'not a link' };
+  const versionOf = (x) => { const v = String(x || '').replace(/^obysphere\//, ''); return /^\d{1,6}(\.\d{1,6}){0,2}$/.test(v) ? v : null; };
   try {
     const r = await fetch(u, { signal: AbortSignal.timeout(5000), redirect: 'error', headers: { 'user-agent': 'obysphere' } });
     if (!r.ok) return { ok: false, error: `HTTP ${r.status}` };
     const j = await jsonUpTo(r).catch(() => ({}));
-    const v = String(j.version || '').replace(/^obysphere\//, '');
-    return { ok: j.ok === true, version: /^\d{1,6}(\.\d{1,6}){0,2}$/.test(v) ? v : null, store: clean(j.store, 10) || null, sealed: !!j.sealed, paused: !!j.paused };
+    const h = { ok: j.ok === true, version: versionOf(j.version), store: clean(j.store, 10) || null, sealed: typeof j.sealed === 'boolean' ? j.sealed : null, paused: typeof j.paused === 'boolean' ? j.paused : null };
+    if (h.ok && token) {
+      const i = await fetch(new URL('/api/info', base), { signal: AbortSignal.timeout(5000), redirect: 'error', headers: { 'user-agent': 'obysphere', authorization: `Bearer ${token}` } })
+        .then((x) => (x.ok ? jsonUpTo(x) : null))
+        .catch(() => null);
+      const sp = i?.sphere;
+      if (sp && typeof sp === 'object') Object.assign(h, { version: versionOf(sp.version) || h.version, store: clean(sp.store, 10) || h.store, sealed: !!sp.policy?.sealed, paused: !!sp.paused });
+    }
+    return h;
   } catch (e) {
     return { ok: false, error: clean(netWhy(e), 80) };
   }
+}
+// a profile's own token, to ask its Sphere what only members learn (never printed)
+function tokenOf(name) {
+  const t = readJson(path.join(HOME, name, 'profile.json'), {}).token;
+  return typeof t === 'string' && /^tok_[A-Za-z0-9_-]{16,64}$/.test(t) ? t : null;
+}
+// the token of a profile here that's a member of the Sphere at this address, if any
+function tokenForSphere(url) {
+  let origin;
+  try { origin = new URL(url).origin; } catch { return null; }
+  for (const n of listProfiles()) {
+    try { if (new URL(publicProfile(n).sphere || '').origin === origin) return tokenOf(n); } catch {}
+  }
+  return null;
 }
 
 // your Oby against the Sphere's relay, by major.minor: 'same', 'client-older' or 'relay-older'
@@ -1332,7 +1357,7 @@ function clientVersion() {
 async function statusOf(name, client, { runningOnly = false } = {}) {
   const p = publicProfile(name);
   const port = savedPort(name);
-  const health = async () => (p.sphere ? relayHealth(p.sphere) : { ok: false, error: 'no Sphere address' });
+  const health = async () => (p.sphere ? relayHealth(p.sphere, tokenOf(name)) : { ok: false, error: 'no Sphere address' });
   const [running, relay] = runningOnly
     ? await consoleAnswers(name, port).then(async (up) => [up, up ? await health() : { ok: false, error: 'not asked: not running' }])
     : await Promise.all([consoleAnswers(name, port), health()]);
@@ -1863,11 +1888,11 @@ async function deployVercel({ project = opt.project, scope = opt.scope, sphereNa
 
     let h = { ok: false };
     for (let i = 0; i < 15 && !h.ok; i++) {
-      h = await relayHealth(url);
+      h = await relayHealth(url, tokenForSphere(url));
       if (!h.ok) await sleep(2000);
     }
     say(`\n${green('✓')} ${bold(project)} is deployed: ${cyan(url)} ${dim(`(${version})`)}`);
-    say(h.ok ? `  It answers: relay ${h.version || '?'}, ${h.store || '?'} store${h.sealed ? ', sealed' : ''}.` : `  It doesn't answer at ${url}/healthz yet: give it a minute, then obysphere server status ${project}.`);
+    say(h.ok ? `  It answers${h.version ? `: relay ${h.version}${h.store ? `, ${h.store} store` : ''}${h.sealed ? ', sealed' : ''}` : ''}.` : `  It doesn't answer at ${url}/healthz yet: give it a minute, then obysphere server status ${project}.`);
     // which key is where: the file has the ones this command set; the others were set on Vercel by hand
     const known = readJson(keysFile, {});
     if (goodKey(known, 'SPHERE_KEY') || goodKey(known, 'SPHERE_ADMIN_KEY')) say(`  Keys:    ${keysFile} ${dim('(only you can read it; never printed)')}`);
@@ -1898,14 +1923,15 @@ async function serverStatus() {
       say(`${bold(r.name)}  ${dim(`the container ${r.container}`)}\n  ${dim('○')} no address recorded: obysphere server update ${r.name} --url https://<its address>`);
       continue;
     }
-    const h = await relayHealth(r.url);
+    const h = await relayHealth(r.url, tokenForSphere(r.url));
     say(r.name === r.url ? bold(r.url) : `${bold(r.name)}  ${r.url}`);
     if (!h.ok) {
       bad++;
       say(`  ${red('✗')} doesn't answer${h.error ? ` (${h.error})` : ''}`);
       continue;
     }
-    say(`  ${green('✓')} up · relay ${h.version || '?'} · ${h.store || '?'} store${h.sealed ? ' · sealed' : ''}${h.paused ? ' · paused' : ''}${r.version ? dim(` · deployed ${r.version}${r.deployedAt ? ` on ${r.deployedAt.slice(0, 10)}` : ''}`) : ''}`);
+    // the relay's version, store and sealing only with a member's token from this machine
+    say(`  ${green('✓')} up${h.version ? ` · relay ${h.version}` : ''}${h.store ? ` · ${h.store} store` : ''}${h.sealed ? ' · sealed' : ''}${h.paused ? ' · paused' : ''}${r.version ? dim(` · deployed ${r.version}${r.deployedAt ? ` on ${r.deployedAt.slice(0, 10)}` : ''}`) : ''}`);
     if ((r.provider === 'vercel' || r.provider === 'docker') && h.version && handshake(installed, h.version) === 'relay-older') say(`  ${yellow('!')} you have ${installed}: obysphere server update ${r.name}`);
   }
   process.exitCode = bad ? 1 : 0;
@@ -2275,9 +2301,9 @@ async function dockerServerUpdate(container, rec = null) {
   }
   await docker(['rm', previous]).catch(() => warn(`${yellow('!')} the old container is still there, stopped: docker rm ${previous}`));
   record(version, new Date().toISOString());
-  const h = url ? await relayHealth(url) : { ok: false };
+  const h = url ? await relayHealth(url, tokenForSphere(url)) : { ok: false };
   say(`\n${green('✓')} ${bold(container)} runs ${cyan(ref)}${c.State?.Running ? '' : ' (it was stopped; now it runs)'}`);
-  if (h.ok) say(`  It answers: relay ${h.version || '?'}, ${h.store || '?'} store${h.sealed ? ', sealed' : ''}.`);
+  if (h.ok) say(`  It answers${h.version ? `: relay ${h.version}${h.store ? `, ${h.store} store` : ''}${h.sealed ? ', sealed' : ''}` : ''}.`);
   else say(url ? `  It doesn't answer at ${url}/healthz yet: give it a moment, then obysphere server status ${name}.` : `  Give its address once, so status can check it: obysphere server update ${name} --url https://<its address>`);
   if (!before) say(dim(`  Recorded as ${name}: obysphere server update and server status find it from now on.`));
 }

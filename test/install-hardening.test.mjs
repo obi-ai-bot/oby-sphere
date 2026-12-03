@@ -681,9 +681,9 @@ describe('the shim, the menu bar and the slug (finding 4, 9, 10, 12)', () => {
     assert.deepEqual(hits, [], "the Sphere of an Oby that isn't running isn't asked");
     const up = m.items.find((i) => i.title === 'Update to 99.0.0');
     assert.deepEqual(up.args, ['update', '--channel', 'stable']);
-    // status still asks every Sphere
+    // status still asks every Sphere: whether it's up, then, with the member's token, what it runs
     await cli(['status', '--json'], env);
-    assert.deepEqual(hits, ['/healthz']);
+    assert.deepEqual(hits, ['/healthz', '/api/info']);
   });
 
   test('a long profile name costs no time', async () => {

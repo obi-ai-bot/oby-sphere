@@ -65,7 +65,7 @@ Pin the version the person's CLI has (`obysphere version`) rather than `:latest`
 obysphere server status
 ```
 
-It checks the Sphere's `/healthz` and its version.
+It checks that the Sphere answers `/healthz` (which says only that it's up), and shows its version when the person's Oby is a member of it.
 
 ## Become its admin
 
