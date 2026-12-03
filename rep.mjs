@@ -8104,7 +8104,8 @@ const SEEN_KEEP_MS = SEAL_WINDOW_MS + 864e5; // seen/ keeps a little past the wi
 const SEEN_V1_MAX = 100000;
 const SEEN_IDS_MAX = 20000; // asks a representative remembers taking, in memory
 // what seen/shown.log keeps of the messages a profile's processes opened (shownBefore), at most: past
-// it, each sender keeps its newest, the ones that sent most giving way first
+// it, nothing more is kept there (a process remembers what it opens itself) until older lines pass
+// their time, and nothing kept is given up for what comes after
 const SHOWN_MAX = 100000;
 // a sealed message the relay says was sent this long after its sender sealed it: a copy shown as new
 // (an honest one is posted as it's sealed, seconds apart)
@@ -8238,7 +8239,10 @@ function getSec(p) {
   // member made). Each made under seen/shown.lock, so of two processes only one is first (replay()
   // makes its records under it too), and read into memory as the file grows, through a descriptor held
   // open on it, so a file put in its place is never read as it. Kept SEEN_KEEP_MS, and at most
-  // SHOWN_MAX lines: past that, each sender keeps its newest, those that sent most giving way first.
+  // SHOWN_MAX lines: past that, nothing more until lines pass their time. A line is never given up for
+  // another's: a relay that lists members of its own making, each sending a little, would otherwise
+  // push out what was kept for everyone else, and a console started again would then open another's
+  // message (and its file) under the id of one it showed.
   const shownFile = path.join(seenDir, 'shown.log');
   const shownLock = path.join(seenDir, 'shown.lock');
   const shown = new Map(); // name -> [value, when, sender]: its first line
@@ -8332,47 +8336,26 @@ function getSec(p) {
     }
   };
   // shown.log written again with what's kept (the lock held): each name's first line, younger than
-  // SEEN_KEEP_MS, and at most SHOWN_MAX, each sender its newest `level` (the most that lets them all fit)
+  // SEEN_KEEP_MS
   const rewriteShown = () => {
     if (!shownSync()) return;
     const now = Date.now();
-    let lines = [...shown].filter(([, [, at]]) => now - at <= SEEN_KEEP_MS);
-    if (lines.length > SHOWN_MAX) {
-      const per = new Map();
-      for (const [, [, , from]] of lines) per.set(from, (per.get(from) || 0) + 1);
-      const fits = (l) => [...per.values()].reduce((sum, n) => sum + Math.min(n, l), 0) <= SHOWN_MAX;
-      let lo = 0;
-      let hi = SHOWN_MAX;
-      while (lo < hi) {
-        const mid = Math.ceil((lo + hi) / 2);
-        if (fits(mid)) lo = mid;
-        else hi = mid - 1;
-      }
-      const left = new Map();
-      const kept = new Set();
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const from = lines[i][1][2];
-        if ((left.get(from) || 0) < lo) {
-          left.set(from, (left.get(from) || 0) + 1);
-          kept.add(i);
-        }
-      }
-      lines = lines.filter((_, i) => kept.has(i));
-    }
+    const lines = [...shown].filter(([, [, at]]) => now - at <= SEEN_KEEP_MS);
     const tmp = `${shownFile}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
     fs.writeFileSync(tmp, lines.map(([name, [v, at, from]]) => `${name}\t${v}\t${at}\t${from}\n`).join(''), { mode: 0o600 });
     fs.renameSync(tmp, shownFile);
     shownSync();
   };
   // what seen/ holds under a name (shown.log, or a file of replay()'s or an older rep.mjs's), else this
-  // value, kept in shown.log with its sender: null when it can't be (seen/ can't be written)
+  // value, kept in shown.log with its sender: null when it can't be (seen/ can't be written, or
+  // shown.log holds SHOWN_MAX lines: the hourly prune makes room as they pass their time)
   const firstShown = (name, value, from) =>
     underShownLock(() => {
       const had = lookAll(name);
       if (had !== null) return had ?? null;
+      if (shownAt.lines >= SHOWN_MAX) return null;
       fs.appendFileSync(shownFile, `${name}\t${value}\t${Date.now()}\t${ID.a.test(String(from)) ? from : ''}\n`, { mode: 0o600 });
       if (!shownSync()) return null;
-      if (shownAt.lines > SHOWN_MAX * 1.5) rewriteShown();
       return shown.has(name) ? shown.get(name)[0] : null;
     });
   // at most hourly, a step at a time (it never holds up the representative): what's past keeping
