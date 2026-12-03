@@ -1550,7 +1550,7 @@ async function openCmd() {
   let code;
   try {
     const r = await fetch(`http://127.0.0.1:${port}/local/open-code`, { method: 'POST', headers: { [CONSOLE_AUTH_HEADER]: secret, 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000), redirect: 'error' });
-    code = r.ok ? (await r.json()).code : null;
+    code = r.ok ? (await jsonUpTo(r, 64 * 1024)).code : null;
   } catch {}
   if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(code)) die(`${p.agent.name}'s console at ${where} made no link: it may be older than this rep.mjs (start it again).`);
   const link = `${where}#code=${code}${hash ? `&${hash}` : ''}`;
@@ -1578,7 +1578,7 @@ async function consoleProves(port, secret) {
   const nonce = randomBytes(18).toString('base64url');
   try {
     const r = await fetch(`http://127.0.0.1:${port}/console-hello?nonce=${nonce}`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
-    const proof = r.ok ? (await r.json())?.proof : null;
+    const proof = r.ok ? (await jsonUpTo(r, 64 * 1024))?.proof : null; // read with a bound: it isn't known yet who answers
     return sameSecret(proof, consoleProof(secret, nonce));
   } catch {
     return false;
@@ -10611,7 +10611,7 @@ async function notifySend(p, way, note, n, link) {
   }
   if ((NOTIFY_LOG || NOTIFY_DRY) && !here) return `recorded in the notification log, not sent (${NOTIFY_LOG ? 'OBYSPHERE_NOTIFY_LOG' : 'running under node --test'})`;
   const r = await fetch(url, { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS) });
-  await r.arrayBuffer().catch(() => {});
+  await readUpTo(r, 64 * 1024).catch(() => {});
   if (!r.ok) throw new Error(`the address answered HTTP ${r.status}`);
   return `sent (${full ? 'full text' : 'summary'}${way === 'phone' && note.type === 'waiting' ? ', high priority' : ''})`;
 }
@@ -12875,7 +12875,8 @@ function tokenChanged(p) {
 }
 // What the relay sends, read only up to the most it can be (MAX_FILE, a sealed file's size,
 // MAX_ANSWER): more is refused, whether the relay says so first (content-length) or just sends it,
-// and the rest is left unread
+// and the rest is left unread. Every other answer rep.mjs reads (a console's port, GitHub, a
+// notification's address) is read so too, with a bound of its own.
 async function readUpTo(res, max) {
   const over = () => new Error(`The Sphere sent more than the ${fmtSize(max)} it could be: it wasn't read.`);
   if (Number(res.headers.get('content-length')) > max) {
@@ -12892,8 +12893,8 @@ async function readUpTo(res, max) {
     }
   return Buffer.concat(parts, n);
 }
-async function jsonUpTo(res) {
-  return JSON.parse((await readUpTo(res, MAX_ANSWER)).toString('utf8'));
+async function jsonUpTo(res, max = MAX_ANSWER) {
+  return JSON.parse((await readUpTo(res, max)).toString('utf8'));
 }
 function client(p, tool = null) {
   const tag = tool ? { 'x-sphere-tool': tool, 'x-sphere-call': randomBytes(8).toString('hex') } : {};
@@ -13367,7 +13368,7 @@ async function checkLatestVersion(appHome, file) {
     if (test ? !isLoopback(u.hostname) || !/^https?:$/.test(u.protocol) : u.protocol !== 'https:' || u.hostname !== 'api.github.com') return;
     const r = await fetch(u, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'obysphere' }, signal: AbortSignal.timeout(10e3) });
     if (!r.ok && r.status !== 404) return; // try again at the next look
-    const tag = r.ok ? String((await r.json().catch(() => ({}))).tag_name || '') : '';
+    const tag = r.ok ? String((await jsonUpTo(r, 1024 * 1024).catch(() => ({}))).tag_name || '') : '';
     const rec = { latest: VERSION_RE.test(tag.replace(/^v/, '')) ? tag.replace(/^v/, '') : null, checkedAt: new Date().toISOString() };
     versionKnown = rec;
     if (fs.existsSync(appHome)) writeSecret(file, rec);

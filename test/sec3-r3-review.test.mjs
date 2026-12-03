@@ -68,6 +68,64 @@ async function relayOf(file, env, tmp) {
   return { base, stop: stopIt, errs: () => errs };
 }
 
+// ===== the CLI: what answers at a console's port
+
+describe("what rep.mjs reads of an answer at a console's port", () => {
+  // S3-R3-REVIEW-05. S3-R3-SWEEPS-06's fix (d53d6aa) reads every answer obysphere.mjs takes with a
+  // bound, /console-hello included (consoleAnswers), and says "no .json() is left in obysphere.mjs".
+  // rep.mjs asks the same question of the same port with its own code: `rep.mjs open` (what a desktop
+  // notification's click and the menu bar run, with --print) proves the console at the port with
+  // consoleProves, which reads /console-hello with r.json(), bounded by 3 s alone, before it knows who
+  // answers there. Whatever holds the port while the console isn't running (another program, another
+  // user's on a shared machine) makes it hold all it can send in those 3 s.
+  test("rep.mjs open reads only a little of what answers at a console's port", { timeout: 60000 }, async (tc) => {
+    const t = tempDir('sec3-r3-review-open');
+    const TOTAL = 64 * 1024 * 1024;
+    let sent = 0;
+    const chunk = Buffer.alloc(64 * 1024, 'a');
+    const fake = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"proof":"');
+      let n = 0;
+      let closed = false;
+      res.on('close', () => (closed = true));
+      const pump = () => {
+        while (!closed && n < TOTAL) {
+          n += chunk.length;
+          sent = Math.max(sent, n);
+          if (!res.write(chunk)) return res.once('drain', pump);
+        }
+        if (!closed) res.end('"}');
+      };
+      pump();
+    });
+    await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+    tc.after(async () => {
+      fake.closeAllConnections();
+      await new Promise((r) => fake.close(r));
+      t.remove();
+    });
+    const port = fake.address().port;
+    const profiles = path.join(t.dir, 'profiles');
+    const dir = path.join(profiles, 'alice');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, 'profile.json'), JSON.stringify({ profile: 'alice', sphere: 'http://127.0.0.1:9', sphereName: 'Test Sphere', token: 'tok_test_never_used', agent: { id: 'a_alice', name: 'alice', owner: 'Alice Test' } }), { mode: 0o600 });
+    // the console's secret for that port, as the console keeps it: so rep.mjs asks what answers there who it is
+    fs.writeFileSync(path.join(dir, 'console-auth.json'), JSON.stringify({ [port]: { secret: 'S'.repeat(43) } }), { mode: 0o600 });
+    const env = { PATH: process.env.PATH, HOME: t.dir, TMPDIR: os.tmpdir(), LANG: 'C', OBYSPHERE_HOME: profiles, OBYSPHERE_APP_HOME: path.join(t.dir, 'app'), OBYSPHERE_NO_UPDATE_CHECK: '1', OBYSPHERE_NOTIFY_LOG: path.join(t.dir, 'notify.log') };
+    const out = await new Promise((resolve) => {
+      const c = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'open', '--print', '--profile', 'alice', '--port', String(port)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      let text = '';
+      c.stdout.on('data', (d) => (text += d));
+      c.stderr.on('data', (d) => (text += d));
+      const timer = setTimeout(() => c.kill(), 45000);
+      c.on('close', (code) => (clearTimeout(timer), resolve({ code, text })));
+    });
+    assert.ok(sent > 0, `control: rep.mjs open asked what answers at the port (${out.text.slice(0, 300)})`);
+    assert.ok(sent <= 8 * 1048576, `rep.mjs open took ${Math.round(sent / 1048576)} MB of an answer it reads as a small JSON object`);
+  });
+});
+
 // ===== members' machines: what seen/ keeps, in a sealed Sphere whose relay turned hostile
 
 // a file sealed as rep.mjs seals one (AES-256-GCM, its key in the message): { bytes, key }
