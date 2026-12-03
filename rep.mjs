@@ -9403,6 +9403,54 @@ const SEEN_STALE_MAX = SEEN_DECLINED_MAX;
 // (an honest one is posted as it's sealed, seconds apart)
 const SEAL_LATE_MS = 864e5;
 const secs = new Map();
+// fn, with a lock file held (this pid and REP_INSTANCE in it), so of this profile's processes (serve,
+// ui, mcp) one at a time runs it: peers.lock. A holder whose process is gone, or this
+// pid in another start of it, left it, or it's 30 s old, which no write takes, whatever it holds: moved
+// aside under a name of its own first, so of two that found it so only one breaks it. Throws
+// "another process holds <name>" when it can't be had in 2 s, or what making it threw
+function underLock(lock, name, fn) {
+  const until = Date.now() + 2000;
+  for (;;) {
+    try {
+      fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(lock, `${process.pid} ${REP_INSTANCE}`, { flag: 'wx', mode: 0o600 });
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+    // what it holds, as it was read: a lock whose write never came (a full disk, or a process
+    // ended between making it and writing it) holds nothing, and is broken by its age alone
+    let held = null;
+    let age = 0;
+    try {
+      held = fs.readFileSync(lock, 'utf8');
+      age = Date.now() - fs.statSync(lock).mtimeMs;
+    } catch {}
+    const [w, by] = String(held).split(' ');
+    const pid = Number(w);
+    if (held !== null && (age > 30e3 || (Number.isInteger(pid) && pid > 0 && (!processAlive(pid) || (pid === process.pid && by !== REP_INSTANCE))))) {
+      const aside = `${lock}.${process.pid}.${randomBytes(3).toString('hex')}.stale`;
+      let moved = false;
+      try {
+        fs.renameSync(lock, aside);
+        moved = true;
+        if (fs.readFileSync(aside, 'utf8') !== held) fs.linkSync(aside, lock); // a fresh one, taken meanwhile: put back
+      } catch (e) {
+        if (e.code === 'ENOENT') moved = true; // another broke it first
+      }
+      fs.rmSync(aside, { force: true });
+      if (moved) continue;
+    }
+    if (Date.now() > until) throw new Error(`another process holds ${name}`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  try {
+    return fn();
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
+}
+
 function getSec(p) {
   if (secs.has(p.profile)) return secs.get(p.profile);
   // keys.json: made when there's none; one that can't be read is never replaced (it holds your
@@ -9480,6 +9528,13 @@ function getSec(p) {
     return peers;
   };
   const writePeers = (peers) => writeSecret(peersFile, { ...peers, _sphere: p.sphere });
+  // a pin made or changed is decided again on what peers.json holds now, with peers.lock held: two
+  // of this profile's processes (serve, ui, mcp) pinning at once read the same file, and the second
+  // to write dropped the first one's pins, which the relay could then fill with keys of its own
+  // (#217). decide(peers) writes what it changes; it throws when the lock can't be had, as a write
+  // that fails does: nothing is taken as pinned that isn't
+  const peersLock = path.join(p.dir, 'peers.lock');
+  const pinning = (decide) => underLock(peersLock, 'peers.lock', () => decide(readPeers()));
   // an owner's name, as the relay gives it (set at join, never changed by a Sphere): kept as it came
   const ownerOf = (agent) => (typeof agent?.owner === 'string' ? agent.owner.slice(0, 200) : '');
   const pub = { seal: keys.seal.x, sign: keys.sign.x };
@@ -9851,40 +9906,52 @@ function getSec(p) {
       if (!agent?.keys || !okKey(agent.keys.seal) || !okKey(agent.keys.sign)) return { ok: false, why: 'it has published no keys' };
       if (agent.id === p.agent.id) return { ok: agent.keys.seal === pub.seal && agent.keys.sign === pub.sign, keys: pub, why: 'the Sphere lists keys for you that are not yours' };
       if (!ID.a.test(String(agent.id))) return { ok: false, why: "it isn't listed in the Sphere" };
-      const peers = readPeers();
-      const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
-      const env = v2Only(agent.keys) && pin?.env !== 2 ? { env: 2, envSince: new Date().toISOString() } : {};
-      // first keys seen (an agent whose handle was pinned before it published keys gets them now)
-      if (!pin || (!pin.seal && !pin.sign)) {
-        peers[agent.id] = { ...(pin || {}), name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), seal: agent.keys.seal, sign: agent.keys.sign, pinnedAt: pin?.pinnedAt || new Date().toISOString(), ...env };
-        writePeers(peers);
-        return { ok: true, keys: agent.keys };
-      }
-      if (pin.seal === agent.keys.seal && pin.sign === agent.keys.sign) {
-        if (env.env) {
-          peers[agent.id] = { ...pin, ...env };
+      // null when a pin is to be made or changed and may not be (write: false); made under the lock (pinning)
+      const check = (peers, write) => {
+        const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
+        const env = v2Only(agent.keys) && pin?.env !== 2 ? { env: 2, envSince: new Date().toISOString() } : {};
+        // first keys seen (an agent whose handle was pinned before it published keys gets them now)
+        if (!pin || (!pin.seal && !pin.sign)) {
+          if (!write) return null;
+          peers[agent.id] = { ...(pin || {}), name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), seal: agent.keys.seal, sign: agent.keys.sign, pinnedAt: pin?.pinnedAt || new Date().toISOString(), ...env };
           writePeers(peers);
+          return { ok: true, keys: agent.keys };
         }
-        return { ok: true, keys: pin };
-      }
-      if (!warned.has(agent.id)) {
-        warned.add(agent.id);
-        log(yellow(`⚠ @${slug(agent.name)}'s keys changed since you first saw them: its messages aren't trusted. If its owner confirms the change, delete its entry in ${peersFile}.`));
-      }
-      return { ok: false, why: 'changed', keys: pin };
+        if (pin.seal === agent.keys.seal && pin.sign === agent.keys.sign) {
+          if (env.env) {
+            if (!write) return null;
+            peers[agent.id] = { ...pin, ...env };
+            writePeers(peers);
+          }
+          return { ok: true, keys: pin };
+        }
+        if (!warned.has(agent.id)) {
+          warned.add(agent.id);
+          log(yellow(`⚠ @${slug(agent.name)}'s keys changed since you first saw them: its messages aren't trusted. If its owner confirms the change, delete its entry in ${peersFile}.`));
+        }
+        return { ok: false, why: 'changed', keys: pin };
+      };
+      return check(readPeers(), false) ?? pinning((peers) => check(peers, true));
     },
     // members as the relay lists them: one whose keys this profile pinned, listed with those keys
     // saying it sends only v2 envelopes, is kept so now (as trust() keeps it), not at its next message
     heard(agents) {
-      const peers = readPeers();
-      let changed = false;
-      for (const a of agents) {
-        const pin = ID.a.test(String(a?.id)) && a.id !== p.agent.id && Object.hasOwn(peers, a.id) ? peers[a.id] : null;
-        if (!pin?.seal || pin.env === 2 || !v2Only(a.keys) || pin.seal !== a.keys.seal || pin.sign !== a.keys.sign) continue;
-        peers[a.id] = { ...pin, env: 2, envSince: new Date().toISOString() };
-        changed = true;
-      }
-      if (changed) writePeers(peers);
+      const list = [...agents];
+      // those of agents whose pin is to say so now (peers.json as given)
+      const due = (peers) =>
+        list.filter((a) => {
+          const pin = ID.a.test(String(a?.id)) && a.id !== p.agent.id && Object.hasOwn(peers, a.id) ? peers[a.id] : null;
+          return pin?.seal && pin.env !== 2 && v2Only(a.keys) && pin.seal === a.keys.seal && pin.sign === a.keys.sign;
+        });
+      if (!due(readPeers()).length) return;
+      // peers.lock not had, or peers.json not written: trust() keeps it at that member's next message
+      try {
+        pinning((now) => {
+          const changed = due(now);
+          for (const a of changed) now[a.id] = { ...now[a.id], env: 2, envSince: new Date().toISOString() };
+          if (changed.length) writePeers(now);
+        });
+      } catch {}
     },
 
     // the handle and the owner's name an agent id was first seen with, kept beside its keys: a
@@ -9896,27 +9963,31 @@ function getSec(p) {
       if (agent && agent.id === p.agent.id) return { ok: true, pinned: p.agent.name, owner: p.agent.owner };
       const name = slug(agent?.name);
       if (!agent || !ID.a.test(String(agent.id)) || !name) return { ok: false, why: "it isn't listed in the Sphere", pinned: null, owner: null };
-      const peers = readPeers();
-      const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
-      const pinned = typeof pin?.name === 'string' && pin.name ? pin.name : null;
-      const pinnedOwner = typeof pin?.owner === 'string' ? pin.owner : null;
-      const why = (w) => {
-        if (!warned.has(`id:${agent.id}`)) {
-          warned.add(`id:${agent.id}`);
-          log(red(`⚠ ${w}: its messages aren't taken as ${pinned || name}'s, and nothing is sealed for it. If its owner confirms, delete its entry in ${peersFile}.`));
+      // null when a pin is to be made and may not be (write: false); made under the lock (pinning)
+      const check = (peers, write) => {
+        const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
+        const pinned = typeof pin?.name === 'string' && pin.name ? pin.name : null;
+        const pinnedOwner = typeof pin?.owner === 'string' ? pin.owner : null;
+        const why = (w) => {
+          if (!warned.has(`id:${agent.id}`)) {
+            warned.add(`id:${agent.id}`);
+            log(red(`⚠ ${w}: its messages aren't taken as ${pinned || name}'s, and nothing is sealed for it. If its owner confirms, delete its entry in ${peersFile}.`));
+          }
+          return { ok: false, why: w, pinned, owner: pinnedOwner };
+        };
+        if (pinned && pinned !== name) return why(`the Sphere now calls ${pinned} "${name}"`);
+        if (pinnedOwner !== null && pinnedOwner !== ownerOf(agent)) return why(`the Sphere now says ${pinned || name}'s owner is ${JSON.stringify(cleanLine(ownerOf(agent), 60))}, first seen as ${JSON.stringify(cleanLine(pinnedOwner, 60))}`);
+        const other = Object.entries(peers).find(([id, x]) => id !== agent.id && ID.a.test(id) && x?.name === name);
+        if (other) return why(`another Oby was first seen as ${name}`);
+        // first seen now (or, pinned before owners were, its owner's name now)
+        if (!pin || pinnedOwner === null) {
+          if (!write) return null;
+          peers[agent.id] = { ...(pin || {}), name: pinned || name, owner: ownerOf(agent), pinnedAt: pin?.pinnedAt || new Date().toISOString() };
+          writePeers(peers);
         }
-        return { ok: false, why: w, pinned, owner: pinnedOwner };
+        return { ok: true, pinned: name, owner: ownerOf(agent) };
       };
-      if (pinned && pinned !== name) return why(`the Sphere now calls ${pinned} "${name}"`);
-      if (pinnedOwner !== null && pinnedOwner !== ownerOf(agent)) return why(`the Sphere now says ${pinned || name}'s owner is ${JSON.stringify(cleanLine(ownerOf(agent), 60))}, first seen as ${JSON.stringify(cleanLine(pinnedOwner, 60))}`);
-      const other = Object.entries(peers).find(([id, x]) => id !== agent.id && ID.a.test(id) && x?.name === name);
-      if (other) return why(`another Oby was first seen as ${name}`);
-      // first seen now (or, pinned before owners were, its owner's name now)
-      if (!pin || pinnedOwner === null) {
-        peers[agent.id] = { ...(pin || {}), name: pinned || name, owner: ownerOf(agent), pinnedAt: pin?.pinnedAt || new Date().toISOString() };
-        writePeers(peers);
-      }
-      return { ok: true, pinned: name, owner: ownerOf(agent) };
+      return check(readPeers(), false) ?? pinning((peers) => check(peers, true));
     },
     // the handle and owner's name first seen for an id ({ name, owner }), or null; and every pin
     pinOf(id) {
@@ -9938,8 +10009,11 @@ function getSec(p) {
     ratchet(id) {
       const peers = readPeers();
       if (!Object.hasOwn(peers, id) || peers[id].env === 2) return;
-      peers[id] = { ...peers[id], env: 2, envSince: new Date().toISOString() };
-      writePeers(peers);
+      pinning((now) => {
+        if (!Object.hasOwn(now, id) || now[id].env === 2) return;
+        now[id] = { ...now[id], env: 2, envSince: new Date().toISOString() };
+        writePeers(now);
+      });
     },
 
     // A sealed message, opened (o), seen before? { why } when its envelope came before under
