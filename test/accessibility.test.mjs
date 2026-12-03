@@ -308,10 +308,10 @@ describe('live updates', () => {
     // the map's name, and its window (Live, Today, 7 days) as a named radio group, in its head
     assert.match(fn('mapHead'), /<span id="map-title">Map<\/span>\$\{ctlSegmented\(\{ id: 'map-window', value: mapWindow, options: MAP_WINDOWS, label: 'What the map shows'/);
     assert.match(ov, /<div class="panel-head" id="map-head">\$\{mapHead\(\)\}<\/div><div class="topo" id="topo" role="group" aria-labelledby="map-title">/);
-    assert.match(fn('buildTopo'), /<svg class="edges" id="edges" aria-hidden="true">/);
+    assert.match(fn('buildTopo'), /<svg class="edges" id="edges" aria-hidden="true" data-leave>/);
     assert.match(fn('buildTopo'), /id="nodes" role="list"/);
     // the arrows are drawn, and said by their numbers: buttons, in a named list (test/map.test.mjs)
-    assert.match(fn('buildTopo'), /<div id="topo-links" class="topo-links" role="list"><\/div>/);
+    assert.match(fn('buildTopo'), /<div id="topo-links" class="topo-links" role="list" data-leave><\/div>/);
     assert.match(fn('updateTopo'), /<button type="button" class="topo-count \$\{a\.cls\}"[^`]*aria-label="\$\{esc\(words\)\}\. Show them">/);
     assert.match(fn('updateTopo'), /<div class="node is-\$\{st\.st\}[^"]*" data-key="\$\{esc\(a\.id\)\}" role="listitem" aria-labelledby="node-n-\$\{esc\(a\.id\)\}"/);
     // the log: a named log that keyboard users can scroll; its rows aren't read one by one
@@ -682,7 +682,7 @@ describe('the markup, rendered', () => {
     const els = {};
     const el = (k) => (els[k] ||= { innerHTML: '', setAttribute() {} });
     const html = render(['updateTopo', 'mapRing', 'mapFit'], '(updateTopo(), EL("#nodes").innerHTML)', {
-      EL: el, $: el, a11yDraw: (e, h) => { e.innerHTML = h; return true; }, document: { getElementById: () => ({ clientWidth: 600, clientHeight: 360, classList: { toggle() {} }, style: { setProperty() {} } }) }, S: { byId: new Map() },
+      EL: el, $: el, a11yDraw: (e, h) => { e.innerHTML = h; return true; }, topoShape: '', document: { getElementById: () => ({ clientWidth: 600, clientHeight: 360, classList: { toggle() {} }, style: { setProperty() {} } }) }, S: { byId: new Map() },
       members: () => [{ id: 'a_bob', name: 'bob', owner: 'Bob Test', about: 'the mobile app', online: true }],
       isMe: () => false, ownerName: (a) => a.owner, obyOf: (a) => `${a.owner}’s Oby`, mapWindow: 'today',
       spansIn: () => [], mapLinks: () => [], mapState: () => ({ st: 'online', words: 'Online' }),
