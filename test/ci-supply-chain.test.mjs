@@ -46,11 +46,24 @@ test("a release isn't made when the marketplace entry names another tag", { skip
   assert.match(step.name, /marketplace/);
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.TMPDIR || '/tmp'), 'obysphere-ci-release-'));
   try {
+    // the release's checkout: the whole history with its tags (fetch-depth: 0), v0.6.1 the last
+    // release and v0.7.0-rc.1 a pre-release after it
+    const env = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: path.dirname(dir) };
+    const git = (...args) => {
+      const r = spawnSync('git', ['-c', 'user.name=Alice Test', '-c', 'user.email=alice@example.test', ...args], { cwd: dir, env, encoding: 'utf8' });
+      assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+    };
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'the last release');
+    git('tag', 'v0.6.1');
+    git('commit', '-q', '--allow-empty', '-m', 'the pre-release');
+    git('tag', 'v0.7.0-rc.1');
     const run = (tag, version, ref) => {
       fs.mkdirSync(path.join(dir, '.claude-plugin'), { recursive: true });
       fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version }));
       fs.writeFileSync(path.join(dir, '.claude-plugin', 'marketplace.json'), JSON.stringify({ plugins: [{ name: 'obysphere', source: { source: 'git-subdir', url: 'https://github.com/obi-ai-bot/oby-sphere.git', path: 'plugins/obysphere', ref } }] }));
-      return spawnSync('bash', ['-c', step.run], { cwd: dir, env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, GITHUB_REF_NAME: tag }, encoding: 'utf8' });
+      // as GitHub runs a step's script
+      return spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], { cwd: dir, env: { ...env, GITHUB_REF_NAME: tag }, encoding: 'utf8' });
     };
     assert.equal(run('v0.7.0', '0.7.0', 'v0.7.0').status, 0, 'the tag, package.json and the entry agree');
     const stale = run('v0.7.0', '0.7.0', 'v0.6.1');
@@ -59,6 +72,9 @@ test("a release isn't made when the marketplace entry names another tag", { skip
     assert.notEqual(run('v0.7.0', '0.6.1', 'v0.7.0').status, 0, 'package.json not bumped');
     assert.equal(run('v0.7.0-rc.1', '0.7.0-rc.1', 'v0.6.1').status, 0, 'a pre-release leaves the plugin on the last release');
     assert.notEqual(run('v0.7.0-rc.1', '0.7.0-rc.1', 'v0.7.0-rc.1').status, 0, 'and never takes it there');
+    assert.notEqual(run('v0.7.0-rc.1', '0.7.0-rc.1', 'main').status, 0, 'nor to a branch');
+    // Claude Code reads the entry from main: until 0.7.0 ships, its tag isn't there to fetch
+    assert.notEqual(run('v0.7.0-rc.1', '0.7.0-rc.1', 'v0.7.0').status, 0, 'nor to the release it leads up to, which has no tag yet');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

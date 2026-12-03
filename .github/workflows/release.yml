@@ -45,10 +45,15 @@ jobs:
             exit 1
           fi
           # the marketplace takes the plugin from a release's tag: this one, or for a pre-release
-          # (0.4.0-rc.1), still the last release
+          # (0.4.0-rc.1), still the last release, whose tag is here (the checkout has every tag);
+          # never the release it leads up to, which has no tag yet
           ref="$(node -p "require('./.claude-plugin/marketplace.json').plugins[0].source.ref")"
           case "$version" in
-            *-*) case "$ref" in "$GITHUB_REF_NAME"|*-*|'') ok=no ;; *) ok=yes ;; esac ;;
+            *-*) case "$ref" in
+                   *-*) ok=no ;;
+                   v[0-9]*.[0-9]*.[0-9]*) if git rev-parse -q --verify "refs/tags/$ref" >/dev/null; then ok=yes; else ok=no; fi ;;
+                   *) ok=no ;;
+                 esac ;;
             *) if [ "$ref" = "$GITHUB_REF_NAME" ]; then ok=yes; else ok=no; fi ;;
           esac
           if [ "$ok" != yes ]; then
