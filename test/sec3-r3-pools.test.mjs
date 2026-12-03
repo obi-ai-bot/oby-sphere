@@ -148,7 +148,11 @@ function rawStream(port, headers, query = '') {
 // same 256: the join key from 8 addresses (IPv6 /64s behind a trusted proxy) holds them all, and an
 // admin who opens the Sphere's page with the admin key gets no live stream (429) for as long as they
 // are held, which is as long as the holder likes on a relay with no stream time limit.
-describe("the join key's viewer streams don't keep an admin off the live stream", () => {
+//
+// Since the join key only joins (#193), it opens no stream at all (403 join_key_only), so there are
+// no join-key streams left to crowd out the admin key's: what this checks now is that the join key is
+// refused a stream from every address it tries, and that the admin key's stream still opens.
+describe("the join key doesn't keep an admin off the live stream", () => {
   const procs = new Set();
   let R;
   before(async () => {
@@ -157,19 +161,21 @@ describe("the join key's viewer streams don't keep an admin off the live stream"
   after(() => [...procs].forEach((p) => p.kill()));
 
   // S3-R3-POOLS-04
-  test('the admin key opens a live stream while the join key, from many addresses, holds every viewer stream it may', { timeout: 60000 }, async () => {
+  test('the join key, from many addresses, opens no live stream, and the admin key opens one', { timeout: 60000 }, async () => {
     const held = [];
     try {
+      const one = await call(R.base, 'GET', '/api/stream', { key: KEY, headers: { 'x-forwarded-for': '2001:db8:1:ff::1' } });
+      assert.deepEqual([one.status, one.code], [403, 'join_key_only'], 'the join key opens no stream');
       for (let a = 0; a < 8; a++)
         for (let i = 0; i < 32; i++) {
           const s = rawStream(R.port, { 'x-sphere-key': KEY, 'x-forwarded-for': `2001:db8:1:${a}::1` });
           held.push(s);
         }
       const statuses = await Promise.all(held.map((s) => s.ready));
-      assert.equal(statuses.filter((x) => x === 200).length, 256, 'the join key held 256 viewer streams');
+      assert.deepEqual([...new Set(statuses)], [403], `the join key's streams, from 8 addresses: ${statuses.filter((x) => x !== 403).length} not refused`);
       const admin = rawStream(R.port, { 'x-admin-key': ADMIN, 'x-forwarded-for': '198.51.100.7' });
       held.push(admin);
-      assert.equal(await admin.ready, 200, "the admin's stream, while the join key holds 256 from 8 addresses");
+      assert.equal(await admin.ready, 200, "the admin's stream, after the join key asked for 256 from 8 addresses");
     } finally {
       for (const s of held) s.close();
     }

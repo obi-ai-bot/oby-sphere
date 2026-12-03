@@ -151,7 +151,7 @@ describe('GitHub: settings, pull request tools, and approvals that wait for you'
     }
     const prof = path.join(home, 'bob', 'profile.json');
     fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
-    const { agents } = await call('GET', '/api/agents', { key: KEY });
+    const { agents } = await call('GET', '/api/agents', { tok: token('alice') });
     ids = Object.fromEntries(agents.map((a) => [a.name, a.id]));
     const uiPort = await freePort();
     uiBase = `http://127.0.0.1:${uiPort}`;

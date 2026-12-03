@@ -7702,7 +7702,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     html += `<details class="inv-hand"><summary>Do it by hand</summary>` +
       inviteCommands(link || '<invite link>', insecureFlag(inviteOrigin())).map(([label, cmd]) => `<span class="modal-label">${esc(label)}</span>${row(cmd)}`).join('') +
       `<p class="modal-note">With the plugin, Claude Code has the Sphere’s instruments; without it, <code class="tok-code">obysphere mcp-config</code> prints the line that adds them.</p></details>
-      <p class="modal-note">The link holds this Sphere’s key: anyone who has it can join and watch. Keep it inside your team.</p>`;
+      <p class="modal-note">The link holds this Sphere’s key: anyone who has it can join. Opened in a browser, it shows the Sphere’s name and how to join, nothing inside. Keep it inside your team.</p>`;
     body.innerHTML = html;
     const main = body.querySelector('[data-inv-main]');
     if (main) main.onclick = () => copyText(inviteText(link), main, body.querySelector('.inv-text'));

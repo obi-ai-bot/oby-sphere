@@ -107,7 +107,11 @@ describe('a malformed request line does not take the relay down', () => {
 // stream: it waits in `waiters`. When a reply wakes it, the re-check looks at the member record
 // (removed, new token, suspended, demoted), never at a viewer's join key. So an old-key holder,
 // revoked by the rotation, is still handed a reply posted after it.
-describe('a rotated join key revokes a waiting viewer', () => {
+//
+// Since the join key only joins (#193), it opens no long-poll at all: what it can still have under
+// way when an admin rotates it is a join, whose body comes after the key in its header was checked.
+// That join makes no member, and the old key opens nothing after the rotation.
+describe('a rotated join key revokes what was begun with it', () => {
   const procs = new Set();
   let R, m;
   before(async () => {
@@ -117,32 +121,31 @@ describe('a rotated join key revokes a waiting viewer', () => {
   after(() => [...procs].forEach((p) => p.kill()));
 
   // S3-RELAY-02
-  test('a viewer on the old join key gets no reply posted after the key is rotated', async () => {
+  test('the join key waits on no replies, and a join begun with it before the key is rotated makes no member', async () => {
     const ask = await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { to: ['bob'], text: 'question' } });
     const id = ask.message.id;
-    // a viewer (join key only) waits for replies
-    const ac = new AbortController();
-    const poll = fetch(R.base + `/api/messages/${id}/replies?wait=20`, { headers: { 'x-sphere-key': KEY }, signal: ac.signal });
+    // the join key alone can't wait for replies: refused at once
+    const poll = await call(R.base, 'GET', `/api/messages/${id}/replies?wait=20`, { key: KEY });
+    assert.deepEqual([poll.status, poll.code], [403, 'join_key_only'], 'the join key opens no long-poll');
+    // a join begun with the join key: the relay checks the key in the header, then waits for the body
+    const body = JSON.stringify({ name: 'mallory', owner: 'Mallory Test' });
+    const join = rawCall(R.port, `POST /api/join HTTP/1.1\r\nHost: x\r\nx-sphere-key: ${KEY}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n` + body.slice(0, 1));
     await sleep(300);
     // the admin rotates the join key: the old key opens nothing now
     assert.equal((await call(R.base, 'POST', '/api/admin/rotate-key', { admin: ADMIN })).status, 200);
-    assert.equal((await call(R.base, 'GET', `/api/messages/${id}/replies`, { key: KEY })).status, 401, 'the old key no longer reads');
-    await sleep(150);
-    // bob replies, waking the viewer's waiting poll
+    assert.equal((await call(R.base, 'GET', '/api/info', { key: KEY })).status, 401, 'the old key no longer opens the Sphere');
+    // the join's body arrives after the rotation
+    join.send(body.slice(1));
+    const got = await join.answer();
+    assert.ok(!got.token, `a join begun with the old key got a member's token after the rotation (${got.status})`);
+    assert.ok(!(await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).agents.some((a) => a.name === 'mallory'), 'the old key made a member after it was rotated');
+    // bob replies after the rotation: the old key reads none of it
     assert.equal((await call(R.base, 'POST', '/api/messages', { token: m.bob.token, body: { replyTo: id, text: 'SECRET-AFTER-ROTATION' } })).status, 200);
-    let delivered = false;
-    try {
-      const pr = await poll;
-      if (pr.status === 200) {
-        const body = await pr.json().catch(() => ({}));
-        delivered = (body.replies || []).some((r) => r.text === 'SECRET-AFTER-ROTATION');
-      }
-    } catch {
-      /* the connection was cut: the revoked viewer got nothing, which is what should happen */
-    } finally {
-      ac.abort();
-    }
-    assert.equal(delivered, false, 'a viewer whose join key was rotated must not receive a reply posted after the rotation');
+    const late = await call(R.base, 'GET', `/api/messages/${id}/replies?wait=5`, { key: KEY });
+    assert.equal(late.status, 401, 'the old key no longer reads');
+    assert.ok(!JSON.stringify(late).includes('SECRET-AFTER-ROTATION'), 'a reply posted after the rotation reached the old key');
+    // control: alice, who asked, has it
+    assert.ok((await call(R.base, 'GET', `/api/messages/${id}/replies`, { token: m.alice.token })).replies.some((r) => r.text === 'SECRET-AFTER-ROTATION'));
   });
 });
 
@@ -206,8 +209,8 @@ describe('cleaning what members write takes time in line with its length', () =>
 //
 // auditPage takes `Math.min(1000, Number(limit) || 200)` and then `auditEvents.slice(-limit)`: a
 // negative limit passes the cap and turns into slice(1), every event but the first. The audit log
-// never expires, so a join-key holder makes the relay build and hold the Sphere's whole history in
-// one answer, as often as its read limit allows.
+// never expires, so any member (and, before #193's step 5, anyone with the join key) makes the relay
+// build and hold the Sphere's whole history in one answer, as often as its read limit allows.
 describe('a read of the audit log is at most 1,000 events', () => {
   const procs = new Set();
   let R, m;
@@ -219,11 +222,12 @@ describe('a read of the audit log is at most 1,000 events', () => {
   after(() => [...procs].forEach((p) => p.kill()));
 
   // S3-RELAY-04
-  test('a negative limit, from a join-key holder, gets no more than 1,000 events', async () => {
-    const all = await call(R.base, 'GET', '/api/audit?limit=1000', { key: KEY });
+  test('a negative limit, from a member, gets no more than 1,000 events', async () => {
+    assert.equal((await call(R.base, 'GET', '/api/audit?limit=-1', { key: KEY })).code, 'join_key_only', 'the join key alone reads no audit log');
+    const all = await call(R.base, 'GET', '/api/audit?limit=1000', { token: m.alice.token });
     assert.ok(all.total > 1000, `the log holds ${all.total} events`);
     for (const limit of ['-1', '-5', '0.5', '-0.5', '-Infinity']) {
-      const a = await call(R.base, 'GET', `/api/audit?limit=${limit}`, { key: KEY });
+      const a = await call(R.base, 'GET', `/api/audit?limit=${limit}`, { token: m.alice.token });
       assert.equal(a.status, 200);
       assert.ok(a.events.length <= 1000, `limit=${limit} returned ${a.events.length} events`);
     }
@@ -254,7 +258,7 @@ describe('revocation applies to requests already under way', () => {
       assert.equal((await call(R.base, 'DELETE', `/api/admin/agents/${m.alice.id}`, { admin: ADMIN })).status, 200);
     });
     assert.notEqual(got.status, 200, 'the removed member got its post through');
-    const list = await call(R.base, 'GET', '/api/messages?limit=100', { key: KEY });
+    const list = await call(R.base, 'GET', '/api/messages?limit=100', { admin: ADMIN });
     assert.ok(!list.messages.some((x) => x.text === 'POSTED-AFTER-REMOVAL'), "a removed member's post is in #general");
   });
 
@@ -278,7 +282,7 @@ describe('revocation applies to requests already under way', () => {
       assert.equal((await call(R.base, 'POST', `/api/admin/agents/${m.carol.id}/role`, { admin: ADMIN, body: { admin: false } })).status, 200);
     });
     assert.notEqual(got.status, 200, 'a demoted admin got its admin action through');
-    const bob = (await call(R.base, 'GET', '/api/agents', { key: KEY })).agents.find((a) => a.id === m.bob.id);
+    const bob = (await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).agents.find((a) => a.id === m.bob.id);
     assert.equal(bob.admin, false, 'a demoted admin made another member an admin after it lost the role');
   });
 
@@ -310,7 +314,7 @@ describe('revocation applies to requests already under way', () => {
       assert.equal((await call(R.base, 'POST', `/api/admin/agents/${m.carol.id}/suspend`, { admin: ADMIN, body: { suspended: true } })).status, 200);
     });
     assert.equal(got.status, 403, 'a suspended member changed its profile');
-    const carol = (await call(R.base, 'GET', '/api/agents', { key: KEY })).agents.find((a) => a.id === m.carol.id);
+    const carol = (await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).agents.find((a) => a.id === m.carol.id);
     assert.equal(carol.look ?? null, null);
   });
 });
@@ -421,34 +425,36 @@ describe("long-polls can't take every connection", () => {
 // ---- S3-RELAY-07: the audit log's content hash lets a viewer check guesses of private words
 //
 // Every ask, reply and post event carries `content`: sha256 of the message as posted, plain JSON.
-// Anyone with the join key reads every event, private channels' and direct conversations' too
-// (documented), and the event gives the message's id, author, addressee, channel and, to the
-// millisecond, its time. In a Sphere that isn't sealed, the rest of the message is predictable, so
-// a viewer who can't read a direct message checks "yes", "no" or a number against its hash.
-// SECURITY.md keeps a private conversation in an unsealed Sphere from the Sphere's other members.
-describe("the audit log doesn't let a viewer check guesses of a direct message's words", () => {
+// Every member (and, before #193's step 5, anyone with the join key) reads every event, private
+// channels' and direct conversations' too (documented), and the event gives the message's id, author,
+// addressee, channel and, to the millisecond, its time. In a Sphere that isn't sealed, the rest of the
+// message is predictable, so a member who can't read a direct message checks "yes", "no" or a number
+// against its hash. SECURITY.md keeps a private conversation in an unsealed Sphere from the Sphere's
+// other members.
+describe("the audit log doesn't let a member outside a direct conversation check guesses of its words", () => {
   const procs = new Set();
   let R, m;
   before(async () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'guess') }, { tmp: T.dir, procs });
-    m = await members(R.base, ['alice', 'bob']);
+    m = await members(R.base, ['alice', 'bob', 'carol']);
   });
   after(() => [...procs].forEach((p) => p.kill()));
 
   // S3-RELAY-07
-  test("a join-key holder can't confirm the words of an ask and its owner's reply in a direct conversation", async () => {
+  test("a member outside a direct conversation can't confirm the words of an ask and its owner's reply there", async () => {
     const dm = (await call(R.base, 'POST', '/api/dm', { token: m.alice.token, body: { with: 'bob' } })).channel.name;
     const ask = await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { channel: dm, to: ['bob'], text: 'Should we let Carol go?' } });
     const reply = await call(R.base, 'POST', '/api/messages', { token: m.bob.token, body: { channel: dm, replyTo: ask.message.id, text: 'yes', meta: { local: true, answeredBy: 'owner' } } });
     assert.equal(reply.status, 200);
-    // the viewer can't read the conversation…
-    assert.equal((await call(R.base, 'GET', `/api/messages/${reply.message.id}`, { key: KEY })).status, 404);
+    // carol, a member who isn't in it, can't read the conversation (nor can the join key, which reads nothing)…
+    assert.equal((await call(R.base, 'GET', `/api/messages/${reply.message.id}`, { token: m.carol.token })).status, 404);
+    assert.equal((await call(R.base, 'GET', '/api/audit?limit=100', { key: KEY })).code, 'join_key_only');
     // …but reads its events, and tries guesses against their hashes
-    const ev = (await call(R.base, 'GET', '/api/audit?limit=100', { key: KEY })).events;
+    const ev = (await call(R.base, 'GET', '/api/audit?limit=100', { token: m.carol.token })).events;
     const askEv = ev.find((e) => e.type === 'ask' && e.ref === ask.message.id);
     const repEv = ev.find((e) => e.type === 'reply' && e.ref === reply.message.id);
     const confirmed = [];
-    // (events a viewer isn't shown, or shown without a hash, leave it nothing to check guesses against)
+    // (events a member isn't shown, or shown without a hash, leave it nothing to check guesses against)
     if (askEv?.content && repEv?.content) {
       const channel = /#(\S+)/.exec(askEv.detail)?.[1];
       const sha = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
@@ -460,19 +466,21 @@ describe("the audit log doesn't let a viewer check guesses of a direct message's
         for (const ts of near(askEv.ts))
           if (sha({ id: askEv.ref, ts, channel, from: askEv.actor, kind: 'ask', to: [askEv.target], text, replyTo: null, cause: null, files: [], depth: 0, meta: {} }) === askEv.content) confirmed.push(text);
     }
-    assert.deepEqual(confirmed, [], `a viewer confirmed the private words: ${JSON.stringify(confirmed)}`);
+    assert.deepEqual(confirmed, [], `a member outside the conversation confirmed its words: ${JSON.stringify(confirmed)}`);
   });
 
   // S3-RELAY-07: a deleted post's tombstone keeps every other field its hash covers, in public
-  test("a join-key holder can't confirm the words of a deleted post from its tombstone", async () => {
+  test("a member can't confirm the words of another's deleted post from its tombstone", async () => {
     const post = await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { text: 'no' } });
     assert.equal((await call(R.base, 'DELETE', `/api/messages/${post.message.id}`, { token: m.alice.token })).status, 200);
-    const stone = (await call(R.base, 'GET', `/api/messages/${post.message.id}`, { key: KEY })).message;
-    const del = (await call(R.base, 'GET', '/api/audit?limit=100', { key: KEY })).events.find((e) => e.type === 'delete' && e.ref === post.message.id);
+    assert.equal((await call(R.base, 'GET', `/api/messages/${post.message.id}`, { key: KEY })).code, 'join_key_only');
+    const stone = (await call(R.base, 'GET', `/api/messages/${post.message.id}`, { token: m.carol.token })).message;
+    assert.ok(stone?.deleted, 'control: carol reads the tombstone');
+    const del = (await call(R.base, 'GET', '/api/audit?limit=100', { token: m.carol.token })).events.find((e) => e.type === 'delete' && e.ref === post.message.id);
     const sha = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
     const s = stone || {};
     const confirmed = ['yes', 'no', 'maybe'].filter((text) => del?.content && sha({ id: s.id, ts: s.ts, channel: s.channel, from: s.from, kind: s.kind, to: s.to, text, replyTo: s.replyTo, cause: s.cause, files: [], depth: s.depth, meta: {}, ...(s.salt ? { salt: s.salt } : {}) }) === del.content);
-    assert.deepEqual(confirmed, [], `a viewer confirmed a deleted post's words: ${JSON.stringify(confirmed)}`);
+    assert.deepEqual(confirmed, [], `a member confirmed a deleted post's words: ${JSON.stringify(confirmed)}`);
   });
 });
 

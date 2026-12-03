@@ -84,7 +84,11 @@ async function relayOf(file, env, tmp) {
   }
   return h;
 }
-const viewerStatus = async (base, key) => (await call(base, 'GET', '/api/agents', { key })).status;
+// whether a key opens the Sphere, on the current relay: its front door (/api/info) answers it; the join
+// key reads nothing else
+const opens = async (base, key) => (await call(base, 'GET', '/api/info', { key })).status;
+// who the current relay has as members, as the admin key reads them
+const names = async (base) => (await call(base, 'GET', '/api/agents', { admin: ADMIN })).agents.map((a) => a.name);
 
 // ===== the join key across relays of different versions on one store
 
@@ -108,7 +112,7 @@ describe('a join key replaced stays replaced, whatever else runs on the same sto
     // the join key leaked: an admin rotates it
     const rotated = await call(now.base, 'POST', '/api/admin/rotate-key', { admin: ADMIN });
     assert.equal(rotated.status, 200);
-    assert.equal(await viewerStatus(now.base, KEY), 401, 'the leaked key is out');
+    assert.equal(await opens(now.base, KEY), 401, 'the leaked key is out');
     // a request reaches the 0.3 deployment: it starts
     const again = await relayOf(old, env, t.dir);
     assert.ok(again.up, again.errs());
@@ -116,11 +120,10 @@ describe('a join key replaced stays replaced, whatever else runs on the same sto
     // the Sphere goes on: someone invited with the new key joins (a write, which reads the log whole;
     // without one, the current relay reads it whole within five minutes anyway)
     assert.equal((await call(now.base, 'POST', '/api/join', { key: rotated.key, body: { name: 'alice', owner: 'Alice Test' } })).status, 200, 'an invitee joins with the new key');
-    assert.equal(await viewerStatus(now.base, KEY), 401, 'the key an admin rotated out works again');
-    assert.equal(await viewerStatus(now.base, rotated.key), 200, "the admin's new key no longer works");
+    assert.equal(await opens(now.base, KEY), 401, 'the key an admin rotated out works again');
+    assert.equal(await opens(now.base, rotated.key), 200, "the admin's new key no longer works");
     await call(now.base, 'POST', '/api/join', { key: KEY, body: { name: 'mallory', owner: 'Mallory Test' } });
-    const joined = (await call(now.base, 'GET', '/api/agents', { key: rotated.key })).agents?.some((a) => a.name === 'mallory');
-    assert.ok(!joined, 'someone joined with the rotated key');
+    assert.ok(!(await names(now.base)).includes('mallory'), 'someone joined with the rotated key');
   });
 
   // S3-R2-VERSIONS-01, once the wait after the update is over (SPHERE_COMPACT_WAIT_MS, an hour; here
@@ -149,9 +152,9 @@ describe('a join key replaced stays replaced, whatever else runs on the same sto
     const joined = again.up ? (await call(again.base, 'POST', '/api/join', { key: KEY, body: { name: 'mallory', owner: 'Mallory Test' } })).status : null;
     await again.stop();
     assert.notEqual(joined, 200, 'a join with the rotated key, through the 0.3 deployment');
-    assert.equal(await viewerStatus(now.base, KEY), 401, 'the key an admin rotated out works again');
-    assert.equal(await viewerStatus(now.base, rotated.key), 200, "the admin's new key no longer works");
-    assert.ok(!(await call(now.base, 'GET', '/api/agents', { key: rotated.key })).agents?.some((a) => a.name === 'mallory'), 'someone joined with the rotated key');
+    assert.equal(await opens(now.base, KEY), 401, 'the key an admin rotated out works again');
+    assert.equal(await opens(now.base, rotated.key), 200, "the admin's new key no longer works");
+    assert.ok(!(await names(now.base)).includes('mallory'), 'someone joined with the rotated key');
   });
 
   // S3-R2-VERSIONS-02. The operator replaces the join key in Vercel's environment (SPHERE_KEY) and
@@ -166,13 +169,13 @@ describe('a join key replaced stays replaced, whatever else runs on the same sto
     const first = await relay(env, { tmp: t.dir, procs }); // deployment 1, SPHERE_KEY = KEY
     await first.stop();
     const now = await relay({ ...env, SPHERE_KEY: NEW }, { tmp: t.dir, procs }); // deployment 2: the operator's new value
-    assert.equal(await viewerStatus(now.base, NEW), 200);
-    assert.equal(await viewerStatus(now.base, KEY), 401, 'the earlier key is out');
+    assert.equal(await opens(now.base, NEW), 200);
+    assert.equal(await opens(now.base, KEY), 401, 'the earlier key is out');
     // a request reaches deployment 1, which still has the earlier value: it starts
     const old = await relay(env, { tmp: t.dir, procs });
     await old.stop();
-    assert.equal(await viewerStatus(now.base, KEY), 401, 'the key the operator replaced works again');
-    assert.equal(await viewerStatus(now.base, NEW), 200, "the operator's new key no longer works");
+    assert.equal(await opens(now.base, KEY), 401, 'the key the operator replaced works again');
+    assert.equal(await opens(now.base, NEW), 200, "the operator's new key no longer works");
   });
 });
 
@@ -296,7 +299,7 @@ describe('GitHub: an approval or a merge covers the pull request as your Oby rea
     }
     const prof = path.join(home, 'bob', 'profile.json');
     fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
-    ids = Object.fromEntries((await api('GET', '/api/agents', { key: KEY })).agents.map((a) => [a.name, a.id]));
+    ids = Object.fromEntries((await api('GET', '/api/agents', { tok: token('alice') })).agents.map((a) => [a.name, a.id]));
     const uiPort = await free();
     uiBase = `http://127.0.0.1:${uiPort}`;
     ps.push(spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'ui', '--profile', 'bob', '--port', String(uiPort)], { env: env(), stdio: 'ignore' }));

@@ -19,6 +19,7 @@ import { consoleAuth } from './console-auth-helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KEY = 'join-key-onboard-0123456789abcdef';
+const ADMIN = 'admin-key-onboard-0123456789abcdef';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // a free port, never the demo's (4848-4850)
 const freePort = async () => {
@@ -37,7 +38,7 @@ async function startRelay(dir) {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const p = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--port', String(port), '--host', '127.0.0.1', '--data', dir], {
-    env: { ...process.env, SPHERE_KEY: KEY, SPHERE_ADMIN_KEY: 'admin-key-onboard-0123456789abcdef', SPHERE_SEALED: '0', SPHERE_STORE: 'fs', SPHERE_WRITES_PER_MIN: '100000' },
+    env: { ...process.env, SPHERE_KEY: KEY, SPHERE_ADMIN_KEY: ADMIN, SPHERE_SEALED: '0', SPHERE_STORE: 'fs', SPHERE_WRITES_PER_MIN: '100000' },
     stdio: 'ignore',
   });
   for (let i = 0; i < 80; i++) {
@@ -86,7 +87,7 @@ describe('join --look, and the look a profile keeps', () => {
   const work = (n) => { const d = path.join(tmp, 'work', n); fs.mkdirSync(d, { recursive: true }); return d; };
   const join = (r, name, owner, ...more) => rep(['join', `${r.base}/#key=${KEY}`, '--name', name, '--owner', owner, '--cwd', work(name), ...more]);
   const profile = (name) => JSON.parse(fs.readFileSync(path.join(home, name, 'profile.json'), 'utf8'));
-  const agents = async (r) => (await (await fetch(r.base + '/api/agents', { headers: { 'x-sphere-key': KEY } })).json()).agents;
+  const agents = async (r) => (await (await fetch(r.base + '/api/agents', { headers: { 'x-admin-key': ADMIN } })).json()).agents;
   const lookOn = async (r, name) => (await agents(r)).find((a) => a.name === name)?.look;
 
   before(async () => {

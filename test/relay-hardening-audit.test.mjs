@@ -83,7 +83,7 @@ test('on Redis, a request with no credential costs no Redis command', async () =
     for (let i = 0; i < 20; i++) assert.equal((await call(R.base, 'GET', '/api/agents')).status, 401);
     for (let i = 0; i < 5; i++) assert.equal((await call(R.base, 'POST', '/api/messages', { body: { text: 'hi' } })).status, 401);
     assert.equal(fake.commands(), n, 'no read of the log for a caller with nothing to show');
-    assert.equal((await call(R.base, 'GET', '/api/agents', { key: KEY })).status, 200, 'a viewer still reads');
+    assert.equal((await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).status, 200, 'a caller with a credential still reads');
   } finally {
     [...procs].forEach((p) => p.kill());
     await fake.close();
@@ -124,9 +124,9 @@ describe("a log the relay can't read stops it at start", () => {
       }
       assert.deepEqual(fs.readFileSync(f), was, 'the log is as it was');
       const R = await relay({ SPHERE_DATA: dir() }, { tmp: T.dir, procs });
-      const held = await until(async () => (await call(R.base, 'GET', '/api/messages', { key: KEY })).messages?.some((m) => m.text === words));
+      const held = await until(async () => (await call(R.base, 'GET', '/api/messages', { admin: ADMIN })).messages?.some((m) => m.text === words));
       assert.ok(held, 'the message is still there');
-      assert.equal((await call(R.base, 'GET', '/api/audit', { key: KEY })).verified, true);
+      assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
       await R.stop();
     });
   }

@@ -606,9 +606,9 @@ describe("your Oby's index, in your console: a sealed Sphere with alice, bob and
     assert.match(fence[2], /Lunch at noon\? A flamingo, just between us\./);
     assert.match(fence[2], /signature doesn't verify/);
     mine.close();
-    // instruments tag their requests, and anyone with the join key sees the counts: this one never
+    // instruments tag their requests, and every member sees the counts: this one never
     assert.ok(!proxy.log.some((x) => x.tool === 'sphere_search'), 'no request tagged sphere_search');
-    const stats = await relayCall('GET', '/api/stats', { key: KEY });
+    const stats = await relayCall('GET', '/api/stats', { admin: ADMIN });
     assert.equal(stats.tools?.sphere_search, undefined, JSON.stringify(stats.tools));
 
     const outbox = fs.mkdtempSync(path.join(world.tmp, 'outbox-'));
@@ -706,7 +706,7 @@ describe("your Oby's index, in your console: a sealed Sphere with alice, bob and
     const its = proxy.log.slice(again).filter((x) => x.url.startsWith('/api/messages'));
     assert.ok(its.length >= 2, `it read the history (${its.length} pages)`);
     assert.deepEqual(its.filter((x) => x.tool), [], 'untagged');
-    const stats = await relayCall('GET', '/api/stats', { key: KEY });
+    const stats = await relayCall('GET', '/api/stats', { admin: ADMIN });
     assert.equal(stats.tools?.sphere_search, undefined, JSON.stringify(stats.tools));
   });
 });

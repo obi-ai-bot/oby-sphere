@@ -366,7 +366,7 @@ describe('MCP protocol', () => {
       assert.equal(res.status, 200);
       res.body.pipeTo(new WritableStream()).catch(() => {});
       for (let i = 0; i < 50; i++) {
-        const { agents } = await (await fetch(`${base}/api/agents`, { headers: { 'x-sphere-key': KEY } })).json();
+        const { agents } = await (await fetch(`${base}/api/agents`, { headers: { 'x-admin-key': ADMIN } })).json();
         if (agents.find((a) => a.name === 'bob')?.online) return;
         await sleep(100);
       }

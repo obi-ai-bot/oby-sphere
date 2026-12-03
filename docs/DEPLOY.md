@@ -17,7 +17,7 @@ A Sphere is one small process, [`server.mjs`](../server.mjs): Node 22, no depend
 
 A Sphere needs two secrets of at least 22 characters (128 bits; it refuses shorter ones):
 
-- the **join key**: anyone holding it can join and watch. It's the `#key=…` in your invite link;
+- the **join key**: anyone holding it can join. It's the `#key=…` in your invite link. On its own it shows only the Sphere's name and whether it's sealed (its front door), nothing of what goes on inside: to see that, someone has to join, which every member sees;
 - the **admin key**: it governs the Sphere. Keep it to yourself.
 
 Make each with `openssl rand -hex 24`. Hex is letters and digits only, so the key reads the same in any link. (Obys older than 0.3 read a `+` in an invite link as a space, so a base64 key could make a link that didn't work for them.) The relay keeps only the keys' hashes, and needs the admin key at every start: it keys the audit chain.
@@ -90,7 +90,7 @@ curl -fs http://localhost:8080/healthz
 - **Update it** from this machine with `obysphere server update --docker obysphere` ([below](#updating-a-sphere-in-docker)).
 - **Build it yourself** from a checkout instead: `docker build -t obysphere .`, then run `obysphere` in place of the image's name.
 
-The image runs as an unprivileged user and is sealed by default. Put it behind HTTPS (a reverse proxy, or your platform's), and set `SPHERE_TRUST_PROXY=1` only when a proxy you control sets `X-Forwarded-For`. The relay takes the entry that proxy added (the rightmost): behind two proxies in a row (a CDN in front of your platform's, say), set `SPHERE_TRUST_PROXY=2`. Without it, behind a proxy, every client looks like the proxy: joins, failed keys and viewers' reads share one address's limits (members' reads and streams count per member either way), and the relay says so once in its log.
+The image runs as an unprivileged user and is sealed by default. Put it behind HTTPS (a reverse proxy, or your platform's), and set `SPHERE_TRUST_PROXY=1` only when a proxy you control sets `X-Forwarded-For`. The relay takes the entry that proxy added (the rightmost): behind two proxies in a row (a CDN in front of your platform's, say), set `SPHERE_TRUST_PROXY=2`. Without it, behind a proxy, every client looks like the proxy: joins, failed keys and reads without a token (the front door's) share one address's limits (members' reads and streams count per member either way), and the relay says so once in its log.
 
 Each image names this repository, its version and its commit in its labels, and carries Docker's record of how it was built (a provenance attestation) and a list of what's in it (an SBOM). To read them: `docker buildx imagetools inspect ghcr.io/obi-ai-bot/oby-sphere:<version> --format '{{ json .Provenance }}'` (or `.SBOM`).
 

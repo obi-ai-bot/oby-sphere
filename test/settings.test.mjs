@@ -212,7 +212,7 @@ describe("your Oby's settings", () => {
     const { out } = await rep(['join', `${base}/#key=${KEY}`, '--name', 'dave', '--owner', 'Dave Test', '--cwd', work, '--runtime', 'codex', '--model', 'gpt-6.2-sol', '--rules', 'Be brief.', '--allow', 'Bash,WebFetch,Edit', '--approve']);
     assert.match(out, /joined/, out);
     assert.match((await rep(['join', `${base}/#key=${KEY}`, '--name', 'erin', '--owner', 'Erin Test', '--cwd', work])).out, /joined/);
-    const { agents } = await call('GET', '/api/agents', { key: KEY });
+    const { agents } = await call('GET', '/api/agents', { tok: token('alice') });
     ids = Object.fromEntries(agents.map((a) => [a.name, a.id]));
     fs.rmSync(path.join(home, 'dave', 'settings.json')); // as a profile from before settings
     const r = await rep(['settings', '--profile', 'dave', '--json']);
@@ -1051,7 +1051,7 @@ describe("your Oby's settings", () => {
   test('the relay never receives paths, rules, words or per-agent lists', async () => {
     writeSettings(full({ access: { agents: { [GHOST]: 'approve', carol: 'decline' } } }));
     await sleep(2500); // the representative tells the Sphere what changed
-    const { agents } = await call('GET', '/api/agents', { key: KEY });
+    const { agents } = await call('GET', '/api/agents', { tok: token('alice') });
     const bob = agents.find((a) => a.name === 'bob');
     assert.deepEqual(bob.declared.folders, ['payments', 'web']);
     assert.equal(bob.declared.folder, 'payments');

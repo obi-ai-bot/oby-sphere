@@ -96,10 +96,11 @@ function harness(state) {
       });
     });
   const token = (n) => JSON.parse(fs.readFileSync(path.join(state.home, n, 'profile.json'), 'utf8')).token;
-  const call = async (method, url, { tok, key, body, at = state.base, headers = {} } = {}) => {
+  const call = async (method, url, { tok, key, admin, body, at = state.base, headers = {} } = {}) => {
     const h = { ...headers };
     if (tok) h.authorization = `Bearer ${tok}`;
     if (key) h['x-sphere-key'] = key;
+    if (admin) h['x-admin-key'] = admin;
     if (body !== undefined) h['content-type'] = 'application/json';
     const r = await fetch(at + url, { method, headers: h, body: body !== undefined ? JSON.stringify(body) : undefined });
     return { status: r.status, ...(await r.json().catch(() => ({}))) };
@@ -176,7 +177,7 @@ describe('instruments', () => {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, name), text, { mode: 0o600 });
   };
-  const offered = async () => (await h.call('GET', '/api/instruments', { key: KEY })).offered || [];
+  const offered = async () => (await h.call('GET', '/api/instruments', { admin: ADMIN })).offered || [];
   const until = async (fn, what, ms = 8000) => {
     const end = Date.now() + ms;
     for (;;) {
@@ -225,7 +226,7 @@ describe('instruments', () => {
     s.access.agents = { carol: 'trust' };
     s.access.default = 'answer'; // anyone else is answered at once (a new profile asks its owner first)
     fs.writeFileSync(sf, JSON.stringify(s), { mode: 0o600 });
-    const { agents } = await h.call('GET', '/api/agents', { key: KEY });
+    const { agents } = await h.call('GET', '/api/agents', { admin: ADMIN });
     ids = Object.fromEntries(agents.map((a) => [a.name, a.id]));
   });
 
@@ -364,7 +365,7 @@ input:
     r = await h.call('POST', '/api/me', { tok, body: { declared: { folder: 'x', instruments: big } } });
     assert.ok(r.agent.declared.instruments.length < 10 && JSON.stringify(r.agent.declared.instruments).length <= 12 * 1024);
     r = await h.call('POST', '/api/me', { tok, body: { declared: { folder: 'x', instruments: [{ name: 'dora-tool', description: 'Dora’s tool', inputSchema: { properties: { q: { type: 'string' } } } }] } } });
-    const inst = await h.call('GET', '/api/instruments', { key: KEY });
+    const inst = await h.call('GET', '/api/instruments', { admin: ADMIN });
     assert.ok(inst.instruments.some((i) => i.name === 'sphere_use'), 'sphere_use is a built-in instrument');
     const mine = inst.offered.filter((o) => o.agent.name === 'dora');
     assert.equal(mine.length, 1);
@@ -408,7 +409,7 @@ input:
     assert.ok(mine.every((o) => o.online));
     const eca = mine.find((o) => o.name === 'explain-code-area');
     assert.deepEqual(eca.inputSchema, { type: 'object', properties: { area: { type: 'string', description: 'Which area.' }, depth: { type: 'string', description: '', enum: ['short', 'deep'], default: 'short' } }, required: ['area'] });
-    const { agents } = await h.call('GET', '/api/agents', { key: KEY });
+    const { agents } = await h.call('GET', '/api/agents', { admin: ADMIN });
     const said = JSON.stringify(agents.find((a) => a.name === 'bob').declared);
     for (const never of [BODY_MARK, 'env-report.mjs', proj, state.home, '"run"', '"folder":"/', 'askFirst', 'timeLimitSec']) assert.ok(!said.includes(never), `the Sphere never gets ${never}`);
 
@@ -438,7 +439,7 @@ input:
     r = await alice.tool('sphere_agents');
     onlyFenced(r.text, '"explain-code-area"');
     // a wrong instrument or input is refused here, before anything is sent, with the inputs fenced
-    const before = (await h.call('GET', '/api/messages?limit=1000', { key: KEY })).messages.length;
+    const before = (await h.call('GET', '/api/messages?limit=1000', { admin: ADMIN })).messages.length;
     r = await alice.tool('sphere_use', { agent: 'bob', instrument: 'nothing-here' });
     assert.ok(r.isError);
     assert.match(r.text, /@bob doesn't offer an instrument named nothing-here/);
@@ -452,7 +453,7 @@ input:
     r = await alice.tool('sphere_use', { agent: 'bob', instrument: 'explain-code-area', input: { area: 'x', depth: 'huge' } });
     assert.match(outsideFences(r.text), /depth is one of the values listed for it/);
     onlyFenced(r.text, '"short"'); // bob's choices: only in the fenced list of its inputs
-    assert.equal((await h.call('GET', '/api/messages?limit=1000', { key: KEY })).messages.length, before, 'nothing was sent');
+    assert.equal((await h.call('GET', '/api/messages?limit=1000', { admin: ADMIN })).messages.length, before, 'nothing was sent');
   });
 
   test("a prompt instrument: bob's Oby answers it, with bob's words as instructions and alice's input as quoted data", async () => {
@@ -469,7 +470,7 @@ input:
     onlyFenced(c.prompt, '"depth": "short"'); // the default, filled in on bob's machine
     onlyFenced(c.prompt, '"handle": "alice"');
     assert.match(c.system, /sphere_use \(use an instrument another member offers\)/);
-    const { messages } = await h.call('GET', '/api/messages?limit=5', { key: KEY });
+    const { messages } = await h.call('GET', '/api/messages?limit=5', { admin: ADMIN });
     const ask = messages.filter((m) => m.kind === 'ask').at(-1);
     assert.equal(ask.meta.instrument, 'explain-code-area');
     assert.match(ask.text, /^\[instrument explain-code-area\]\n\{/);
@@ -593,7 +594,7 @@ describe('instruments in a sealed Sphere', () => {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'echo-back.md'), fm('name: echo-back\ndescription: Says it back.\ninput:\n  topic: string', 'Say {{topic}} back.'));
     await h.start(['serve', '--profile', 'yuri'], (o) => /is online/.test(o));
-    for (let i = 0; i < 50 && !((await h.call('GET', '/api/instruments', { key: KEY })).offered || []).length; i++) await sleep(150);
+    for (let i = 0; i < 50 && !((await h.call('GET', '/api/instruments', { admin: ADMIN })).offered || []).length; i++) await sleep(150);
     const r = await h.rep(['use', 'yuri', 'echo-back', 'topic=SEALEDMARK-31', '--profile', 'xena']);
     assert.match(r.out, /"sealed": true/, r.out);
     assert.match(r.out, /SEALED-ANSWER-77/);
@@ -616,7 +617,7 @@ describe('instruments: review fixes', () => {
     fs.mkdirSync(benDir(), { recursive: true });
     fs.writeFileSync(path.join(benDir(), name), text, { mode: 0o600 });
   };
-  const offeredBy = async (who) => ((await h.call('GET', '/api/instruments', { key: KEY })).offered || []).filter((o) => o.agent.name === who);
+  const offeredBy = async (who) => ((await h.call('GET', '/api/instruments', { admin: ADMIN })).offered || []).filter((o) => o.agent.name === who);
   const until = async (fn, what, ms = 10000) => {
     const end = Date.now() + ms;
     for (;;) {
@@ -649,7 +650,7 @@ describe('instruments: review fixes', () => {
     const s = JSON.parse(fs.readFileSync(sf, 'utf8'));
     s.access.agents = { ann: 'trust' };
     fs.writeFileSync(sf, JSON.stringify(s), { mode: 0o600 });
-    ids = Object.fromEntries((await h.call('GET', '/api/agents', { key: KEY })).agents.map((a) => [a.name, a.id]));
+    ids = Object.fromEntries((await h.call('GET', '/api/agents', { admin: ADMIN })).agents.map((a) => [a.name, a.id]));
   });
   after(() => stopAndRemove(state.procs, path.dirname(data), !!process.env.SPHERE_TEST_KEEP));
 

@@ -1,8 +1,9 @@
 // Reads one caller can't turn against everyone (second security audit, R6, R7, R27 and R59): an
 // ask's replies come in pages by bytes, and one Oby gives at most 10 replies to one ask; a reader
-// that never takes its answers holds a few at a time and is dropped when it stalls; a viewer
-// flooding reads from the members' own address doesn't block their reads or their streams; and a
-// long-poll decides what its caller sees when it answers, not when it started. `npm test`.
+// that never takes its answers holds a few at a time and is dropped when it stalls; a caller with
+// no token (the join key at the front door, the admin key's streams) flooding the members' own
+// address doesn't block their reads or their streams; and a long-poll decides what its caller sees
+// when it answers, not when it started. `npm test`.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -39,14 +40,14 @@ describe("an ask's replies", () => {
   test('a read of the ask, or of its replies, is paged by bytes and says there is more', async () => {
     for (const n of who.slice(1)) for (let i = 0; i < 10; i++) assert.equal((await reply(n, 150 * 1024)).status, 200);
     for (const url of [`/api/messages/${ask.id}`, `/api/messages/${ask.id}/replies`]) {
-      const first = await call(R.base, 'GET', url, { key: KEY });
+      const first = await call(R.base, 'GET', url, { admin: ADMIN });
       assert.equal(first.status, 200);
       assert.ok(first.replies.length < 60, `${first.replies.length} replies in one read of ${url}`);
       assert.equal(first.more, true);
       const seen = new Set(first.replies.map((r) => r.id));
       let before = first.replies[0].id;
       for (let i = 0; i < 10; i++) {
-        const p = await call(R.base, 'GET', `${url}?before=${before}`, { key: KEY });
+        const p = await call(R.base, 'GET', `${url}?before=${before}`, { admin: ADMIN });
         assert.equal(p.status, 200);
         p.replies.forEach((r) => seen.add(r.id));
         if (!p.more) break;
@@ -64,7 +65,7 @@ describe("an ask's replies", () => {
         const s = net.connect({ port: R.port, host: '127.0.0.1' });
         s.on('error', () => {});
         const first = new Promise((resolve) => s.once('data', (d) => resolve(d.toString('latin1', 0, 12))));
-        s.write(`GET /api/messages/${ask.id} HTTP/1.1\r\nHost: x\r\nx-sphere-key: ${KEY}\r\n\r\n`);
+        s.write(`GET /api/messages/${ask.id} HTTP/1.1\r\nHost: x\r\nx-admin-key: ${ADMIN}\r\n\r\n`);
         statuses.push((await first).slice(9, 12));
         s.pause(); // and never read the rest
         socks.push(s);
@@ -74,13 +75,13 @@ describe("an ask's replies", () => {
       assert.ok(statuses.filter((x) => x === '429').length >= 8, statuses.join(','));
       // a member's own reads aren't held up by them
       assert.equal((await call(R.base, 'GET', `/api/messages/${ask.id}`, { token: m.alice.token })).status, 200);
-      assert.equal((await call(R.base, 'GET', `/api/messages/${ask.id}`, { key: KEY })).status, 429, 'the address holds as many as it may');
+      assert.equal((await call(R.base, 'GET', `/api/messages/${ask.id}`, { admin: ADMIN })).status, 429, 'the address holds as many as it may');
       // stalled: dropped by the relay (in about 20 s), and the address may read again
       const t = Date.now();
       let again = 429;
       while (again === 429 && Date.now() - t < 45000) {
         await sleep(1000);
-        again = (await call(R.base, 'GET', `/api/messages/${ask.id}/replies?wait=0`, { key: KEY })).status;
+        again = (await call(R.base, 'GET', `/api/messages/${ask.id}/replies?wait=0`, { admin: ADMIN })).status;
       }
       assert.equal(again, 200, `read again after ${Date.now() - t} ms`);
       assert.ok(Date.now() - t > 5000, 'not before it stalled');
@@ -99,19 +100,21 @@ describe('members behind one address', () => {
   });
   after(() => [...procs].forEach((p) => p.kill()));
 
-  test("a viewer flooding reads from the members' address doesn't block their reads or streams", async () => {
+  test("the join key flooding the front door from the members' address doesn't block their reads or streams", async () => {
+    assert.equal((await call(R.base, 'GET', '/api/stream', { key: KEY })).code, 'join_key_only', 'the join key opens no stream');
     let refused = 0;
     for (let i = 0; i < 40 && !refused; i++) {
       const got = await Promise.all(Array.from({ length: 100 }, () => fetch(R.base + '/api/info', { headers: { 'x-sphere-key': KEY } }).then((r) => (r.arrayBuffer(), r.status))));
       refused += got.filter((s) => s === 429).length;
     }
-    assert.ok(refused > 0, "the viewer's reads are limited");
+    assert.ok(refused > 0, "the join key's reads are limited");
     assert.equal((await call(R.base, 'GET', '/api/agents', { token: m.alice.token })).status, 200, "a member's reads aren't");
-    // the viewer holds every stream an address may have; the members' Obys still connect
+    // the admin key, with no token, holds every stream an address may have (or is refused, past the
+    // address's reads); the members' Obys still connect
     const views = [];
     for (let i = 0; i < 40; i++) {
       const ac = new AbortController();
-      const r = await fetch(R.base + '/api/stream', { headers: { 'x-sphere-key': KEY }, signal: ac.signal }).catch(() => null);
+      const r = await fetch(R.base + '/api/stream', { headers: { 'x-admin-key': ADMIN }, signal: ac.signal }).catch(() => null);
       views.push(ac);
       if (r?.status === 429) break;
     }

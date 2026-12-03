@@ -249,7 +249,7 @@ describe("a new Sphere's #general", () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
   test('says what it is for in plain words', async () => {
-    const r = await fetch(base + '/api/channels', { headers: { 'x-sphere-key': 'join-key-ux-console-0123456789' } });
+    const r = await fetch(base + '/api/channels', { headers: { 'x-admin-key': 'admin-key-ux-console-0123456789' } });
     assert.equal(r.status, 200);
     const general = (await r.json()).channels.find((c) => c.name === 'general');
     assert.equal(general.topic, 'Where everyone in the Sphere meets.');

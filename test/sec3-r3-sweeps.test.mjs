@@ -251,7 +251,9 @@ describe("an ask waits for its answer without reading the relay in a loop", () =
   // (16 each, /64s behind a trusted proxy) or 64 agents it makes hold that many. Then every member's
   // sphere_ask, sphere_use and rep ask reads the relay as fast as it answers, for its whole wait: the
   // member's 600 reads a minute go within the minute, and its representative's and console's reads with them.
-  test("an ask's wait reads the relay a few times, not in a loop, while the join key holds every long-poll the relay takes", { timeout: 150000 }, async () => {
+  // Since the join key only joins (#193), it waits on nothing itself (403 join_key_only): the 64 agents
+  // it makes, from 64 addresses, hold the long-polls here.
+  test("an ask's wait reads the relay a few times, not in a loop, while agents made with the join key hold every long-poll the relay takes", { timeout: 150000 }, async () => {
     const was = process.env.SPHERE_TRUST_PROXY;
     process.env.SPHERE_TRUST_PROXY = '1'; // the relay behind a proxy that says who calls (sealedSphere passes the environment on)
     let s;
@@ -272,11 +274,26 @@ describe("an ask waits for its answer without reading the relay in a loop", () =
       const general = await s.call('GET', '/api/messages?channel=general&limit=50', { tok: s.profile('alice').token });
       const target = general.messages.findLast((m) => m.from === s.ids.alice);
       assert.ok(target, 'control: a message in #general');
-      // the join key, from 64 addresses, waits on its replies: 16 long-polls each, all a reader may hold
+      // the join key alone waits on no replies
+      const front = await fetch(`${s.base}/api/messages/${target.id}/replies?wait=55`, { headers: { 'x-sphere-key': KEY } });
+      assert.equal((await front.json()).code, 'join_key_only', 'the join key opens no long-poll');
+      // 64 agents made with it, each from an address of its own (/64s behind the trusted proxy), and
+      // one more from yet another address
+      const ip = (a) => `2001:db8:0:${a.toString(16)}::1`;
+      const agent = async (name, from) => {
+        const r = await fetch(`${s.base}/api/join`, { method: 'POST', headers: { 'x-sphere-key': KEY, 'content-type': 'application/json', 'x-forwarded-for': from }, body: JSON.stringify({ name, owner: 'Mallory Test' }) });
+        const j = await r.json();
+        assert.ok(j.token, JSON.stringify(j));
+        return j.token;
+      };
+      const bots = [];
+      for (let a = 0; a < 64; a += 16) bots.push(...(await Promise.all(Array.from({ length: 16 }, (_, k) => agent(`spin-${a + k}`, ip(a + k))))));
+      const last = await agent('spin-last', '2001:db8:1::1');
+      // each waits on its replies: 16 long-polls each, all a reader may hold
       let sent = 0;
-      const poll = (ip) =>
+      const poll = (token, from) =>
         new Promise((resolve) => {
-          const q = http.request(`${s.base}/api/messages/${target.id}/replies?wait=55`, { headers: { 'x-sphere-key': KEY, 'x-forwarded-for': ip }, agent: false });
+          const q = http.request(`${s.base}/api/messages/${target.id}/replies?wait=55`, { headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': from }, agent: false });
           q.on('finish', () => sent++);
           q.on('response', (r) => {
             r.resume();
@@ -287,13 +304,13 @@ describe("an ask waits for its answer without reading the relay in a loop", () =
           held.push(q);
         });
       const answered = [];
-      for (let a = 0; a < 64; a++) for (let k = 0; k < 16; k++) poll(`2001:db8:0:${a.toString(16)}::1`).then((st) => answered.push(st));
+      for (let a = 0; a < 64; a++) for (let k = 0; k < 16; k++) poll(bots[a], ip(a)).then((st) => answered.push(st));
       await waitFor(() => sent === 1024, 60000, 'the 1,024 long-polls sent');
       await waitFor(async () => (await fetch(`${s.base}/healthz`)).ok, 10000, 'the relay, after them');
       assert.deepEqual(answered, [], 'control: the relay holds every one of them');
-      // a long-poll from yet another address: this relay answers it at once (it holds LIMITS.polls); a
-      // relay with no such limit (origin/main) holds it too
-      const probe = await Promise.race([poll('2001:db8:1::1'), new Promise((r) => setTimeout(() => r('held'), 3000))]);
+      // a long-poll from yet another agent, at yet another address: this relay answers it at once (it
+      // holds LIMITS.polls); a relay with no such limit (origin/main) holds it too
+      const probe = await Promise.race([poll(last, '2001:db8:1::1'), new Promise((r) => setTimeout(() => r('held'), 3000))]);
       assert.ok(probe === 200 || probe === 'held', `control: a long-poll past them: ${probe}`);
       // bob asks alice, and waits 10 s: count his reads of the ask's replies
       let reads = 0;

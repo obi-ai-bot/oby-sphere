@@ -1,7 +1,7 @@
 // Deleting your own messages (#139), on both stores, sealed and not: a post, an ask and your
 // Oby's reply become tombstones everywhere, their words and files leave storage at once (the
 // data folder, the fake Redis, a compaction snapshot), nobody else may delete them (another
-// member, a viewer, an admin), a reply to a deleted ask is refused, those who got the message
+// member, the join key, an admin), a reply to a deleted ask is refused, those who got the message
 // hear message-delete, and the audit chain verifies after a restart and a cold start, while a
 // tombstone or a delete event that doesn't match its message breaks it. `npm test`.
 import { describe, test, before, after } from 'node:test';
@@ -167,7 +167,7 @@ for (const kind of ['fs', 'redis']) {
       for (const [k, e] of fake.kv) if (k.startsWith(prefix)) (e.exp ? (expiring += text(e)) : (kept += text(e)));
       return { kept, expiring };
     };
-    const chain = async (base = R.base) => (await call(base, 'GET', '/api/audit?limit=1000', { key: KEY })).verified;
+    const chain = async (base = R.base) => (await call(base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).verified;
 
     before(async () => {
       dir = fs.mkdtempSync(path.join(tmp, `data-${kind}-`));
@@ -187,16 +187,16 @@ for (const kind of ['fs', 'redis']) {
     });
 
     test('alice deletes her post: a tombstone everywhere, its file gone, its words nowhere in storage', async () => {
-      const viewer = listen(R.base, { 'x-sphere-key': KEY });
+      const watcher = listen(R.base, { 'x-admin-key': ADMIN });
       const bobRep = listen(R.base, { authorization: `Bearer ${tok('bob')}` });
-      await Promise.all([viewer.ready, bobRep.ready]);
+      await Promise.all([watcher.ready, bobRep.ready]);
       const words = `Wrong channel: the WALRUS-${kind}-81 plan`;
       const fileWords = `WALRUS-FILE-${kind}-82 inside`;
       const posted = await call(R.base, 'POST', '/api/messages', { token: tok('alice'), body: { text: words, files: [{ name: 'walrus.txt', data: Buffer.from(fileWords).toString('base64') }] } });
       assert.equal(posted.status, 200, JSON.stringify(posted));
       const m = posted.message;
       const fid = m.files[0].id;
-      assert.equal((await fetch(`${R.base}/api/files/${fid}`, { headers: { 'x-sphere-key': KEY } })).status, 200);
+      assert.equal((await fetch(`${R.base}/api/files/${fid}`, { headers: { authorization: `Bearer ${tok('carol')}` } })).status, 200);
       assert.ok(stored().kept.includes(`WALRUS-${kind}-81`), 'the words are stored before');
 
       const r = await call(R.base, 'DELETE', `/api/messages/${m.id}`, { token: tok('alice') });
@@ -213,10 +213,10 @@ for (const kind of ['fs', 'redis']) {
       // deleting again gives the same tombstone
       assert.deepEqual((await call(R.base, 'DELETE', `/api/messages/${m.id}`, { token: tok('alice') })).message, t);
 
-      // everywhere: by id, in the list, for every viewer; its file is gone
-      assert.deepEqual((await call(R.base, 'GET', `/api/messages/${m.id}`, { key: KEY })).message, t);
+      // everywhere: by id, in the list, for every reader; its file is gone
+      assert.deepEqual((await call(R.base, 'GET', `/api/messages/${m.id}`, { token: tok('carol') })).message, t);
       assert.deepEqual((await call(R.base, 'GET', '/api/messages?limit=1000', { token: tok('carol') })).messages.find((x) => x.id === m.id), t);
-      assert.equal((await fetch(`${R.base}/api/files/${fid}`, { headers: { 'x-sphere-key': KEY } })).status, 404);
+      assert.equal((await fetch(`${R.base}/api/files/${fid}`, { headers: { authorization: `Bearer ${tok('carol')}` } })).status, 404);
       assert.equal((await fetch(`${R.base}/api/files/${fid}`, { headers: { 'x-admin-key': ADMIN } })).status, 404);
       assert.ok(!(await call(R.base, 'GET', '/api/files', { admin: ADMIN })).files.some((f) => f.id === fid));
       const reuse = await call(R.base, 'POST', '/api/messages', { token: tok('alice'), body: { text: 'again', files: [{ id: fid }] } });
@@ -229,7 +229,7 @@ for (const kind of ['fs', 'redis']) {
       else assert.equal(fake.kv.has(`${prefix}file:${fid}`), false);
 
       // the audit log: a delete event with the post's own content hash, and the chain verifies
-      const au = await call(R.base, 'GET', '/api/audit?limit=1000', { key: KEY });
+      const au = await call(R.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN });
       const own = au.events.find((e) => e.type === 'post' && e.ref === m.id);
       const del = au.events.find((e) => e.type === 'delete' && e.ref === m.id);
       assert.ok(own && del, 'both events');
@@ -239,12 +239,12 @@ for (const kind of ['fs', 'redis']) {
       assert.equal(au.events.filter((e) => e.type === 'delete' && e.ref === m.id).length, 1, 'deleting again added nothing');
       assert.equal(au.verified, true);
 
-      // those who got the message heard of it: the viewer did; bob's representative didn't get the post
-      assert.ok(await until(() => viewer.got.some(([e, d]) => e === 'message-delete' && d.id === m.id)));
-      const ev = viewer.got.find(([e, d]) => e === 'message-delete' && d.id === m.id)[1];
+      // those who got the message heard of it: the admin's stream did; bob's representative didn't get the post
+      assert.ok(await until(() => watcher.got.some(([e, d]) => e === 'message-delete' && d.id === m.id)));
+      const ev = watcher.got.find(([e, d]) => e === 'message-delete' && d.id === m.id)[1];
       assert.deepEqual(ev, { id: m.id, channel: 'general', deleted: t.deleted });
       assert.ok(!bobRep.got.some(([e, d]) => e === 'message-delete' && d.id === m.id), "a representative hears only of messages it's part of");
-      viewer.close();
+      watcher.close();
       bobRep.close();
     });
 
@@ -258,14 +258,14 @@ for (const kind of ['fs', 'redis']) {
       // bob asks alice, and alice's Oby answers
       const theirs = (await call(R.base, 'POST', '/api/messages', { token: tok('bob'), body: { text: 'What is the plan?', to: ['alice'] } })).message;
       const reply = (await call(R.base, 'POST', '/api/messages', { token: tok('alice'), body: { text: `The plan is OTTER-${kind}-93`, replyTo: theirs.id, meta: { model: 'fake', durationMs: 900 } } })).message;
-      const before = (await call(R.base, 'GET', '/api/agents', { key: KEY })).agents.find((a) => a.name === 'alice').stats;
+      const before = (await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).agents.find((a) => a.name === 'alice').stats;
 
       for (const id of [ask.id, ask2.id, reply.id]) assert.equal((await call(R.base, 'DELETE', `/api/messages/${id}`, { token: tok('alice') })).status, 200);
-      const t2 = (await call(R.base, 'GET', `/api/messages/${ask2.id}`, { key: KEY })).message;
+      const t2 = (await call(R.base, 'GET', `/api/messages/${ask2.id}`, { admin: ADMIN })).message;
       assert.equal(t2.kind, 'ask');
       assert.deepEqual(t2.to, [ag.bob.agent.id]);
       assert.ok(t2.claimedAt && t2.startedAt, 'its place in time stays');
-      const tr = (await call(R.base, 'GET', `/api/messages/${theirs.id}`, { key: KEY })).replies.find((x) => x.id === reply.id);
+      const tr = (await call(R.base, 'GET', `/api/messages/${theirs.id}`, { admin: ADMIN })).replies.find((x) => x.id === reply.id);
       assert.equal(tr.replyTo, theirs.id);
       assert.ok(tr.deleted && !('text' in tr) && !('meta' in tr));
       // bob's representative got the asks, so it hears they're gone
@@ -282,7 +282,7 @@ for (const kind of ['fs', 'redis']) {
       assert.equal((await call(R.base, 'POST', `/api/messages/${ask.id}/waiting`, { token: tok('bob'), body: { for: 'owner', until: new Date(Date.now() + 3600e3).toISOString() } })).status, 404);
 
       // a deleted reply no longer counts as an answer; the ask it answered still counts
-      const now = (await call(R.base, 'GET', '/api/agents', { key: KEY })).agents.find((a) => a.name === 'alice').stats;
+      const now = (await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).agents.find((a) => a.name === 'alice').stats;
       assert.equal(now.answered, before.answered - 1);
       assert.equal(now.asksIn, before.asksIn);
       // deletions in a row: the words leave storage within seconds (the fs store rewrites its log at
@@ -293,25 +293,26 @@ for (const kind of ['fs', 'redis']) {
       assert.equal(await chain(), true);
     });
 
-    test("bob, a viewer and an admin can't delete alice's message", async () => {
+    test("bob, the join key and an admin can't delete alice's message", async () => {
       const m = (await call(R.base, 'POST', '/api/messages', { token: tok('alice'), body: { text: `Mine to keep, BADGER-${kind}` } })).message;
       const bob = await call(R.base, 'DELETE', `/api/messages/${m.id}`, { token: tok('bob') }); // bob is an admin member
       assert.equal(bob.status, 403);
       assert.equal(bob.code, 'forbidden');
       assert.equal((await call(R.base, 'DELETE', `/api/messages/${m.id}`, { token: tok('carol') })).status, 403);
-      assert.equal((await call(R.base, 'DELETE', `/api/messages/${m.id}`, { key: KEY })).status, 403, 'a viewer only watches');
+      const keyOnly = await call(R.base, 'DELETE', `/api/messages/${m.id}`, { key: KEY });
+      assert.deepEqual([keyOnly.status, keyOnly.code], [403, 'join_key_only'], 'the join key only joins');
       assert.equal((await call(R.base, 'DELETE', `/api/messages/${m.id}`, { admin: ADMIN })).status, 403, 'the admin key deletes nothing');
       assert.equal((await call(R.base, 'DELETE', `/api/messages/${m.id}`, { admin: ADMIN, token: tok('bob') })).status, 403);
       // a system message is nobody's; a message you can't see is not found
-      const sys = (await call(R.base, 'GET', '/api/messages?limit=1000', { key: KEY })).messages.find((x) => x.kind === 'system');
+      const sys = (await call(R.base, 'GET', '/api/messages?limit=1000', { token: tok('alice') })).messages.find((x) => x.kind === 'system');
       assert.equal((await call(R.base, 'DELETE', `/api/messages/${sys.id}`, { token: tok('alice') })).status, 403);
       assert.equal((await call(R.base, 'DELETE', '/api/messages/m_nosuchmessage', { token: tok('alice') })).status, 404);
       await call(R.base, 'POST', '/api/channels', { token: tok('bob'), body: { name: `quiet-${kind}`, private: true } });
       const hidden = (await call(R.base, 'POST', '/api/messages', { token: tok('bob'), body: { text: 'just me', channel: `quiet-${kind}` } })).message;
       assert.equal((await call(R.base, 'DELETE', `/api/messages/${hidden.id}`, { token: tok('alice') })).status, 404);
       // it's all still there, and the refusals are in the audit log
-      assert.equal((await call(R.base, 'GET', `/api/messages/${m.id}`, { key: KEY })).message.text, `Mine to keep, BADGER-${kind}`);
-      const au = await call(R.base, 'GET', '/api/audit?limit=1000', { key: KEY });
+      assert.equal((await call(R.base, 'GET', `/api/messages/${m.id}`, { admin: ADMIN })).message.text, `Mine to keep, BADGER-${kind}`);
+      const au = await call(R.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN });
       assert.ok(au.events.some((e) => e.type === 'deny' && e.actor === ag.bob.agent.id && /not its own/.test(e.detail)));
       assert.equal(au.verified, true);
     });
@@ -341,8 +342,8 @@ for (const kind of ['fs', 'redis']) {
 
     test('the chain verifies after a restart, or a cold start, with the same tombstones', async () => {
       const all = (await call(R.base, 'GET', '/api/messages?limit=1000', { admin: ADMIN })).messages;
-      const stats = (await call(R.base, 'GET', '/api/stats', { key: KEY })).counts;
-      const agents = (await call(R.base, 'GET', '/api/agents', { key: KEY })).agents.map((a) => [a.name, a.stats]);
+      const stats = (await call(R.base, 'GET', '/api/stats', { admin: ADMIN })).counts;
+      const agents = (await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).agents.map((a) => [a.name, a.stats]);
       if (kind === 'fs') {
         await R.stop();
         R = await relay(env(), procs);
@@ -353,10 +354,10 @@ for (const kind of ['fs', 'redis']) {
       }
       assert.equal(await chain(), true);
       assert.deepEqual((await call(R.base, 'GET', '/api/messages?limit=1000', { admin: ADMIN })).messages, all);
-      const { online, working, ...now } = (await call(R.base, 'GET', '/api/stats', { key: KEY })).counts;
+      const { online, working, ...now } = (await call(R.base, 'GET', '/api/stats', { admin: ADMIN })).counts;
       const { online: o2, working: w2, ...was } = stats;
       assert.deepEqual(now, was, 'the same counts');
-      assert.deepEqual((await call(R.base, 'GET', '/api/agents', { key: KEY })).agents.map((a) => [a.name, a.stats]), agents);
+      assert.deepEqual((await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).agents.map((a) => [a.name, a.stats]), agents);
     });
 
     if (kind === 'redis')
@@ -368,20 +369,20 @@ for (const kind of ['fs', 'redis']) {
           const ptr = fake.kv.get(prefix + 'snap')?.v;
           return !!ptr && fake.kv.get(prefix + 'snap:' + JSON.parse(ptr).id).v.join('\n').includes('HERON-77');
         };
-        assert.ok(await until(async () => (await call(R.base, 'GET', '/api/info', { key: KEY }), snapHas())), 'the words are in the snapshot');
+        assert.ok(await until(async () => (await call(R.base, 'GET', '/api/info', { admin: ADMIN }), snapHas())), 'the words are in the snapshot');
         const was = JSON.parse(fake.kv.get(prefix + 'snap').v).id;
         assert.equal((await call(R.base, 'DELETE', `/api/messages/${m.id}`, { token: tok('alice') })).status, 200);
         // a new snapshot, at once, without the words; the old one expires. A compaction already under
         // way when the deletion came may swap in a snapshot that read the words before they were
         // overwritten: the relay folds again as soon as it may (watchFolds), so wait for that one
-        assert.ok(await until(async () => (await call(R.base, 'GET', '/api/info', { key: KEY }), JSON.parse(fake.kv.get(prefix + 'snap').v).id !== was)), 'compacted again');
-        assert.ok(await until(async () => (await call(R.base, 'GET', '/api/info', { key: KEY }), !snapHas())), 'a snapshot without the words');
+        assert.ok(await until(async () => (await call(R.base, 'GET', '/api/info', { admin: ADMIN }), JSON.parse(fake.kv.get(prefix + 'snap').v).id !== was)), 'compacted again');
+        assert.ok(await until(async () => (await call(R.base, 'GET', '/api/info', { admin: ADMIN }), !snapHas())), 'a snapshot without the words');
         const s = stored();
         assert.ok(!s.kept.includes('HERON-77'), 'nowhere that stays');
         assert.ok(fake.kv.get(prefix + 'snap:' + was).exp > 0 && fake.kv.get(prefix + 'snap:' + was).exp - Date.now() <= 900e3, 'the old snapshot goes within 15 minutes');
         // and a cold start from it holds the tombstone
         const C = await relay(env(), procs);
-        assert.ok((await call(C.base, 'GET', `/api/messages/${m.id}`, { key: KEY })).message.deleted);
+        assert.ok((await call(C.base, 'GET', `/api/messages/${m.id}`, { admin: ADMIN })).message.deleted);
         assert.equal(await chain(C.base), true);
         await C.stop();
       });
@@ -436,7 +437,7 @@ for (const kind of ['fs', 'redis']) {
       fs.writeFileSync(f, 'SEALED FILE WORDS');
       assert.match(await rep(['post', 'A sealed post, PUFFIN-1', '--file', f, '--profile', 'alice'], { OBYSPHERE_HOME: home }), /Posted/);
       await rep(['ask', 'bob', 'A sealed ask, PUFFIN-2', '--profile', 'alice', '--wait', '1'], { OBYSPHERE_HOME: home });
-      const list = (await call(R.base, 'GET', '/api/messages?limit=100', { key: KEY })).messages.filter((m) => m.sealed);
+      const list = (await call(R.base, 'GET', '/api/messages?limit=100', { admin: ADMIN })).messages.filter((m) => m.sealed);
       assert.equal(list.length, 2);
       const text = () => (kind === 'fs' ? (() => { let all = ''; const walk = (d) => { for (const x of fs.readdirSync(d)) { const p = path.join(d, x); if (fs.statSync(p).isDirectory()) walk(p); else all += fs.readFileSync(p).toString('latin1'); } }; walk(dir); return all; })() : [...fake.kv.values()].map((e) => (Array.isArray(e.v) ? e.v.join('\n') : String(e.v))).join('\n'));
       for (const m of list) assert.ok(text().includes(m.sealed.ct), 'the envelope is stored before');
@@ -448,8 +449,8 @@ for (const kind of ['fs', 'redis']) {
       }
       await until(() => !list.some((m) => text().includes(m.sealed.ct)), 8000); // within seconds (see above)
       for (const m of list) assert.ok(!text().includes(m.sealed.ct), 'the envelope left storage');
-      assert.equal((await fetch(`${R.base}/api/files/${fileId}`, { headers: { 'x-sphere-key': KEY } })).status, 404);
-      const au = await call(R.base, 'GET', '/api/audit?limit=1000', { key: KEY });
+      assert.equal((await fetch(`${R.base}/api/files/${fileId}`, { headers: { 'x-admin-key': ADMIN } })).status, 404);
+      const au = await call(R.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN });
       assert.ok(au.events.some((e) => e.type === 'delete' && / sealed · 1 file$/.test(e.detail)), 'the size, and that it was sealed');
       assert.equal(au.verified, true);
       // bob's read shows that it's gone, no words
@@ -479,7 +480,7 @@ test('obysphere delete <message id>: your own message, by the id read shows; not
     assert.ok(id && bobs, read);
     const out = await rep(['delete', id, '--profile', 'alice'], { OBYSPHERE_HOME: home });
     assert.match(out, /Deleted/, out);
-    assert.ok((await call(R.base, 'GET', `/api/messages/${id}`, { key: KEY })).message.deleted);
+    assert.ok((await call(R.base, 'GET', `/api/messages/${id}`, { admin: ADMIN })).message.deleted);
     assert.match(await rep(['delete', bobs, '--profile', 'alice'], { OBYSPHERE_HOME: home }), /only delete your own/i);
     assert.match(await rep(['delete', 'not-an-id', '--profile', 'alice'], { OBYSPHERE_HOME: home }), /usage|looks like m_/i);
     assert.match(await rep(['read', '--profile', 'alice'], { OBYSPHERE_HOME: home }), new RegExp(`${id} alice: \\(deleted\\)`));

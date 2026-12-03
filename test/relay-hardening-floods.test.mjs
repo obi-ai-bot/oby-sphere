@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, relay, call, audit, tempDir, members } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, members } from './relay-hardening-helpers.mjs';
 
 const denies = async (base) => (await audit(base)).filter((e) => e.type === 'deny');
 
@@ -28,7 +28,7 @@ test('failed credentials from thousands of addresses add at most 30 audit events
     const added = (await denies(R.base)).slice(before);
     assert.ok(added.length <= 30, `${added.length} deny events`);
     assert.match(added.at(-1).detail, /more failures this minute are counted/, 'the last one says the rest are counted');
-    assert.equal((await call(R.base, 'GET', '/api/audit', { key: KEY })).verified, true);
+    assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
   } finally {
     [...procs].forEach((p) => p.kill());
     T.remove();
@@ -59,8 +59,8 @@ test('on Redis, junk credentials and keyless joins cost no Redis command past th
     assert.equal(keyless.commands, 0, `a join with no key at all: ${keyless.commands} commands (${JSON.stringify(keyless.statuses)})`);
     const wrong = await spent(300, async () => (await call(R.base, 'POST', '/api/join', { key: 'not-the-key-of-this-sphere-at-all', body: { name: 'mallory', owner: 'Mallory' } })).status);
     assert.ok(wrong.commands < 100, `joins with a wrong key: ${wrong.commands} commands (${JSON.stringify(wrong.statuses)})`);
-    // the key still works, from the same address
-    assert.equal((await call(R.base, 'GET', '/api/agents', { key: KEY })).status, 200);
+    // the key still works, from the same address (its front door)
+    assert.equal((await call(R.base, 'GET', '/api/info', { key: KEY })).status, 200);
   } finally {
     [...procs].forEach((p) => p.kill());
     await fake.close();
@@ -95,8 +95,8 @@ test("a member opening and closing its stream over and over can't flood the audi
     await new Promise((res) => setTimeout(res, 300));
     const added = (await audit(R.base)).length - before;
     assert.ok(added <= 2 * statuses[200] + 2, `${added} audit events from 100 tries, ${statuses[200]} of them let through`);
-    // a viewer's stream isn't one of the member's
-    assert.equal((await fetch(R.base + '/api/stream', { headers: { 'x-sphere-key': KEY }, signal: AbortSignal.timeout(500) }).catch(() => ({ status: 'timeout' }))).status, 200);
+    // a stream with no token (the admin key's) isn't one of the member's
+    assert.equal((await fetch(R.base + '/api/stream', { headers: { 'x-admin-key': ADMIN }, signal: AbortSignal.timeout(500) }).catch(() => ({ status: 'timeout' }))).status, 200);
   } finally {
     [...procs].forEach((p) => p.kill());
     T.remove();

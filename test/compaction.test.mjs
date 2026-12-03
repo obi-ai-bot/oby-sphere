@@ -103,7 +103,7 @@ async function until(fn, ms = 8000) {
 
 // what the console shows, to compare two instances by
 async function numbers(base) {
-  const [st, ag, au] = await Promise.all([call(base, 'GET', '/api/stats', { key: KEY }), call(base, 'GET', '/api/agents', { key: KEY }), call(base, 'GET', '/api/audit?limit=1', { key: KEY })]);
+  const [st, ag, au] = await Promise.all([call(base, 'GET', '/api/stats', { admin: ADMIN }), call(base, 'GET', '/api/agents', { admin: ADMIN }), call(base, 'GET', '/api/audit?limit=1', { admin: ADMIN })]);
   const { online, working, ...counts } = st.counts;
   const agents = Object.fromEntries(ag.agents.map((a) => [a.name, { ...a.stats, removed: !!a.removed, suspended: a.suspended, admin: a.admin }]));
   return { counts, agents, head: au.head, total: au.total };
@@ -118,7 +118,7 @@ async function state(base) {
 }
 
 async function chainOk(base) {
-  const au = await call(base, 'GET', '/api/audit?limit=1000', { key: KEY });
+  const au = await call(base, 'GET', '/api/audit?limit=1000', { admin: ADMIN });
   assert.equal(au.verified, true, 'the audit chain verifies');
   const seqs = au.events.map((e) => e.seq);
   assert.deepEqual(seqs, seqs.map((_, i) => seqs[0] + i), 'no gaps, no forks');
@@ -297,7 +297,7 @@ test("a cold start from the compacted log: 0.3's state exactly, retention, count
   assert.ok(held.length >= RETAIN);
   const gone = allIds.find((id) => !held.some((m) => m.id === id));
   assert.equal((await call(D.base, 'GET', `/api/messages/${gone}`, { admin: ADMIN })).status, 404);
-  const au = await call(D.base, 'GET', '/api/audit?limit=1000', { key: KEY });
+  const au = await call(D.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN });
   assert.ok(au.events.some((e) => e.ref === gone && e.content), "a dropped message's audit event stays");
 
   // the state it rebuilt governs: alice is an admin by her token alone, members only in design and the DM
@@ -308,14 +308,14 @@ test("a cold start from the compacted log: 0.3's state exactly, retention, count
   assert.equal((await call(D.base, 'POST', '/api/messages', { token: tok('erin'), body: { text: 'hi', channel: dm.name } })).code, 'not_member', "the DM is alice and bob's");
   assert.equal((await call(D.base, 'GET', `/api/messages/${inDesign.message.id}`, { token: tok('erin') })).status, 404, "erin can't read design");
   assert.equal((await call(D.base, 'GET', `/api/messages/${inDesign.message.id}`, { token: tok('bob') })).status, 200, 'bob can');
-  assert.equal((await call(D.base, 'GET', '/api/messages?limit=1000', { key: KEY })).messages.filter((m) => m.channel === 'design' || m.channel === dm.name).length, 0, 'the join key alone sees no closed channel');
+  assert.equal((await call(D.base, 'GET', '/api/messages?limit=1000', { token: tok('erin') })).messages.filter((m) => m.channel === 'design' || m.channel === dm.name).length, 0, "erin sees no closed channel she isn't in");
   assert.equal((await call(D.base, 'GET', '/api/info', { token: tok('carol') })).status, 401, "carol's token was dropped");
   assert.equal((await call(D.base, 'POST', '/api/join', { body: { key: KEY, name: 'carol' } })).code, 'name_taken', "a removed member's handle stays taken");
 
   // the cold instance writes on the same chain, and the others see it
   const r = await call(D.base, 'POST', '/api/messages', { token: tok('alice'), body: { text: 'from the cold one' } });
   assert.equal(r.status, 200);
-  assert.ok(await until(async () => (await call(B.base, 'GET', `/api/messages/${r.message.id}`, { key: KEY })).status === 200));
+  assert.ok(await until(async () => (await call(B.base, 'GET', `/api/messages/${r.message.id}`, { token: tok('bob') })).status === 200));
   await Promise.all([chainOk(A.base), chainOk(B.base), chainOk(D.base)]);
   assert.deepEqual(await state(D.base), await state(B.base));
   await D.stop();

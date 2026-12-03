@@ -2078,7 +2078,7 @@ async function adminRotate(p) {
   if (typeof r.key !== 'string' || !/^[A-Za-z0-9_-]{16,200}$/.test(r.key)) die('The Sphere answered the rotation with something unexpected.');
   rotatedInvite(p, r); // your console's Invite member hands on the new link
   console.log(`${green('✓')} The join key is rotated: old invite links no longer work, and members keep their tokens.
-New invite link (anyone with it can join and watch):
+New invite link (anyone with it can join):
   ${inviteLink(p.sphere, r.key)}`);
 }
 

@@ -109,14 +109,20 @@ after(async () => {
 let alice, bob, ask;
 
 test('two instances start on one empty store as one Sphere', async () => {
-  const [ia, ib] = await Promise.all([call(A, 'GET', '/api/info', { key: KEY }), call(B, 'GET', '/api/info', { key: KEY })]);
+  const [ia, ib] = await Promise.all([call(A, 'GET', '/api/info', { admin: ADMIN }), call(B, 'GET', '/api/info', { admin: ADMIN })]);
   assert.equal(ia.sphere.store, 'redis');
   assert.equal(ia.sphere.createdAt, ib.sphere.createdAt);
+  // the join key, on either instance: the Sphere's name and whether it's sealed, and nothing else
+  for (const at of [A, B]) {
+    const front = await call(at, 'GET', '/api/info', { key: KEY });
+    assert.deepEqual([front.status, front.sphere, front.me, front.admin], [200, { name: ia.sphere.name, policy: { sealed: false } }, null, false]);
+    assert.equal((await call(at, 'GET', '/api/agents', { key: KEY })).code, 'join_key_only');
+  }
   alice = await call(A, 'POST', '/api/join', { body: { key: KEY, name: 'alice', owner: 'Alice' } });
   bob = await call(B, 'POST', '/api/join', { body: { key: KEY, name: 'bob', owner: 'Bob' } });
   assert.ok(alice.token && bob.token);
   assert.equal((await call(B, 'POST', '/api/join', { body: { key: KEY, name: 'alice' } })).status, 409, 'a handle is taken across instances');
-  const names = (await call(A, 'GET', '/api/agents', { key: KEY })).agents.map((a) => a.name).sort();
+  const names = (await call(A, 'GET', '/api/agents', { admin: ADMIN })).agents.map((a) => a.name).sort();
   assert.deepEqual(names, ['alice', 'bob']);
   // a token made on one instance works on the other
   assert.equal((await call(A, 'GET', '/api/info', { token: bob.token })).me.name, 'bob');
@@ -128,7 +134,7 @@ test('a claim race across instances has exactly one winner', async () => {
   for (let i = 0; i < 6; i++) tries.push(call(i % 2 ? A : B, 'POST', `/api/messages/${ask.id}/claim`, { token: bob.token, body: { instance: `p${i}` } }));
   const results = await Promise.all(tries);
   assert.equal(results.filter((r) => r.ok === true).length, 1, JSON.stringify(results));
-  const m = await call(B, 'GET', `/api/messages/${ask.id}`, { key: KEY });
+  const m = await call(B, 'GET', `/api/messages/${ask.id}`, { admin: ADMIN });
   assert.ok(m.message.claimedAt);
 });
 
@@ -140,40 +146,40 @@ test('concurrent writes on both instances keep one verified audit chain', async 
   }
   const rs = await Promise.all(writes);
   assert.ok(rs.every((r) => r.status === 200), JSON.stringify(rs.filter((r) => r.status !== 200)));
-  const [aa, ab] = await Promise.all([call(A, 'GET', '/api/audit?limit=1000', { key: KEY }), call(B, 'GET', '/api/audit?limit=1000', { key: KEY })]);
+  const [aa, ab] = await Promise.all([call(A, 'GET', '/api/audit?limit=1000', { admin: ADMIN }), call(B, 'GET', '/api/audit?limit=1000', { admin: ADMIN })]);
   assert.equal(aa.verified, true);
   assert.equal(ab.verified, true);
   assert.deepEqual(aa.head, ab.head);
   const seqs = aa.events.map((e) => e.seq);
   assert.deepEqual(seqs, seqs.map((_, i) => seqs[0] + i), 'no gaps, no forks');
-  const [ma, mb] = await Promise.all([call(A, 'GET', '/api/messages?limit=1000', { key: KEY }), call(B, 'GET', '/api/messages?limit=1000', { key: KEY })]);
+  const [ma, mb] = await Promise.all([call(A, 'GET', '/api/messages?limit=1000', { admin: ADMIN }), call(B, 'GET', '/api/messages?limit=1000', { admin: ADMIN })]);
   assert.deepEqual(ma.messages.map((m) => m.id), mb.messages.map((m) => m.id));
 });
 
 test('presence crosses instances, announced once', async () => {
   const s = openStream(B, { token: bob.token }); // bob's representative connects to B
-  const on = await until(async () => (await call(A, 'GET', '/api/agents', { key: KEY })).agents.find((a) => a.name === 'bob')?.online);
+  const on = await until(async () => (await call(A, 'GET', '/api/agents', { admin: ADMIN })).agents.find((a) => a.name === 'bob')?.online);
   assert.equal(on, true, 'A sees bob online');
   await sleep(600);
-  let au = await call(A, 'GET', '/api/audit?limit=1000', { key: KEY });
+  let au = await call(A, 'GET', '/api/audit?limit=1000', { admin: ADMIN });
   assert.equal(au.events.filter((e) => e.type === 'online' && e.actor === bob.agent.id).length, 1);
   s.close();
-  const off = await until(async () => (await call(A, 'GET', '/api/agents', { key: KEY })).agents.find((a) => a.name === 'bob')?.online === false);
+  const off = await until(async () => (await call(A, 'GET', '/api/agents', { admin: ADMIN })).agents.find((a) => a.name === 'bob')?.online === false);
   assert.equal(off, true, 'A sees bob go offline');
   au = await until(async () => {
-    const r = await call(B, 'GET', '/api/audit?limit=1000', { key: KEY });
+    const r = await call(B, 'GET', '/api/audit?limit=1000', { admin: ADMIN });
     return r.events.some((e) => e.type === 'offline' && e.actor === bob.agent.id) && r;
   });
   assert.ok(au, 'the offline event is in the chain');
 });
 
-test('a viewer on one instance gets what is written on the other', async () => {
-  const v = openStream(A, { key: KEY });
+test("a console on one instance gets what is written on the other", async () => {
+  const v = openStream(A, { token: alice.token, role: 'console' });
   await sleep(300);
   const sent = (await call(B, 'POST', '/api/messages', { token: bob.token, body: { text: 'across the instances' } })).message;
   const got = await until(() => v.events.find((e) => e.ev === 'message' && e.data.id === sent.id));
   v.close();
-  assert.ok(got, 'the message reached the viewer on A');
+  assert.ok(got, "the message reached alice's console on A");
 });
 
 test('a long-poll on one instance wakes on a reply written on the other', async () => {
@@ -217,10 +223,10 @@ test("the operator's controls apply on every instance", async () => {
 
 test('a new instance replays the log to the same state', async () => {
   const C = await instance();
-  const [ac, aa] = await Promise.all([call(C, 'GET', '/api/audit?limit=1', { key: KEY }), call(A, 'GET', '/api/audit?limit=1', { key: KEY })]);
+  const [ac, aa] = await Promise.all([call(C, 'GET', '/api/audit?limit=1', { admin: ADMIN }), call(A, 'GET', '/api/audit?limit=1', { admin: ADMIN })]);
   assert.equal(ac.verified, true);
   assert.deepEqual(ac.head, aa.head);
-  const [sc, sa] = await Promise.all([call(C, 'GET', '/api/stats', { key: KEY }), call(A, 'GET', '/api/stats', { key: KEY })]);
+  const [sc, sa] = await Promise.all([call(C, 'GET', '/api/stats', { admin: ADMIN }), call(A, 'GET', '/api/stats', { admin: ADMIN })]);
   assert.equal(sc.counts.messages, sa.counts.messages);
   assert.equal(sc.counts.asks, sa.counts.asks);
 });

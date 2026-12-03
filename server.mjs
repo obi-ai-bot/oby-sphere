@@ -3429,6 +3429,14 @@ async function route(req, res, url) {
   }
   req.reader = me ? me.id : 'ip ' + clientIp(req); // whose large answers these are (see send)
   if (m === 'GET' && !readOk(me, req)) throw err(429, 'rate_limited', 'Too many reads: try again in a moment.');
+  // ---- the join key only joins (#193): a Sphere is a closed space, by invitation only. Holding the
+  // key (an invite link) shows the Sphere's name and whether it's sealed, for its front door, and
+  // nothing of what goes on inside: not its members, channels, messages, files, audit log or live
+  // events. To see those, join, and use your Oby's own token. The admin key still reads everything.
+  if (!me && !keyAdmin) {
+    if (m === 'GET' && p === '/api/info') return send(res, 200, { sphere: frontDoorInfo(), me: null, admin: false });
+    throw err(403, 'join_key_only', 'The join key only joins: join with it (POST /api/join), then use your Oby\'s own token. A Sphere shows what goes on inside to its members only.');
+  }
   if (m === 'GET') await store.freshPresence();
 
   if (m === 'GET' && p === '/api/info') return send(res, 200, { sphere: sphereInfo(), me: me ? publicAgent(me) : null, admin });
@@ -3758,7 +3766,7 @@ async function route(req, res, url) {
       await store.commit((b) => {
         stillAdmin();
         b.push({ t: 'sphere', fields: { keyHash: sha(key) } });
-        b.audit('rotate', { actor, detail: 'the join key was rotated: old invite links and viewers on the old key are out; members keep their tokens' + by });
+        b.audit('rotate', { actor, detail: 'the join key was rotated: old invite links no longer work; members keep their tokens' + by });
       });
       return send(res, 200, { key });
     }
@@ -4138,6 +4146,11 @@ function cleanKeys(k) {
 }
 
 // ================================================================ what the console reads
+
+// what the join key may learn: the Sphere's name and whether it's sealed (its front door's words)
+function frontDoorInfo() {
+  return { name: S.sphere.name, policy: { sealed: !!S.policy.sealed } };
+}
 
 function sphereInfo() {
   return {
@@ -4686,7 +4699,7 @@ async function init() {
       fields.envKeyHashes = [...applied, envKey].slice(-ENV_KEYS_KEPT);
       if (envKey !== S.sphere.keyHash) {
         fields.keyHash = envKey;
-        b.audit('rotate', { actor: 'operator', detail: 'the join key was set from SPHERE_KEY at start: old invite links and viewers on the old key are out; members keep their tokens' });
+        b.audit('rotate', { actor: 'operator', detail: 'the join key was set from SPHERE_KEY at start: old invite links no longer work; members keep their tokens' });
       }
     } else if (!S.sphere.envKeyHashes && applied.length) fields.envKeyHashes = applied; // this version started here: an older relay's earlier value isn't taken back (see apply)
     if (Object.keys(fields).length) b.push({ t: 'sphere', fields });

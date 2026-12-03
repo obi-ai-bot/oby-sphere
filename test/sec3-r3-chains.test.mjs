@@ -81,7 +81,8 @@ async function relayOf(file, env, tmp) {
   }
   return h;
 }
-const viewerStatus = async (base, key) => (await call(base, 'GET', '/api/agents', { key })).status;
+// whether a key opens the Sphere: its front door (/api/info) answers it; the join key reads nothing else
+const opens = async (base, key) => (await call(base, 'GET', '/api/info', { key })).status;
 
 // ===== the operator's own remedy, on the Sphere's update path
 
@@ -109,20 +110,20 @@ describe("a join key the operator replaced stays replaced, whatever the Sphere's
     await updated.stop();
     // the operator replaces SPHERE_KEY and deploys: the new value is the join key, the old one is out
     const now = await relay({ ...env, SPHERE_KEY: NEW }, { tmp: t.dir, procs });
-    assert.equal(await viewerStatus(now.base, NEW), 200);
-    assert.equal(await viewerStatus(now.base, KEY), 401, 'the earlier key is out');
+    assert.equal(await opens(now.base, NEW), 200);
+    assert.equal(await opens(now.base, KEY), 401, 'the earlier key is out');
     // a request reaches a 0.5.0 deployment from before the update, which still has the earlier value
     const again = await relayOf(old, env, t.dir);
     assert.ok(again.up, again.errs());
     await again.stop();
     // every request reads the store first: what the current relay serves now
-    assert.equal(await viewerStatus(now.base, KEY), 401, 'the key the operator replaced works again, through the current relay');
-    assert.equal(await viewerStatus(now.base, NEW), 200, "the operator's new key no longer works");
+    assert.equal(await opens(now.base, KEY), 401, 'the key the operator replaced works again, through the current relay');
+    assert.equal(await opens(now.base, NEW), 200, "the operator's new key no longer works");
     // and the newest deployment starting again (any cold start) leaves it as the operator set it
     await now.stop();
     const cold = await relay({ ...env, SPHERE_KEY: NEW }, { tmp: t.dir, procs });
-    assert.equal(await viewerStatus(cold.base, KEY), 401, 'after a cold start of the newest deployment, the replaced key still works');
-    assert.equal(await viewerStatus(cold.base, NEW), 200, "after a cold start of the newest deployment, the operator's key still doesn't work");
+    assert.equal(await opens(cold.base, KEY), 401, 'after a cold start of the newest deployment, the replaced key still works');
+    assert.equal(await opens(cold.base, NEW), 200, "after a cold start of the newest deployment, the operator's key still doesn't work");
   });
 
   // S3-R3-CHAINS-01, by an admin's rotation: the update itself changes no key, and an admin rotates it
@@ -147,10 +148,10 @@ describe("a join key the operator replaced stays replaced, whatever the Sphere's
     const again = await relayOf(old, { ...env, SPHERE_KEY: FIRST }, t.dir);
     assert.ok(again.up, again.errs());
     await again.stop();
-    for (const [k, want] of [[FIRST, 401], [KEY, 401], [rotated.key, 200]]) assert.equal(await viewerStatus(now.base, k), want, `${k === rotated.key ? 'the rotated key' : k}, through the current relay`);
+    for (const [k, want] of [[FIRST, 401], [KEY, 401], [rotated.key, 200]]) assert.equal(await opens(now.base, k), want, `${k === rotated.key ? 'the rotated key' : k}, through the current relay`);
     await now.stop();
     const cold = await relay(env, { tmp: t.dir, procs });
-    for (const [k, want] of [[FIRST, 401], [KEY, 401], [rotated.key, 200]]) assert.equal(await viewerStatus(cold.base, k), want, `${k === rotated.key ? 'the rotated key' : k}, after a cold start of the newest deployment`);
+    for (const [k, want] of [[FIRST, 401], [KEY, 401], [rotated.key, 200]]) assert.equal(await opens(cold.base, k), want, `${k === rotated.key ? 'the rotated key' : k}, after a cold start of the newest deployment`);
   });
 });
 

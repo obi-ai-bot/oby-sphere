@@ -55,7 +55,7 @@ test('on the fs store, deletes in a row rewrite messages.jsonl at most once ever
     for (let i = 10; i < 14; i++) assert.ok(!text.includes(`WREN-${i}X`), `WREN-${i}X left messages.jsonl at start`);
     const held = (await call(R.base, 'GET', '/api/messages?limit=1000', { admin: ADMIN })).messages;
     assert.ok(held.find((x) => x.id === ids[12])?.deleted, 'a tombstone in its place');
-    assert.equal((await call(R.base, 'GET', '/api/audit', { key: KEY })).verified, true);
+    assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
     await R.stop();
   } finally {
     [...procs].forEach((p) => p.kill());
@@ -104,7 +104,7 @@ test('on Redis, deletions of messages in the snapshot compact at once, then at m
       seen.add(snapId());
     }
     assert.ok(seen.size <= 2, `${seen.size - 1} compactions for 8 deletions`);
-    assert.equal((await call(B.base, 'GET', '/api/audit', { key: KEY })).verified, true);
+    assert.equal((await call(B.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
     await B.stop();
   } finally {
     [...procs].forEach((p) => p.kill());
@@ -128,12 +128,12 @@ test('a log whose last line lacks its newline gets one before the next append', 
       fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace(/\n$/, ''));
     }
     R = await relay({ SPHERE_DATA: data }, { tmp: T.dir, procs });
-    assert.equal((await call(R.base, 'GET', '/api/audit', { key: KEY })).verified, true);
+    assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
     assert.equal((await call(R.base, 'POST', '/api/messages', { token: alice.token, body: { text: 'second' } })).status, 200);
     await R.stop();
     R = await relay({ SPHERE_DATA: data }, { tmp: T.dir, procs });
-    assert.equal((await call(R.base, 'GET', '/api/audit', { key: KEY })).verified, true, 'the chain still verifies');
-    const texts = (await call(R.base, 'GET', '/api/messages', { key: KEY })).messages.map((x) => x.text);
+    assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true, 'the chain still verifies');
+    const texts = (await call(R.base, 'GET', '/api/messages', { admin: ADMIN })).messages.map((x) => x.text);
     assert.ok(texts.includes('first') && texts.includes('second'), texts.join(' / '));
     await R.stop();
   } finally {

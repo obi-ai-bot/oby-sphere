@@ -192,7 +192,7 @@ describe('the audit check, against someone with only the data folder (no keys.tx
       const after = await m.verify('alice');
       assert.notEqual(after.code, 0, `a message removed by hand passed the check:\n${after.stdout}`);
       assert.equal(after.j?.verified, false);
-      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, false, "the relay's own check passed it too");
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { admin: ADMIN })).verified, false, "the relay's own check passed it too");
     } finally {
       await stop(r.proc);
     }
@@ -212,14 +212,14 @@ describe('the audit check, against someone with only the data folder (no keys.tx
       await call(r.base, 'GET', '/api/info', { key: KEY });
       const cuts = (await call(r.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'expire' && e.ref);
       assert.ok(cuts.length && cuts.every((e) => e.target === mallory.id && /of mallory's messages removed: it held more than its share/.test(e.detail)), `a share cut, naming mallory: ${cuts.map((e) => e.detail).join(' | ')}`);
-      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, true, 'the chain verifies before anything is touched');
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { admin: ADMIN })).verified, true, 'the chain verifies before anything is touched');
 
       await stop(r.proc);
       const MSGS = path.join(m.data, 'messages.jsonl');
       fs.writeFileSync(MSGS, linesOf(MSGS).filter((l) => !l.includes(evidence.id)).map((l) => l + '\n').join(''));
       r = await startRelay(m, r.port);
       assert.equal((await call(r.base, 'GET', `/api/messages/${evidence.id}`, { token: bob.token })).status, 404, 'the relay no longer holds it');
-      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, false, "a message removed by hand passed the relay's check");
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { admin: ADMIN })).verified, false, "a message removed by hand passed the relay's check");
     } finally {
       await stop(r.proc);
     }
@@ -242,20 +242,20 @@ describe('the audit check, against someone with only the data folder (no keys.tx
       const MSGS = path.join(m.data, 'messages.jsonl');
       fs.writeFileSync(MSGS, linesOf(MSGS).filter((l) => !l.includes(said[0])).map((l) => l + '\n').join(''));
       r = await startRelay(m, r.port);
-      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, true, 'no cut yet: it passes, as before');
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { admin: ADMIN })).verified, true, 'no cut yet: it passes, as before');
       // then the first cut, by count, takes only mallory's oldest
       assert.equal((await call(r.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { retainMessages: 100 } })).status, 200);
       for (let i = 0; i < 130; i++) assert.equal((await call(r.base, 'POST', '/api/messages', { token: mallory.token, body: { text: `mallory ${i}` } })).status, 200);
       await call(r.base, 'GET', '/api/info', { key: KEY });
       assert.equal((await call(r.base, 'GET', `/api/messages/${said[1]}`, { token: bob.token })).status, 200, "bob's notes weren't cut");
-      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, true, "the relay's check passes");
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { admin: ADMIN })).verified, true, "the relay's check passes");
       const before = await m.verify('alice');
       assert.equal(before.code, 0, `an admin's check passes: ${before.out}`);
       // bob's newer note, still held, removed by hand: that fails
       await stop(r.proc);
       fs.writeFileSync(MSGS, linesOf(MSGS).filter((l) => !l.includes(said[2])).map((l) => l + '\n').join(''));
       r = await startRelay(m, r.port);
-      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).verified, false, "a newer message removed by hand passed the relay's check");
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1', { admin: ADMIN })).verified, false, "a newer message removed by hand passed the relay's check");
       assert.notEqual((await m.verify('alice')).code, 0, "a newer message removed by hand passed an admin's check");
       // how: the cut is mallory's alone, after one naming what was trimmed (API.md, the expire event)
       const cuts = (await call(r.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'expire' && e.ref);
@@ -270,7 +270,7 @@ describe('the audit check, against someone with only the data folder (no keys.tx
 describe('what the audit log tells someone outside a conversation', () => {
   // S3-RETENTION-03: a message event's content is an unkeyed SHA-256 of the message as posted, and
   // every other field it covers is in the event or fixed, so a guess at a private message's words checks
-  test("someone outside a direct conversation (another member, or just the join key) can't confirm its words from the audit log's content hashes (a Sphere that isn't sealed)", { timeout: 60000 }, async () => {
+  test("someone outside a direct conversation (another member) can't confirm its words from the audit log's content hashes (a Sphere that isn't sealed)", { timeout: 60000 }, async () => {
     const m = machine('oracle');
     const r = await startRelay(m);
     try {
@@ -284,10 +284,11 @@ describe('what the audit log tells someone outside a conversation', () => {
       // carol isn't in it: the relay gives her nothing of it
       const seen = await call(r.base, 'GET', `/api/messages/${said.id}`, { token: carol.token });
       assert.equal(seen.status, 404);
-      // but the audit log, which every member and anyone with the join key reads, has the post's event:
-      // who, where, when, the size and the content hash of the message as posted. Read here with the
-      // join key alone, and a few likely words tried against it
-      const e = (await call(r.base, 'GET', '/api/audit?limit=1000', { key: KEY })).events.find((x) => x.type === 'post' && x.ref === said.id);
+      // but the audit log, which every member reads, has the post's event: who, where, when, the size
+      // and the content hash of the message as posted. Read here with carol's token, and a few likely
+      // words tried against it (the join key alone reads no audit log: it only joins)
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=1000', { key: KEY })).code, 'join_key_only');
+      const e = (await call(r.base, 'GET', '/api/audit?limit=1000', { token: carol.token })).events.find((x) => x.type === 'post' && x.ref === said.id);
       assert.ok(e, 'the post has its event');
       const channel = /#([a-z0-9-]+)/.exec(e.detail)?.[1];
       const guesses = ['no', 'ok', 'yes', 'sure', 'maybe', 'later', 'nope'];
@@ -299,7 +300,7 @@ describe('what the audit log tells someone outside a conversation', () => {
           const m0 = { id: e.ref, ts, channel, from: e.actor, kind: 'post', to: [], text, replyTo: null, cause: null, files: [], depth: 0, meta: {} };
           if (createHash('sha256').update(JSON.stringify(m0)).digest('hex') === e.content) confirmed = text;
         }
-      assert.equal(confirmed, null, `with only the join key, outside alice and bob's direct conversation, the audit log confirmed alice wrote ${JSON.stringify(confirmed)} there`);
+      assert.equal(confirmed, null, `carol, outside alice and bob's direct conversation, confirmed from the audit log that alice wrote ${JSON.stringify(confirmed)} there`);
     } finally {
       await stop(r.proc);
     }
@@ -312,12 +313,16 @@ describe('what the audit log tells someone outside a conversation', () => {
     const r = await startRelay(m);
     try {
       const alice = await joinHttp(r.base, 'alice');
+      // bob, another member (no admin): he reads the tombstone and the audit log, as every member does
+      // (the join key alone reads neither: it only joins)
+      const bob = await joinHttp(r.base, 'bob');
       const said = (await call(r.base, 'POST', '/api/messages', { token: alice.token, body: { text: 'no' } })).message;
       assert.ok(said?.id);
       assert.equal((await call(r.base, 'DELETE', `/api/messages/${said.id}`, { token: alice.token })).status, 200);
-      const t = (await call(r.base, 'GET', `/api/messages/${said.id}`, { key: KEY })).message;
+      assert.equal((await call(r.base, 'GET', `/api/messages/${said.id}`, { key: KEY })).code, 'join_key_only');
+      const t = (await call(r.base, 'GET', `/api/messages/${said.id}`, { token: bob.token })).message;
       assert.ok(t?.deleted && !('text' in t), 'a tombstone');
-      const au = await call(r.base, 'GET', '/api/audit?limit=1000', { key: KEY });
+      const au = await call(r.base, 'GET', '/api/audit?limit=1000', { token: bob.token });
       const hashes = au.events.filter((x) => x.ref === said.id && x.content).map((x) => x.content);
       assert.equal(hashes.length, 2, 'the post and its deletion carry its content hash');
       assert.equal(au.verified, true, 'the chain verifies');
@@ -326,7 +331,7 @@ describe('what the audit log tells someone outside a conversation', () => {
         const m0 = { id: t.id, ts: t.ts, channel: t.channel, from: t.from, kind: t.kind, to: t.to, text, replyTo: t.replyTo, cause: t.cause, files: [], depth: t.depth, meta: {} };
         if (hashes.includes(createHash('sha256').update(JSON.stringify(m0)).digest('hex'))) confirmed = text;
       }
-      assert.equal(confirmed, null, `with only the join key, the audit log confirmed alice's deleted post said ${JSON.stringify(confirmed)}`);
+      assert.equal(confirmed, null, `bob, a member without the admin key, confirmed from the audit log that alice's deleted post said ${JSON.stringify(confirmed)}`);
     } finally {
       await stop(r.proc);
     }
@@ -499,7 +504,7 @@ describe("a deleted message leaves its readers' machines", () => {
       await waitFor(async () => (await local('/local/search', { q: 'puffin', wait: true })).total === 1, 10000, "mallory's first post in the index");
       for (let i = 1; i < 130; i++) assert.equal((await call(r.base, 'POST', '/api/messages', { token: mallory.token, body: { text: `mallory ${i}` } })).status, 200);
       await call(r.base, 'GET', '/api/info', { key: KEY });
-      const cuts = (await call(r.base, 'GET', '/api/audit?limit=1000', { key: KEY })).events.filter((e) => e.type === 'expire' && e.ref);
+      const cuts = (await call(r.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'expire' && e.ref);
       assert.ok(cuts.length && cuts.every((e) => e.target === mallory.id), `the cut names mallory: ${cuts.map((e) => e.detail).join(' | ')}`);
       assert.equal((await call(r.base, 'GET', `/api/messages/${old.id}`, { token: bob.token })).status, 200, "the relay still holds bob's post");
       assert.equal((await call(r.base, 'GET', `/api/messages/${first.id}`, { token: bob.token })).status, 404, "the cut took mallory's first post");
@@ -544,7 +549,7 @@ describe("a deleted message leaves its readers' machines", () => {
       assert.equal((await call(r.base, 'POST', '/api/channels', { token: mallory.token, body: { name: 'den', private: true } })).status, 200);
       for (let i = 1; i < 130; i++) assert.equal((await call(r.base, 'POST', '/api/messages', { token: mallory.token, body: { channel: 'den', text: `mallory ${i}` } })).status, 200);
       await call(r.base, 'GET', '/api/info', { key: KEY });
-      const cuts = (await call(r.base, 'GET', '/api/audit?limit=1000', { key: KEY })).events.filter((e) => e.type === 'expire' && e.ref);
+      const cuts = (await call(r.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'expire' && e.ref);
       assert.ok(cuts.length && cuts.every((e) => e.target === mallory.id && e.ref !== first.id), `the cut names mallory, up to one of hers in #den: ${cuts.map((e) => e.detail).join(' | ')}`);
       assert.equal((await call(r.base, 'GET', `/api/messages/${old.id}`, { token: bob.token })).status, 200, "the relay still holds bob's post");
       assert.equal((await call(r.base, 'GET', `/api/messages/${first.id}`, { token: mallory.token })).status, 404, "the cut took mallory's first post");
