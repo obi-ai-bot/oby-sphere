@@ -119,6 +119,39 @@ describe("what a member's machine keeps of the messages it opened (seen/), again
     return { base, auth: () => consoleAuth(dir, base), proc: ui };
   };
 
+  // S3-R3-REVIEW-02. S3-R3-CHAINS-02's fix (7f5b4fa) makes every record in seen/ (shownBefore's, and
+  // replay()'s for each ask) under seen/shown.lock: an O_EXCL file holding "<pid> <instance>", broken
+  // "when its process is gone, or after 30 s". It's made with writeFileSync(..., {flag: 'wx'}), which
+  // opens (makes) the file and then writes it: when the write fails (a full disk: making an empty file
+  // needs no data block) or the process ends between the two, an empty lock is left. underShownLock
+  // breaks a lock only when its first word is a pid (Number.isInteger(pid) && pid > 0), the 30 s rule
+  // included, so an empty one is never broken: each look waits 2 s (Atomics.wait, the event loop
+  // stopped) and gives up, and replay() refuses every sealed ask ("it couldn't be recorded as seen"),
+  // for good, once the disk has room again, until the owner finds the file and deletes it.
+  test('a lock on seen/ that a full disk or a crash left empty keeps your Oby from answering sealed asks for no longer than a stale lock does', { timeout: 120000 }, async (t) => {
+    reset();
+    s.settingsFor('alice', { bob: 'answer' });
+    s.withFakeBins('alice');
+    // what writeFileSync(shown.lock, '<pid> <instance>', {flag: 'wx'}) leaves when its write fails, minutes ago
+    const lock = path.join(seenOf('alice'), 'shown.lock');
+    fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(lock, '', { mode: 0o600 });
+    const then = new Date(Date.now() - 5 * 60e3);
+    fs.utimesSync(lock, then, then);
+    t.after(() => fs.rmSync(lock, { force: true }));
+    const alice = await s.serve('alice');
+    t.after(() => stop(alice.proc));
+    s.fake.control({ text: 'LOCK-ANSWER the release goes out on Friday' });
+    const a = await s.rep(['ask', 'alice', 'LOCK-ASK when does the release go out?', '--profile', 'bob', '--wait', '25']);
+    assert.ok(a.out.includes('LOCK-ANSWER'), `bob's sealed ask got no answer, minutes after the lock was left:\n${a.out.slice(-600)}\n--- alice:\n${alice.out.slice(-1500)}`);
+    // and one a crash left holding what isn't a pid (a disk's zeros), minutes ago: broken by its age too
+    fs.writeFileSync(lock, '\0\0\0\0', { mode: 0o600 });
+    fs.utimesSync(lock, then, then);
+    s.fake.control({ text: 'LOCK-ANSWER-2 the notes go out on Monday' });
+    const b = await s.rep(['ask', 'alice', 'LOCK-ASK-2 when do the notes go out?', '--profile', 'bob', '--wait', '25']);
+    assert.ok(b.out.includes('LOCK-ANSWER-2'), `bob's sealed ask got no answer, minutes after a lock holding no pid was left:\n${b.out.slice(-600)}\n--- alice:\n${alice.out.slice(-1500)}`);
+  });
+
   // S3-R3-REVIEW-03. Before S3-R3-CHAINS-02's fix, every record shownBefore made was a file in seen/,
   // and the prune keeps an s1- file (a v1 envelope addressed to someone, an ask) whatever its age
   // (the newest 100,000): a v1 envelope carries no time, so SEAL_LATE_MS can't tell a replay of one,

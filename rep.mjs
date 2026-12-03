@@ -8288,8 +8288,8 @@ function getSec(p) {
   // what seen/ holds under a name, shown.log first: null when nothing, undefined when it can't be read
   const lookAll = (name) => (!shownSync() ? undefined : shown.has(name) ? shown.get(name)[0] : look(name));
   // fn, with seen/shown.lock held (a holder whose process is gone, or this pid in another start of
-  // it, left it, or held it 30 s, which no write takes: moved aside under a name of its own first, so
-  // of two that found it so only one breaks it); null when it can't be had in 2 s
+  // it, left it, or it's 30 s old, which no write takes, whatever it holds: moved aside under a name of
+  // its own first, so of two that found it so only one breaks it); null when it can't be had in 2 s
   const underShownLock = (fn) => {
     const until = Date.now() + 2000;
     for (;;) {
@@ -8303,22 +8303,28 @@ function getSec(p) {
           return null;
         }
       }
-      let pid = NaN;
-      let by = null;
+      // what it holds, as it was read: a lock whose write never came (a full disk, or a process
+      // ended between making it and writing it) holds nothing, and is broken by its age alone
+      let held = null;
       let age = 0;
       try {
-        [pid, by] = fs.readFileSync(shownLock, 'utf8').split(' ');
-        pid = Number(pid);
+        held = fs.readFileSync(shownLock, 'utf8');
         age = Date.now() - fs.statSync(shownLock).mtimeMs;
       } catch {}
-      if (Number.isInteger(pid) && pid > 0 && (!processAlive(pid) || (pid === process.pid && by !== REP_INSTANCE) || age > 30e3)) {
+      const [w, by] = String(held).split(' ');
+      const pid = Number(w);
+      if (held !== null && (age > 30e3 || (Number.isInteger(pid) && pid > 0 && (!processAlive(pid) || (pid === process.pid && by !== REP_INSTANCE))))) {
         const aside = `${shownLock}.${process.pid}.${randomBytes(3).toString('hex')}.stale`;
+        let moved = false;
         try {
           fs.renameSync(shownLock, aside);
-          if (Number(fs.readFileSync(aside, 'utf8').split(' ')[0]) !== pid) fs.linkSync(aside, shownLock); // a fresh one, taken meanwhile: put back
-        } catch {}
+          moved = true;
+          if (fs.readFileSync(aside, 'utf8') !== held) fs.linkSync(aside, shownLock); // a fresh one, taken meanwhile: put back
+        } catch (e) {
+          if (e.code === 'ENOENT') moved = true; // another broke it first
+        }
         fs.rmSync(aside, { force: true });
-        continue;
+        if (moved) continue;
       }
       if (Date.now() > until) {
         seenErr = 'another process holds seen/shown.lock';
