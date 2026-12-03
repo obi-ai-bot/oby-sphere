@@ -156,10 +156,11 @@ describe('the plugin and its marketplace', () => {
     assert.equal(market.owner?.name, 'Obysphere');
     assert.equal(market.plugins.length, 1);
     const [entry] = market.plugins;
-    assert.equal(entry.source, './plugins/obysphere');
-    assert.ok(!entry.source.includes('..'));
-    const dir = path.join(ROOT, entry.source);
-    assert.ok(fs.statSync(dir).isDirectory(), `${entry.source} is missing`);
+    // this repository's folder, at a release's tag (test/ci-supply-chain.test.mjs checks which)
+    assert.equal(entry.source.path, 'plugins/obysphere');
+    assert.ok(!entry.source.path.includes('..'));
+    const dir = path.join(ROOT, entry.source.path);
+    assert.ok(fs.statSync(dir).isDirectory(), `${entry.source.path} is missing`);
     const manifest = readJson(path.join(dir, '.claude-plugin', 'plugin.json'));
     assert.equal(entry.name, manifest.name);
     assert.equal(entry.version, undefined, 'the version lives in plugin.json only');

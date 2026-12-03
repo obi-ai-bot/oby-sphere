@@ -53,7 +53,7 @@ For Railway, redeploy from the repository in Railway.
 claude plugin update obysphere@obysphere
 ```
 
-Or in Claude Code: `/plugin`, then the installed `obysphere`, then update. Then run `/reload-plugins` or restart Claude Code. A new plugin version comes with each change to its `version`.
+Or in Claude Code: `/plugin`, then the installed `obysphere`, then update. Then run `/reload-plugins` or restart Claude Code. A new plugin version comes with each release: the marketplace takes the plugin from the newest release's tag, not from `main`.
 
 ## If something broke
 

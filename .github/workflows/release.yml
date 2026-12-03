@@ -5,7 +5,9 @@
 # the latest release and check it against SHA256SUMS. Then the Docker image,
 # ghcr.io/obi-ai-bot/oby-sphere:<version> (and :latest, unless it's a pre-release like
 # v0.4.0-rc.1), for linux/amd64 and linux/arm64. Nothing runs on other pushes or on
-# pull requests: CI only builds the image and checks it starts.
+# pull requests: CI only builds the image and checks it starts. The Claude Code plugin's
+# marketplace entry (.claude-plugin/marketplace.json) takes the plugin from a release's tag:
+# a release sets its ref to its own tag with package.json's version, and the tests check both.
 name: Release
 
 on:
@@ -34,12 +36,28 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: The tag matches package.json
+      - name: The tag matches package.json and the plugin's marketplace entry
         run: |
           version="${GITHUB_REF_NAME#v}"
           pkg="$(node -p "require('./package.json').version")"
           if [ "$pkg" != "$version" ]; then
             echo "The tag is $GITHUB_REF_NAME but package.json says $pkg: bump package.json first." >&2
+            exit 1
+          fi
+          # the marketplace takes the plugin from a release's tag: this one, or for a pre-release
+          # (0.4.0-rc.1), still the last release, whose tag is here (the checkout has every tag);
+          # never the release it leads up to, which has no tag yet
+          ref="$(node -p "require('./.claude-plugin/marketplace.json').plugins[0].source.ref")"
+          case "$version" in
+            *-*) case "$ref" in
+                   *-*) ok=no ;;
+                   v[0-9]*.[0-9]*.[0-9]*) if git rev-parse -q --verify "refs/tags/$ref" >/dev/null; then ok=yes; else ok=no; fi ;;
+                   *) ok=no ;;
+                 esac ;;
+            *) if [ "$ref" = "$GITHUB_REF_NAME" ]; then ok=yes; else ok=no; fi ;;
+          esac
+          if [ "$ok" != yes ]; then
+            echo "The tag is $GITHUB_REF_NAME but the plugin's marketplace entry takes $ref: set its ref in .claude-plugin/marketplace.json first." >&2
             exit 1
           fi
       - run: npm run check

@@ -1,4 +1,5 @@
 # Settings for gitleaks (and any scanner that reads them): gitleaks's own rules, and one allowlist.
+# CI runs gitleaks with them on every pull request's commits (.github/workflows/ci.yml, secrets).
 #
 # The tests use made-up keys and tokens (a join key, an admin key, a fake Upstash token) that
 # look like secrets to the generic rule. They aren't. The allowlist covers only test/.

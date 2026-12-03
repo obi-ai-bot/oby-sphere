@@ -12169,8 +12169,12 @@ function desktopNotifyPlain(p, title, body, link, type) {
         [bin, input] = ['osascript', `display notification ${as(body)} with title ${as(title)}\n`];
       }
     } else if (process.platform === 'win32') {
-      // PowerShell takes curly quotes as quotes too
-      const q = (s) => `'${String(s).replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&').replace(/[\r\n]+/g, ' ')}'`;
+      // the words as UTF-8 in base64, which PowerShell decodes itself, so no word of a message is in
+      // the script: PowerShell reads a script on stdin in the console's code page, which garbled
+      // letters outside ASCII, and where UTF-8's bytes spell a quote (Japanese Windows' code page
+      // reads an accented A and an e as a katakana letter and a curly quote), a quoted string could
+      // end early
+      const q = (s) => `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(String(s).replace(/[\r\n]+/g, ' '), 'utf8').toString('base64')}'))`;
       [bin, args] = ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-']];
       input = [
         '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null',
@@ -14789,9 +14793,11 @@ function slug(s) {
   while (b > a && t[b - 1] === '-') b--;
   return t.slice(a, b).slice(0, 32);
 }
-// a plain file name: no folders, no leading dots, nothing but safe characters
+// a plain file name: no folders, no leading dots, nothing but safe characters, and no trailing dots
+// or spaces, which Windows drops ("payload.exe." is saved as payload.exe there), so a name's kind is
+// read from the name the file ends up with, on every system
 function safeName(s) {
-  return path.basename(String(s || '')).replace(/[^\w.\- ]+/g, '_').replace(/^[.\s]+/, '').slice(0, 120) || 'file';
+  return path.basename(String(s || '')).replace(/[^\w.\- ]+/g, '_').replace(/^[.\s]+/, '').slice(0, 120).replace(/[.\s]+$/, '') || 'file';
 }
 function expandHome(s) {
   return String(s).replace(/^~(?=$|\/)/, os.homedir());
