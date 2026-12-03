@@ -46,7 +46,7 @@ const CONTRACT = {
   'mcp-config': {},
   // rep.mjs, new in wave 3 (notify, admin, github)
   notify: { subs: { test: ['--via'] } },
-  admin: { subs: { claim: [], status: [], grant: [], revoke: ['--operator'], suspend: ['--operator'], resume: ['--operator'], remove: ['--yes', '--operator'], policy: ['--sealed', '--join', '--max-depth', '--max-file-bytes', '--keep-days', '--yes', '--pause', '--resume'], 'rotate-key': [], rename: [], audit: ['--out', '--after', '--force', '--since', '--json'], invite: ['--admin', '--expires', '--note'], invites: ['--json'], uninvite: [] } }, // audit: #141; invites: #127
+  admin: { subs: { claim: [], status: [], grant: [], revoke: ['--operator'], suspend: ['--operator'], resume: ['--operator'], remove: ['--yes', '--operator'], release: [], policy: ['--sealed', '--join', '--max-depth', '--max-file-bytes', '--keep-days', '--yes', '--pause', '--resume'], 'rotate-key': [], rename: [], audit: ['--out', '--after', '--force', '--since', '--json'], invite: ['--admin', '--expires', '--note'], invites: ['--json'], uninvite: [] } }, // audit: #141; invites: #127
   github: { subs: { status: [] } },
   // added during the build (instruments)
   instruments: { subs: { new: [], list: [], check: [], remove: [] } },

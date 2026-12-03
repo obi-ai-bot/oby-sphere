@@ -1905,7 +1905,7 @@ Leave it out if you run \`${meCmd()} serve\` in a terminal instead (both at once
 
 const ADMIN_USAGE = `usage: ${meCmd()} admin claim | status | grant <handle> | revoke <handle> | rotate-key [--yes]
        ${meCmd()} admin rename "<the Sphere's new name>"
-       ${meCmd()} admin suspend <handle> | resume <handle> | remove <handle> [--yes]
+       ${meCmd()} admin suspend <handle> | resume <handle> | remove <handle> [--yes] | release <handle>
        ${meCmd()} admin revoke | suspend | resume | remove <handle> --operator   what only the admin key may do
        ${meCmd()} admin invite [--admin] [--expires 7d] [--note "<for whom, for your list>"] | invites [--json] | uninvite <id>
        ${meCmd()} admin policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume] [--yes]
@@ -1922,6 +1922,7 @@ async function adminCmd() {
     suspend: (p) => adminSuspend(p, args[0], true),
     resume: (p) => adminSuspend(p, args[0], false),
     remove: (p) => adminRemove(p, args[0]),
+    release: (p) => adminRelease(p, args[0]),
     policy: adminPolicy,
     'rotate-key': adminRotate,
     rename: (p) => adminRename(p, args),
@@ -2010,6 +2011,23 @@ async function adminRemove(p, handle) {
   });
   out(`${green('✓')} @${slug(a.name)} (${cleanLine(a.owner, 60)}) is removed from this Sphere.`);
   if (op.alone) log(aloneWords);
+}
+
+// a removed member's handle, given out again (the console's Members › Removed members › Release
+// handle): a new member may join with it, and old messages keep their author. Audited (`release`)
+async function adminRelease(p, handle) {
+  if (!handle) die(`usage: ${meCmd()} admin release <handle>`);
+  const { agents } = await client(p).get('/api/agents');
+  const n = slug(handle);
+  const all = (agents || []).filter(validAgent);
+  const a = all.find((x) => slug(x.name) === n && x.removed && !x.released);
+  if (!a) {
+    if (all.some((x) => slug(x.name) === n && !x.removed)) die(`@${n} is a member: only a removed member's handle is released (${meCmd()} admin remove ${n} first).`);
+    const waiting = all.filter((x) => x.removed && !x.released).map((x) => '@' + slug(x.name));
+    die(`No removed member's handle @${n || '?'} waits here. ${waiting.length ? `Waiting: ${waiting.join(', ')}.` : 'None waits.'}`);
+  }
+  await adminFetch(p, 'POST', `/api/admin/agents/${a.id}/release`, {});
+  out(`${green('✓')} @${n} is free again: a new member may join with it. Old messages keep their author.`);
 }
 
 async function adminClaim(p) {

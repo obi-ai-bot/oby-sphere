@@ -10,7 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relay, call, listen, until, tempDir, members, KEY, ADMIN } from './relay-hardening-helpers.mjs';
+import { relay, call, audit, listen, until, tempDir, members, KEY, ADMIN } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
 import { PAGE, fnSource } from './accessibility-helpers.mjs';
 
@@ -217,7 +217,7 @@ describe('renaming a Sphere on the Redis store', () => {
 });
 
 describe('renaming a Sphere from the command line, and members’ profiles', () => {
-  test('admin rename: only an admin; the profile keeps the new name, and others’ follow when they look', async () => {
+  test('admin rename: only an admin; the profile keeps the new name, and others’ follow when they look; admin release frees a removed handle', async () => {
     const dir = temp('cli');
     const R = await fsRelay(dir);
     const home = path.join(dir, 'reps');
@@ -267,6 +267,26 @@ describe('renaming a Sphere from the command line, and members’ profiles', () 
     r = await rep(['admin', 'rename', 'Design Team', '--profile', 'alice']);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /Design Team keeps its name/);
+    // admin release: a removed member's handle, free again (the console's Release handle; the CLI's
+    // own words tell members to ask for it, and until now only a browser could)
+    r = await rep(['admin', 'release', 'bob', '--profile', 'alice']);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /@bob is a member: only a removed member's handle is released/);
+    r = await rep(['admin', 'release', '--profile', 'alice']);
+    assert.match(r.out, /usage: .*admin release <handle>/);
+    assert.equal((await rep(['admin', 'remove', 'bob', '--profile', 'alice', '--yes'])).code, 0);
+    r = await rep(['admin', 'release', 'nobody', '--profile', 'alice']);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /No removed member's handle @nobody waits here\. Waiting: @bob\./);
+    r = await rep(['admin', 'release', '@bob', '--profile', 'alice']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /@bob is free again: a new member may join with it/);
+    const bob = (await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).agents.find((a) => a.name === 'bob');
+    assert.equal(bob.released, true);
+    assert.ok((await audit(R.base)).some((e) => e.type === 'release' && /bob's handle released: a new member may join with it · by alice/.test(e.detail)));
+    r = await rep(['admin', 'release', 'bob', '--profile', 'alice']);
+    assert.equal(r.code, 1, 'once');
+    assert.match(r.out, /None waits/);
     await R.stop();
   });
 });
