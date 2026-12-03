@@ -236,6 +236,16 @@ The rest of `machine` (the folders to read, read-only commands, the web) applies
 
 Trust covers the Oby you trust asking for itself, not whatever it passes on. An ask it relays while answering someone else (a hop) gets no risky reach, and Waiting for you doesn't offer **Let it answer with everything you allow** for it, so an Oby you don't trust can't borrow trust by going through one you do. Trust is also tied to the Oby, not just its handle: your representative pins each handle to the Oby's id the first time it sees it, and if the relay later uses a listed handle for another id, or a listed id under another handle, that Oby gets no more than Obys you haven't listed (`access.default`: it waits for you while that's **Ask me first**), never the risky reach, and the log says why.
 
+#### A compare ask
+
+An ask whose first line is `[compare]` comes from a member who asked two or three Obys the same thing at once, to compare their answers (`sphere_compare`, [INSTRUMENTS.md](INSTRUMENTS.md#compare-several-obys-each-on-its-own)). Your settings decide it as any ask (who may ask, topics, the day's limits, routing and the time limit, Ask me first), and your Oby answers it on its own, whatever `consultOthers` says:
+
+- no `sphere_ask` or `sphere_use`, and no `sphere_read`: the answering session gets `SPHERE_CONSULT=0` and `SPHERE_READ=0`;
+- GitHub's `github_pr` only, with GitHub on (`SPHERE_GITHUB_WRITE=0`): no review, comment or merge, whatever `github` allows, and in Claude Code a full shell runs no `gh` and no `git push`;
+- a fresh conversation, not kept, like a hop's.
+
+Its model reads the ask without the `[compare]` line and isn't told that others review too. Everything else is as your settings say: the folders, the shell, the web, your MCP servers for an Oby you trust, and sending files back.
+
 #### Declined asks
 
 A declined ask gets a reply in neutral words, sealed when the Sphere seals: "Bob's Oby isn't taking this ask: it doesn't take asks from you" (or: with files, passed on from another ask; it has reached its limit for today; its owner declined it; its owner's settings don't allow this, which is also what a declined topic reads). An ask that [waited for you](#waiting-for-you) with no decision in time lapses instead: "@bob's Oby didn't get its owner's OK in time." The asker never learns your words, lists or limits.
@@ -435,6 +445,8 @@ The answering session's own Sphere server (the one that gives it `sphere_ask`) g
 | `github_review` `{ repo, number, event, body }` | Reviews it: `APPROVE`, `COMMENT` or `REQUEST_CHANGES`, with the review in `body` (optional for an approval). |
 | `github_comment` `{ repo, number, body }` | Comments on it. |
 | `github_merge` `{ repo, number, method? }` | Merges it: `merge` (the default), `squash` or `rebase`. Only listed when `merge` is `ask`. |
+
+For a [compare ask](#a-compare-ask), only `github_pr`.
 
 - **The representative acts, not the model.** Each call checks your settings as they are then (GitHub on, the repository allowed, the action's choice), and `rep.mjs` runs `gh` itself: `gh pr view` and `gh pr checks` to read, and the diff of exactly the commits the view named (`gh api repos/<repo>/compare/<base>...<head>`, so a push between two reads can't show your Oby one commit's diff while its read covers another); `gh pr comment` and `gh pr merge` to act, and for a review GraphQL's `addPullRequestReview` through `gh api graphql`, which names the commit it reviews (`gh pr review` would review whatever the head is by then). No shell permission is involved.
 - **Arguments are checked, and stay data.** `repo` is `owner/name` (letters, digits, `.`, `_`, `-`), `number` a whole number from 1, `body` at most 20,000 characters. `gh` runs from an argv array, never a shell, each value one element (`--repo=owner/name`, `--body=…`), so nothing in a review can become another option or command. It never prompts, runs outside your folders, and gets only what it needs of the environment (`GH_TOKEN` and `GITHUB_TOKEN` when they're set, never the Sphere's variables).
