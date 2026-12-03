@@ -1479,12 +1479,28 @@ async function ui() {
   // both loopbacks: browsers try ::1 first for <profile>.localhost, so a program that held
   // [::1]:<port> while this console held 127.0.0.1 alone would get your link and its secret.
   // Either one taken by someone else: no console. No IPv6 on this machine: 127.0.0.1 alone.
+  // Each takes at most CONSOLE_CONNECTIONS connections (Node closes one more as it comes in), so
+  // another user of this machine can't take every file descriptor this process has: your Oby's
+  // answers need them too. Once it listens, what it says is an accept that failed (EMFILE when this
+  // process is out of file descriptors, ENFILE when the machine is): logged, at most once a minute,
+  // and the console goes on; with nothing listening for 'error', Node would end the process (#215)
+  let acceptFails = 0;
+  let acceptSaid = 0;
+  const acceptFailed = (e) => {
+    acceptFails++;
+    if (Date.now() - acceptSaid < 60e3) return;
+    log(yellow("  your console couldn't take a connection: ") + printable(e.message) + (acceptFails > 1 ? ` (${acceptFails} times since it last said so)` : ''));
+    acceptSaid = Date.now();
+    acceptFails = 0;
+  };
   const listenOn = (addr) =>
     new Promise((resolve, reject) => {
       const s = http.createServer(handler);
+      s.maxConnections = CONSOLE_CONNECTIONS;
       s.once('error', reject);
       s.listen(port, addr, () => {
         s.off('error', reject);
+        s.on('error', acceptFailed);
         resolve(s);
       });
     });
@@ -1524,6 +1540,8 @@ async function ui() {
 const CONSOLE_AUTH_HEADER = 'x-obysphere-auth';
 const CONSOLE_CODE_MS = 5 * 60e3; // how long a code that signs a browser in (#code=…) waits to be used
 const CONSOLE_CODES_MAX = 32; // codes not used yet, at most: the oldest goes
+const CONSOLE_CONNECTIONS = 256; // connections each of the console's two listeners takes at once (see ui)
+const LOCAL_BODY_MS = 10e3; // a /local write's body comes within this, or it's a 408 (see readBody)
 const consoleAuthFile = (p) => path.join(p.dir, 'console-auth.json');
 function keepConsoleSecret(p, port, secret) {
   const all = readJsonFile(consoleAuthFile(p), {});
@@ -1636,8 +1654,10 @@ async function localApi(req, res, url, p) {
   const json = async () => {
     let v;
     try {
-      v = JSON.parse((await readBody(req, 256 * 1024)).toString('utf8') || '{}');
-    } catch {}
+      v = JSON.parse((await readBody(req, 256 * 1024, res)).toString('utf8') || '{}');
+    } catch (e) {
+      if (e.status === 408) throw e; // its body didn't come in time: nothing is done
+    }
     // a body held back until a code used twice signed its sender out (the request began with the old
     // secret): nothing it asks for is done, and the answer is the 401 (sendJson, in the catch below)
     if (res.signedOut?.()) die2(401, 'signed out');
@@ -1859,10 +1879,24 @@ async function localInvite(res, m, p, json) {
   return sendJson(res, 405, { error: 'GET or PUT.', code: 'bad_request' });
 }
 
-function readBody(req, max = 16 * 1024 * 1024) {
+// A request's body, at most `max` bytes. Given its answer (`res`: the console's /local writes, a
+// few kilobytes from this machine), it has LOCAL_BODY_MS to come: past that, the answer is a 408
+// that closes the connection, and nothing the request asks for is done. Node would wait 300 s, a
+// window to hold a write open in (a code used twice signs its sender out meanwhile) and a
+// connection held that long
+function readBody(req, max = 16 * 1024 * 1024, res = null) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    const late =
+      res &&
+      setTimeout(() => {
+        if (!res.headersSent) res.setHeader('connection', 'close');
+        const e = new Error(`The request's body didn't come within ${LOCAL_BODY_MS / 1000} seconds.`);
+        e.status = 408;
+        e.code = 'timeout';
+        reject(e);
+      }, LOCAL_BODY_MS);
     req.on('data', (c) => {
       size += c.length;
       if (size > max) {
@@ -1872,8 +1906,15 @@ function readBody(req, max = 16 * 1024 * 1024) {
         reject(e);
       } else chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    req.on('end', () => {
+      clearTimeout(late);
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (e) => {
+      clearTimeout(late);
+      reject(e);
+    });
+    req.once('close', () => clearTimeout(late));
   });
 }
 
@@ -6844,7 +6885,7 @@ async function searchLocalApi(req, res, url, index) {
     if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST only.', code: 'bad_request' });
     let b = null;
     try {
-      b = JSON.parse((await readBody(req, 16 * 1024)).toString('utf8') || '{}');
+      b = JSON.parse((await readBody(req, 16 * 1024, res)).toString('utf8') || '{}');
     } catch (e) {
       if (e.status) throw e;
     }
