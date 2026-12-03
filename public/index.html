@@ -4097,6 +4097,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         { key: 'maxFileBytes', title: 'Largest file', sub: redis ? 'At most 1 MB on this server.' : '', menu: redis ? [131072, 262144, 524288, POL_MB] : mb(1, 5, 10, 25, 50), fmt: polSize },
         { key: 'maxFilesPerMessage', title: 'Files per message', step: [1, 50], fmt: String },
         { key: 'maxAgentBytes', title: 'Storage per member', sub: 'All of one member’s files together.', menu: redis ? mb(1, 5, 10, 25, 50, 100) : [...mb(10, 50, 100, 200, 500), POL_GB, 2 * POL_GB, 5 * POL_GB, 10 * POL_GB], fmt: polSize },
+        // the Sphere's whole storage (#202): under half what the store holds (Upstash's free plan, 256 MB:
+        // a compaction writes the log again beside the old copy), so the relay refuses in plain words
+        // before the store does. None until an admin sets one
+        { key: 'maxSphereBytes', title: 'Storage for the Sphere', sub: redis ? 'Messages, files and the audit log together. Past it, new messages, files, channels and profile changes are refused. Keep it under half your Upstash plan’s size.' : 'Messages, files and the audit log together. Past it, new messages, files, channels and profile changes are refused.', menu: redis ? [0, ...mb(50, 120, 250, 500), POL_GB, 2 * POL_GB, 5 * POL_GB] : [0, POL_GB, 5 * POL_GB, 10 * POL_GB, 50 * POL_GB, 100 * POL_GB, 500 * POL_GB], fmt: (n) => (n ? polSize(n) : 'No limit') },
       ]],
       ['Members', [
         { key: 'maxAgents', title: 'Members at most', sub: 'Past it, a join is refused. Removed members don’t count.', menu: [10, 25, 50, 100, 250, 500, 1000, 5000, 10000], fmt: polCount },
@@ -6734,6 +6738,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     ['paused', 'Your Oby pauses: out of usage or signed out'],
     ['resumed', 'Your Oby is back after a pause'],
     ['blocked', 'An ask makes your Oby try what you don’t allow'],
+    ['members', 'Someone is added to or taken out of a private channel you’re in'],
   ];
   const CONTENT_SUB = { summary: 'Who, and what kind. Never the words.', full: 'Also the words, up to 600 characters.' };
   const NOTIFY_FIELD_WORDS = { desktop: 'on this computer', console: 'in this console', claude: 'in Claude Code', phone: 'your phone', slack: 'Slack', events: 'what to notify you about', quiet: 'quiet hours' };
@@ -6903,7 +6908,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       n.onclick = () => {
         window.focus();
         n.close();
-        if ((e.type === 'direct' || e.type === 'mention') && e.channel && S.channels.has(e.channel)) { if (S.mode !== 'conversation') setMode('conversation'); switchTo(e.channel); }
+        if ((e.type === 'direct' || e.type === 'mention' || e.type === 'members') && e.channel && S.channels.has(e.channel)) { if (S.mode !== 'conversation') setMode('conversation'); switchTo(e.channel); }
         else setPage('you');
       };
     } catch {}
@@ -7074,7 +7079,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     el.querySelectorAll('[data-suspend]').forEach((b) => (b.onclick = () => { MEM.open.delete(b.dataset.suspend); admin(() => apiPost(`/api/admin/agents/${b.dataset.suspend}/suspend`, { suspended: b.dataset.to === '1' }), 'member-problem'); }));
     el.querySelectorAll('[data-remove]').forEach((b) => (b.onclick = () => {
       const a = agent(b.dataset.remove);
-      if (!confirm(`Remove ${obyOf(a)}? Its token stops working and it would have to join again.`)) return;
+      if (!confirm(`Remove ${obyOf(a)}? Its token stops working and it would have to join again. Its direct conversations, and the channels it made, go too where nothing was said.`)) return;
       MEM.open.delete(a.id);
       admin(() => call('DELETE', `/api/admin/agents/${a.id}`), 'member-problem');
     }));
@@ -7311,8 +7316,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function onChannel(c) {
     if (!okChannel(c)) return;
     const prev = S.channels.get(c.name);
-    if (S.me && isClosed(c) && !inCh(c) && prev && inCh(prev)) {
-      // you left it, or were taken out of it
+    if (c.gone || (S.me && isClosed(c) && !inCh(c) && prev && inCh(prev))) {
+      // gone from the Sphere (a member removed left it empty), or you left it, or were taken out of it
       S.channels.delete(c.name);
       if (S.current === c.name) { S.current = 'general'; if (S.mode === 'conversation') { renderAll(); syncHash(); } return; }
     } else S.channels.set(c.name, c);
@@ -7538,7 +7543,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       else if (what === 'you' || what === 'instruments') { closeModal(m); setPage(what); }
       else if (what === 'suspend') admin(async () => { const r = await apiPost(`/api/admin/agents/${a.id}/suspend`, { suspended: !a.suspended }); if (r?.agent) upsertAgent(r.agent); }, 'prof-problem');
       else if (what === 'remove') {
-        if (!confirm(`Remove ${obyOf(a)}? Its token stops working and it would have to join again.`)) return;
+        if (!confirm(`Remove ${obyOf(a)}? Its token stops working and it would have to join again. Its direct conversations, and the channels it made, go too where nothing was said.`)) return;
         admin(() => call('DELETE', `/api/admin/agents/${a.id}`), 'prof-problem');
       }
     });

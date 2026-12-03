@@ -108,6 +108,7 @@ const DEFAULT_POLICY = {
   maxAgentBytes: CFG.store === 'redis' ? 10 * 1024 * 1024 : 200 * 1024 * 1024, // stored files per agent (each counts at least 1 KB)
   retainMessages: 5000,
   keepDays: 0, // keeping messages for a set time: 0 is no time limit (as before), else that many days
+  maxSphereBytes: 0, // a Sphere-wide storage quota (#202; see storageFull): 0 is none, else bytes
   rate: { asksPerMin: 30, writesPerMin: 120, joinsPerMinPerIp: 20, statusPerMin: 240, mePerMin: 30 },
   sealed: false,
   maxAgents: 1000, // members at once (removed ones don't count): past it, a join is refused
@@ -143,6 +144,10 @@ const POLICY_LIMITS = [
   { key: 'maxAgents', min: 2, max: 100000, words: 'members' },
   // keeping messages for a set time: 0 is no time limit; past ten years is no limit anyone means
   { key: 'keepDays', min: 0, max: 3650, words: 'messages kept', show: (v) => (v ? `${Number(v).toLocaleString('en-US')} days` : 'with no time limit'), range: 'keepDays is 0 (no time limit) or a whole number of days, up to 3,650.' },
+  // everything the Sphere stores together (its log, the audit log and files): 0 is no quota (the
+  // default), else at least 1 MB. Set under what the store holds (Upstash's plan), so a write past it
+  // is refused here, in plain words, not by the store; past a terabyte is no quota anyone means
+  { key: 'maxSphereBytes', min: MB, max: 1024 * GB, off: 0, words: 'storage for the Sphere', show: (v) => (v ? fmtBytes(v) : 'no limit'), range: 'maxSphereBytes is 0 (no limit) or a whole number of bytes from 1.0 MB to 1024.0 GB.' },
   // an ask starts a model run on someone's machine: 1 a minute still lets a person ask; 600 (ten a second)
   // is past what any person sends, and still stops Obys caught asking each other in a loop
   { key: 'asksPerMin', rate: true, min: 1, max: 600, words: 'asks per minute' },
@@ -170,7 +175,7 @@ function policyLimitsOf(body) {
   for (const l of POLICY_LIMITS) {
     const v = l.rate ? rate?.[l.key] : body[l.key];
     if (v === undefined) continue;
-    if (!Number.isInteger(v) || v < l.min || v > l.max)
+    if (!Number.isInteger(v) || ((v < l.min || v > l.max) && v !== l.off))
       throw err(400, 'bad_request', l.range || `${l.field} is a whole number from ${l.show(l.min)} to ${l.show(l.max)}${l.bytes ? ' (in bytes)' : ''}${l.key === 'maxFileBytes' || l.key === 'maxAgentBytes' ? ' on this store' : ''}.`);
     set.set(l, v);
   }
@@ -333,6 +338,17 @@ function apply(op, liveEvents = true) {
     }
     case 'channel': {
       const prev = S.channels[op.ch.name];
+      // freed (see freeChannelsOf): its record goes, and its own system lines with it (a cut in the
+      // same commit took them; a copy this instance still holds goes here). Whoever saw it hears it's
+      // gone, as it saw it then: a closed one's members and admins only
+      if (op.ch.gone) {
+        if (!prev) break;
+        delete S.channels[prev.name];
+        closedChannels.delete(prev.name);
+        dropMessages(new Set((byChannel.get(prev.name) || []).filter((m) => m.kind === 'system')));
+        ev.push(['channel', { ...prev, gone: true }, (st) => NOT_REPS(st) && (prev.kind === 'public' || ADMIN_STREAM(st) || (!!st.agentId && prev.members.includes(st.agentId)))]);
+        break;
+      }
       const ch = noteChannel(op.ch);
       // its members see it, and so does one who was just taken out (to drop it)
       ev.push(['channel', ch, (st) => NOT_REPS(st) && (streamSees(st, ch.name) || (!!st.agentId && !!prev?.members.includes(st.agentId)))]);
@@ -1182,12 +1198,16 @@ function fsStore() {
       removeFiles(ids);
     },
     // uploads under way count against their member's quota before they're stored: `bytes` for the
-    // upload `id`, if what's reserved with it still fits in `left` (see reserveUpload)
-    async reserve(agent, id, bytes, left) {
+    // upload `id`, if what's reserved with it still fits in `left` (else false), and with every
+    // member's under way, in `room`, what the Sphere's storage quota leaves (else 'full')
+    async reserve(agent, id, bytes, left, room = Infinity) {
       const mine = reserved.get(agent) || new Map();
       let n = bytes;
       for (const b of mine.values()) n += b;
       if (n > left) return false;
+      let all = bytes;
+      if (room !== Infinity) for (const m of reserved.values()) for (const b of m.values()) all += b;
+      if (all > room) return 'full';
       mine.set(id, bytes);
       reserved.set(agent, mine);
       return true;
@@ -1278,7 +1298,8 @@ return {base, items}`;
 // the string ARGV[5] at the old one: a relay that doesn't know about base (0.3 and
 // before) gets WRONGTYPE there, so it fails instead of reading or appending at the
 // wrong position. Then it trims those entries from the log's head, keeps the new
-// list and lets the old one (KEYS[5]) expire.
+// list and lets the old one (KEYS[5]) expire. A seventh key, the log's change counter, is bumped:
+// every instance reads the new base at its next look, and counts what the store holds from there.
 const COMPACT_LUA = `-- obysphere:compact${LOG_LUA}
 if (redis.call('GET', KEYS[4]) or '') ~= ARGV[1] then return -1 end
 local pos = tonumber(ARGV[2])
@@ -1295,6 +1316,7 @@ redis.call('SET', KEYS[2], tostring(pos))
 redis.call('SET', KEYS[4], ARGV[3])
 redis.call('PERSIST', KEYS[6])
 if KEYS[5] ~= KEYS[6] then redis.call('EXPIRE', KEYS[5], 900) end
+if KEYS[7] then redis.call('INCR', KEYS[7]) end
 return pos`;
 // The same move, alone (base 0, no snapshot), for a log that isn't long enough to compact: once the
 // wait is over (maybeFence), a relay of 0.3 started on it fails too. 1 when it moved it, 0 when it was
@@ -1321,8 +1343,10 @@ function redisStore() {
     rl: CFG.prefix + 'rl:',
     file: CFG.prefix + 'file:',
     rsv: CFG.prefix + 'rsv:', // uploads under way, per member (see reserve)
+    rsvAll: CFG.prefix + 'rsv', // and every member's, for the Sphere's storage quota
     floor: CFG.prefix + 'floor', // the store's version floor (see checkFloor)
   };
+  const sphereHeld = new Set(); // the reservations here that are in rsvAll too
   const LOG_KEYS = ['3', K.log, K.base, K.tail]; // what every log script starts with
   const SEQ_KEYS = ['4', K.log, K.base, K.tail, K.seq]; // and the change counter, for reads and writes
   let applied = 0; // log position applied to memory (absolute: snapshot included)
@@ -1330,7 +1354,45 @@ function redisStore() {
   let snapCount = 0; // entries in the snapshot, as last read
   let compacting = false;
   let compactAfter = 0; // after a failed compaction, wait before the next try
-  let logBytes = 0;
+  // What the store holds (storageBytes: Overview, and the Sphere's storage quota), as this instance
+  // knows it: the snapshot list the pointer names (snapBytes), the older ones still kept for
+  // readers on them ([bytes, until]: each 15 minutes after its replacement, as the pointer says),
+  // one a compaction here is writing, and the tail, entry by entry from tailFrom (a deletion
+  // overwrites its message's entry in place with a tombstone). A compaction elsewhere moves the
+  // base: the tail before it goes, and the pointer says the new snapshot's size
+  let snapBytes = 0;
+  let snapsKept = [];
+  let writing = 0;
+  let tailFrom = 0;
+  const sizes = [];
+  let tailBytes = 0;
+  let notedBase = 0;
+  const sized = (pos, n) => {
+    const i = pos - tailFrom;
+    if (i < 0) return; // in the snapshot
+    while (sizes.length < i) sizes.push(0);
+    tailBytes += n - (sizes[i] || 0);
+    sizes[i] = n;
+  };
+  const trimTail = (to) => {
+    if (to <= tailFrom) return;
+    const k = Math.min(sizes.length, to - tailFrom);
+    for (let i = 0; i < k; i++) tailBytes -= sizes[i];
+    sizes.splice(0, k);
+    tailFrom = to;
+  };
+  const keptOf = (ptr) => (Array.isArray(ptr?.kept) ? ptr.kept.filter((x) => Array.isArray(x) && Number.isFinite(x[0]) && x[1] > Date.now()) : []);
+  // the pointer another instance wrote: its snapshot's size (one from before this version says none:
+  // what this instance counted stays as it was)
+  async function notePointer() {
+    const raw = await call(['GET', K.snap]);
+    if (!raw) return;
+    const ptr = parsePtr(raw);
+    if (!Number.isFinite(ptr.bytes) || ptr.pos <= tailFrom) return;
+    snapBytes = ptr.bytes;
+    snapsKept = keptOf(ptr);
+    trimTail(ptr.pos);
+  }
   // deleting messages: where each message's entry, and each file's records, are in the log (absolute
   // positions); a deletion overwrites them there. A compaction must reach `forceAt` before its usual
   // time: a deletion whose copy is in the snapshot, or a cut by time (keeping messages)
@@ -1475,11 +1537,17 @@ function redisStore() {
         await loadSnapshot(); // compaction: behind the compacted part, the snapshot, then the tail
         continue;
       }
+      // another instance compacted: what the store holds now (once for each base it moved to)
+      if (base > tailFrom && base !== notedBase) {
+        notedBase = base;
+        await notePointer();
+      }
       const items = r[1] || [];
       for (const s of items) {
-        logBytes += s.length;
+        sized(applied, s.length);
         try {
           const op = JSON.parse(s);
+          if (op.t === 'delete') for (const [p, e] of rewritesOf(op)) sized(p, e.length); // what its instance overwrote in place
           apply(op);
           noteAt(op, applied);
           if (refusal(op)) refused++;
@@ -1526,15 +1594,20 @@ function redisStore() {
     const out = [];
     for (const op of b.ops) {
       if (op.t !== 'delete') continue;
-      const m = byId.get(op.id);
-      const at = msgAt.get(op.id);
-      const mine = [];
-      if (m && at !== undefined) mine.push([at, JSON.stringify({ t: 'msg', m: tombstoneOf(m, op) })]);
-      for (const id of op.files || []) for (const p of fileAt.get(id) || []) mine.push([p, JSON.stringify({ t: 'file', f: { id, deleted: true } })]);
-      if (at === undefined || mine.some(([p]) => p < base)) op.soon = true;
+      const mine = rewritesOf(op);
+      if (msgAt.get(op.id) === undefined || mine.some(([p]) => p < base)) op.soon = true;
       out.push(...mine);
     }
     return out;
+  }
+  // a deletion's overwrites, as its instance makes them (and as another reading it counts them)
+  function rewritesOf(op) {
+    const m = byId.get(op.id);
+    const at = msgAt.get(op.id);
+    const mine = [];
+    if (m && at !== undefined) mine.push([at, JSON.stringify({ t: 'msg', m: tombstoneOf(m, op) })]);
+    for (const id of op.files || []) for (const p of fileAt.get(id) || []) mine.push([p, JSON.stringify({ t: 'file', f: { id, deleted: true } })]);
+    return mine;
   }
   async function tryAppend(b, over = []) {
     const entries = b.ops.map((o) => JSON.stringify(o));
@@ -1556,8 +1629,9 @@ function redisStore() {
     // holds now, and the counter its write left is the one to compare with; news is likely soon
     if (seq !== undefined && seq !== null) knownSeq = String(seq);
     if (!b.ops.every(refusal)) quietSince = Date.now();
+    for (const [p, e] of over) sized(p, e.length);
     for (let i = 0; i < b.ops.length; i++) {
-      logBytes += entries[i].length;
+      sized(applied + i, entries[i].length);
       apply(b.ops[i]);
       noteAt(b.ops[i], applied + i);
     }
@@ -1632,16 +1706,19 @@ function redisStore() {
       if (ptr.pos <= applied) throw new Error('the snapshot is behind the log');
       const items = await readList(K.snapList(ptr.id), ptr.count);
       if (!items) continue;
-      logBytes = 0; // the log is this snapshot and its tail now
+      // the log is this snapshot and its tail now
+      let bytes = 0;
       const held = new Set(); // the messages and file records the snapshot holds
+      const named = new Set(); // and the channels
       for (const s of items) {
-        logBytes += s.length;
+        bytes += s.length;
         try {
           const [p, op] = JSON.parse(s);
           if (p >= applied || op.t === 'tally') apply(op);
           else if (op.t === 'msg' && op.m?.deleted) apply({ t: 'delete', id: op.m.id, at: op.m.deleted.at, by: op.m.deleted.by });
           else if (op.t === 'file' && op.f?.deleted) apply({ t: 'delete', files: [op.f.id] });
           if (op.t === 'msg' || op.t === 'file') held.add(op.m?.id ?? op.f?.id);
+          if (op.t === 'channel' && op.ch?.name) named.add(op.ch.name);
           noteAt(op, p);
         } catch (e) {
           console.error('a snapshot entry failed to apply:', e.message);
@@ -1652,9 +1729,16 @@ function redisStore() {
         const ids = messages.filter((m) => !held.has(m.id)).map((m) => m.id);
         const files = Object.keys(S.files).filter((id) => !held.has(id));
         if (ids.length || files.length) apply({ t: 'expire', ids, files });
+        // a channel a removal freed (the fold leaves it out): gone here too
+        for (const ch of Object.values(S.channels)) if (!named.has(ch.name)) apply({ t: 'channel', ch: { ...ch, gone: true } });
       }
       applied = ptr.pos;
       snapCount = ptr.count;
+      snapBytes = bytes;
+      snapsKept = keptOf(ptr);
+      sizes.length = 0;
+      tailBytes = 0;
+      tailFrom = ptr.pos;
       return;
     }
     throw err(503, 'busy', 'The Sphere is busy; try again in a moment.');
@@ -1723,7 +1807,7 @@ function redisStore() {
     // remove, so every message after the last cut is still held
     const at = await lock(async () => {
       await commitLocked((b) => cutOps(b, { exact: true }));
-      return { pos: applied, tally: tallyOp(), retain: S.policy.retainMessages, bytes: logBytes };
+      return { pos: applied, tally: tallyOp(), retain: S.policy.retainMessages };
     });
     const read = await readOps(at.pos);
     if (!read) return false;
@@ -1741,11 +1825,25 @@ function redisStore() {
     folded.push([at.pos - 1, at.tally]);
     const id = token(9);
     const key = K.snapList(id);
-    const bytes = await writeList(key, folded.map((e) => JSON.stringify(e)));
-    const ptr = JSON.stringify({ id, pos: at.pos, count: folded.length, at: now() });
-    const old = read.raw ? K.snapList(read.ptr.id) : key;
-    const moved = `obysphere: this log was compacted, and is now ${K.tail} after the snapshot ${K.snap}. Relays of 0.3 and before can't read it.`;
-    const r = Number(await call(['EVAL', COMPACT_LUA, '6', K.log, K.base, K.tail, K.snap, old, key, read.raw, String(at.pos), ptr, String(folded.length), moved]));
+    const lines = folded.map((e) => JSON.stringify(e));
+    // the old list stays 15 minutes beside the new one (COMPACT_LUA), and those before it their time:
+    // the pointer says so, for every instance's count of what the store holds
+    const kept = [...keptOf(read.ptr), ...(read.raw ? [[Number.isFinite(read.ptr.bytes) ? read.ptr.bytes : snapBytes, Date.now() + 900e3]] : [])];
+    let bytes;
+    let r;
+    writing = lines.reduce((n, s) => n + s.length, 0); // counted while it's written, beside the old one
+    try {
+      bytes = await writeList(key, lines);
+      const ptr = JSON.stringify({ id, pos: at.pos, count: folded.length, at: now(), bytes, kept });
+      const old = read.raw ? K.snapList(read.ptr.id) : key;
+      const moved = `obysphere: this log was compacted, and is now ${K.tail} after the snapshot ${K.snap}. Relays of 0.3 and before can't read it.`;
+      r = Number(await call(['EVAL', COMPACT_LUA, '7', K.log, K.base, K.tail, K.snap, old, key, K.seq, read.raw, String(at.pos), ptr, String(folded.length), moved]));
+    } catch (e) {
+      await call(['DEL', key]).catch(() => {}); // a list cut short goes now, not in an hour
+      throw e;
+    } finally {
+      writing = 0;
+    }
     if (r < 0) {
       await call(['DEL', key]).catch(() => {}); // another instance compacted first: its snapshot stands
       return false;
@@ -1753,7 +1851,9 @@ function redisStore() {
     base = Math.max(base, at.pos);
     if (folding.size) watchFolds(); // deleting messages: one this snapshot may have read before its deletion
     snapCount = folded.length;
-    logBytes = bytes + Math.max(0, logBytes - at.bytes); // the snapshot, and what this instance applied after it
+    snapBytes = bytes;
+    snapsKept = kept;
+    trimTail(at.pos);
     return true;
   }
 
@@ -1890,25 +1990,35 @@ function redisStore() {
     // uploads under way, shared by every instance: a sorted set per member of `<upload id>:<bytes>`,
     // each scored by when it lapses (an instance that dies mid-upload leaves one that goes by
     // itself). Added first, then summed: two instances adding at once both see both, so they never
-    // pass the quota together (at worst both refuse)
-    async reserve(agent, id, bytes, left) {
+    // pass the quota together (at worst both refuse). With the Sphere's storage quota (`room`, what
+    // it leaves), every member's go in one more set too, summed the same way (else 'full')
+    async reserve(agent, id, bytes, left, room = Infinity) {
       const k = K.rsv + agent;
       const t = Date.now();
-      const [, , live] = await pipeline([['ZREMRANGEBYSCORE', k, '-inf', String(t)], ['ZADD', k, String(t + 180000), `${id}:${bytes}`], ['ZRANGEBYSCORE', k, String(t), '+inf'], ['EXPIRE', k, '300']]);
-      const n = (live || []).reduce((s, x) => s + (Number(String(x).split(':').pop()) || 0), 0);
-      if (n <= left) return true;
-      await call(['ZREM', k, `${id}:${bytes}`]).catch(() => {});
-      return false;
+      const m = `${id}:${bytes}`;
+      const all = room !== Infinity;
+      const one = (key) => [['ZREMRANGEBYSCORE', key, '-inf', String(t)], ['ZADD', key, String(t + 180000), m], ['ZRANGEBYSCORE', key, String(t), '+inf'], ['EXPIRE', key, '300']];
+      const r = await pipeline([...one(k), ...(all ? one(K.rsvAll) : [])]);
+      const sum = (l) => (l || []).reduce((s, x) => s + (Number(String(x).split(':').pop()) || 0), 0);
+      const ok = sum(r[2]) > left ? false : all && sum(r[6]) > room ? 'full' : true;
+      if (ok === true) {
+        if (all) sphereHeld.add(m);
+        return true;
+      }
+      await (all ? pipeline([['ZREM', k, m], ['ZREM', K.rsvAll, m]]) : call(['ZREM', k, m])).catch(() => {});
+      return ok;
     },
     async release(agent, id, bytes) {
-      await call(['ZREM', K.rsv + agent, `${id}:${bytes}`]).catch(() => {});
+      const m = `${id}:${bytes}`;
+      await (sphereHeld.delete(m) ? pipeline([['ZREM', K.rsv + agent, m], ['ZREM', K.rsvAll, m]]) : call(['ZREM', K.rsv + agent, m])).catch(() => {});
     },
     async readFile(id) {
       const v = await call(['GET', K.file + id]);
       return v == null ? null : Buffer.from(v, 'base64');
     },
     storageBytes() {
-      return logBytes + Object.values(S.files).reduce((n, f) => n + (f.size || 0), 0);
+      const t = Date.now();
+      return snapBytes + snapsKept.reduce((n, [b, until]) => n + (until > t ? b : 0), 0) + writing + tailBytes + Object.values(S.files).reduce((n, f) => n + (f.size || 0), 0);
     },
     shutdown(done) {
       done();
@@ -2024,7 +2134,8 @@ function withoutKeys(op) {
 // comes after it in the log (an agent before its role, a channel before its messages), so it
 // does here too. A status is also cleared without a status operation (its member removed or
 // suspended, its representative offline); records apply where they first appeared, so a
-// status cleared after its last operation is folded as cleared.
+// status cleared after its last operation is folded as cleared. A channel whose last operation
+// freed it (gone: see freeChannelsOf) is left out: an instance behind the fold drops it too.
 // Deleting messages and cuts (keeping messages): a deleted message is folded as its tombstone,
 // and its files' records as {id, deleted}; a cut's messages and files are left out (a prefix up
 // to its `upto`, or a share cut's `ids`), and the last cut of each kind stays (its messages gone,
@@ -2087,6 +2198,8 @@ function foldOps(entries, retain = Infinity) {
     } else if (recordKey(op)) {
       if (op.t === 'claim' && op.ask && !kept.has(op.ask)) return;
       if (op.t === 'file' && cutFiles.has(op.f?.id)) return;
+      // a channel a removal freed (gone, see freeChannelsOf) and no one made again: nothing of it stays
+      if (op.t === 'channel' && entries[last.get(recordKey(op))][1].ch?.gone) return;
       if (!once(recordKey(op))) return;
       const e = asNow(last.get(recordKey(op)));
       out.push(op.t === 'file' && deletedFiles.has(op.f?.id) ? [e[0], { t: 'file', f: { id: op.f.id, deleted: true } }] : e);
@@ -3044,25 +3157,83 @@ async function maybeCut() {
 // operation carrying the whole record, built from current state, so both stores keep it.
 
 const MAX_MEMBERS = 256; // as many as a sealed message has readers
-// Each channel is a record every instance holds, saves and sends to every reader, kept for good: a
-// member makes at most CHANNELS_PER_MEMBER (public and private; an admin isn't held to it), and a
-// Sphere holds at most CHANNELS_MAX of them and DMS_MAX direct conversations (one per pair)
+// Each channel is a record every instance holds, saves and sends to every reader: a member makes at
+// most CHANNELS_PER_MEMBER (public and private) and opens at most DMS_PER_MEMBER direct
+// conversations (an admin isn't held to either), and a Sphere holds at most CHANNELS_MAX of them and
+// DMS_MAX direct conversations (one per pair). Both per member are the same share of the Sphere's:
+// it takes 40 members to fill either, and removing them frees what they leave empty (freeChannelsOf)
 const CHANNELS_PER_MEMBER = 50;
+const DMS_PER_MEMBER = 500;
 const CHANNELS_MAX = 2000;
 const DMS_MAX = 20000;
 function channelRoom(me, kind) {
   let mine = 0;
   let all = 0;
   let dms = 0;
+  let myDms = 0;
   for (const c of Object.values(S.channels)) {
-    if (c.kind === 'dm') dms++;
-    else {
+    if (c.kind === 'dm') {
+      dms++;
+      if (c.createdBy === me.id) myDms++;
+    } else {
       all++;
       if (c.createdBy === me.id) mine++;
     }
   }
-  const full = kind === 'dm' ? dms >= DMS_MAX && `This Sphere holds as many direct conversations as it takes (${DMS_MAX.toLocaleString('en-US')}).` : all >= CHANNELS_MAX ? `This Sphere holds as many channels as it takes (${CHANNELS_MAX.toLocaleString('en-US')}).` : mine >= CHANNELS_PER_MEMBER && !isAdmin(me) && `You made ${CHANNELS_PER_MEMBER} channels already: that's as many as one member makes (an admin can make more).`;
+  const full =
+    kind === 'dm'
+      ? dms >= DMS_MAX ? `This Sphere holds as many direct conversations as it takes (${DMS_MAX.toLocaleString('en-US')}).` : myDms >= DMS_PER_MEMBER && !isAdmin(me) && `You opened ${DMS_PER_MEMBER} direct conversations already: that's as many as one member opens (an admin can open more).`
+      : all >= CHANNELS_MAX ? `This Sphere holds as many channels as it takes (${CHANNELS_MAX.toLocaleString('en-US')}).` : mine >= CHANNELS_PER_MEMBER && !isAdmin(me) && `You made ${CHANNELS_PER_MEMBER} channels already: that's as many as one member makes (an admin can make more).`;
   if (full) throw denyErr('too_many_channels', 409, full, me.id, null, null, `channels:${me.id}`);
+  if (storageFull(1024)) throw storageErr(me); // a record every instance holds
+}
+
+// A member removed, or its handle released (#202): the direct conversations it's in, and the
+// channels it made, go when nothing is in them, so agents made with the join key, once removed,
+// don't keep the Sphere's channels and direct conversations full for good. A channel's own system
+// lines ("made #x", "added …") don't count, and go with it, in a cut of their own (they have no audit
+// event): the file store's log loses them too, and a channel made again under that name starts
+// clean. One that holds a message, a deleted one's tombstone or a file stays, and so does #general.
+// A private one goes only once none of its other members is still in the Sphere, whoever made it:
+// its name freed, what a member still in it posts there by name (its CLI, its Oby) would make a
+// new public channel of it, sealed for everyone; and agents that add one another to the private
+// channels they make can't keep them from going.
+// Pushes the operations; says what went, or null.
+function freeChannelsOf(b, a) {
+  const withFiles = new Set();
+  for (const f of Object.values(S.files)) if (f.channel && !f.deleted) withFiles.add(f.channel);
+  const stays = (id) => id !== a.id && !!S.agents[id] && !S.agents[id].removed; // a member still in the Sphere
+  const gone = [];
+  const lines = [];
+  for (const ch of Object.values(S.channels)) {
+    if (ch.name === 'general' || withFiles.has(ch.name)) continue;
+    const held = byChannel.get(ch.name) || [];
+    const said = held.some((m) => m.kind !== 'system');
+    const free =
+      ch.kind === 'dm' ? ch.members.includes(a.id) && !held.length
+      : ch.kind === 'private' ? (ch.createdBy === a.id || ch.members.includes(a.id)) && !said && !ch.members.some(stays)
+      : ch.createdBy === a.id && !said;
+    if (!free) continue;
+    gone.push(ch);
+    for (const m of held) lines.push(m.id);
+  }
+  if (!gone.length) return null;
+  if (lines.length) b.push({ t: 'expire', why: 'channel', ids: lines, who: null, upto: null, at: now(), files: [] });
+  for (const ch of gone) b.push({ t: 'channel', ch: { ...ch, gone: true } });
+  const dms = gone.filter((c) => c.kind === 'dm').length;
+  const named = (list) => {
+    const l = list.map((c) => `#${c.name}`);
+    return andList(l.length > 10 ? [...l.slice(0, 9), `${l.length - 9} more`] : l); // an admin isn't held to 50
+  };
+  const made = gone.filter((c) => c.kind !== 'dm' && c.createdBy === a.id);
+  const shared = gone.filter((c) => c.kind !== 'dm' && c.createdBy !== a.id);
+  return andList(
+    [
+      dms ? `${dms} direct conversation${dms === 1 ? '' : 's'}` : '',
+      made.length ? `the channel${made.length === 1 ? '' : 's'} it made (${named(made)})` : '',
+      shared.length ? `the private channel${shared.length === 1 ? '' : 's'} it was in with removed members only (${named(shared)})` : '',
+    ].filter(Boolean),
+  );
 }
 const closedChannels = new Set(); // names of the private and direct channels
 
@@ -3215,6 +3386,7 @@ async function channelRoute(req, res, url, me) {
       if (me) stillMember(me);
       const v = viewOf(req, me); // as it is now: a member that is no longer an admin changes what any member may
       const ch = S.channels[name];
+      if (!ch || ch.kind !== ch0.kind) throw err(404, 'not_found', 'There is no such channel.'); // freed while this came in (freeChannelsOf), or made again since
       const others = remove.filter((id) => id !== me?.id);
       // a private channel: its members change who is in it; a public one: anyone adds, its creator takes others out
       if (!v.all && ch.kind === 'private' && (add.length || others.length) && !ch.members.includes(me.id))
@@ -3223,6 +3395,9 @@ async function channelRoute(req, res, url, me) {
       const added = add.filter((id) => !ch.members.includes(id) && !remove.includes(id));
       const removed = remove.filter((id) => ch.members.includes(id));
       if (!added.length && !removed.length) return;
+      // past the Sphere's storage quota, no one is added (each change stores a line in the channel, an
+      // audit event and the channel's record); taking someone out, or leaving, still goes
+      if (added.length && storageFull(1024)) throw storageErr(me);
       const members = ch.members.filter((id) => !removed.includes(id)).concat(added);
       if (members.length > MAX_MEMBERS) throw err(400, 'bad_request', `A channel has at most ${MAX_MEMBERS} members.`);
       b.push({ t: 'channel', ch: { ...ch, members } });
@@ -3948,6 +4123,8 @@ async function route(req, res, url) {
         const { tokenHash, ...rest } = a;
         b.push({ t: 'agent', a: { ...rest, removed: true }, urgent: true });
         b.audit('remove', { actor, target: a.id, detail: `${a.name} removed: its token no longer works, and its handle isn't given out again${by}` });
+        const freed = freeChannelsOf(b, a);
+        if (freed) b.audit('channel', { actor, target: a.id, detail: `${freed}, with nothing in them, freed: ${a.name} was removed${by}` });
       });
       return send(res, 200, { ok: true });
     }
@@ -3960,6 +4137,9 @@ async function route(req, res, url) {
         const a = Object.hasOwn(S.agents, id) ? S.agents[id] : null;
         if (!a) throw err(404, 'not_found', 'There is no such agent.');
         if (!a.removed) throw err(409, 'not_removed', `${a.name} is a member: only a removed member's handle is released.`);
+        // what emptied since its removal (or what a relay from before this version kept) is freed now
+        const freed = freeChannelsOf(b, a);
+        if (freed) b.audit('channel', { actor, target: a.id, detail: `${freed}, with nothing in them, freed: ${a.name} was removed${by}` });
         if (a.released) return;
         b.push({ t: 'agent', a: { ...a, released: true }, urgent: true });
         b.audit('release', { actor, target: a.id, detail: `${a.name}'s handle released: a new member may join with it${by}` });
@@ -4042,6 +4222,8 @@ async function route(req, res, url) {
       await store.commit(() => {
         throw denyErr('rate_limited', 429, `Too many messages: this Sphere allows ${S.policy.rate.writesPerMin} a minute per agent. Try again in a moment.`, me.id, null, null, `write:${me.id}`);
       });
+    // the Sphere's storage quota too, by what the body says it brings
+    if (storageFull(Number(req.headers['content-length']) || 0)) await store.commit(() => { throw storageErr(me); });
     const body = await readJson(req, MAX_JSON);
     const t0 = process.hrtime.bigint();
     if ([].concat(body.to || []).length && !(await store.rate('ask', me.id, S.policy.rate.asksPerMin)))
@@ -4066,7 +4248,7 @@ async function route(req, res, url) {
     }
     const adding = bufs.reduce((n, [, buf]) => n + Math.max(1024, buf.length), 0);
     const hold = 'p_' + token(8);
-    if (adding && !(await store.reserve(me.id, hold, adding, S.policy.maxAgentBytes - (agentBytes.get(me.id) || 0)))) throw quotaErr();
+    if (adding) await reserveOr(me, hold, adding, S.policy.maxAgentBytes - (agentBytes.get(me.id) || 0));
     // then stored, since building the message is synchronous; a post refused after that takes them
     // away again, so nothing stays stored without a record
     const pre = [];
@@ -4083,6 +4265,9 @@ async function route(req, res, url) {
         // direct conversation's (in a Sphere that isn't sealed, its bytes are the file: a guess would check)
         for (const meta of pre) b.audit('file', { actor: me.id, ref: meta.id, detail: `${me.name} · ${meta.name} · ${fmtBytes(meta.size)}` });
         buildMessage(b, me, body, pre);
+        // the Sphere's storage quota again, by what the message is: a body that didn't say its length
+        // too, and messages that came in together, each as it's committed
+        if (S.policy.maxSphereBytes && storageFull(b.ops.reduce((n, o) => n + JSON.stringify(o).length, 0))) throw storageErr(me);
       });
       relayRing.push(Number(process.hrtime.bigint() - t0) / 1e6);
       return send(res, 200, { message: b.result });
@@ -4105,6 +4290,7 @@ async function route(req, res, url) {
     if (len > max) throw err(413, 'too_large', `That file is larger than ${fmtBytes(max)}.`);
     const quotaLeft = S.policy.maxAgentBytes - (agentBytes.get(me.id) || 0);
     if (quotaLeft < Math.max(1024, len || 0)) throw quotaErr();
+    if (storageFull(Math.max(1024, len || 0))) await store.commit(() => { throw storageErr(me); });
     let name = 'file';
     try {
       name = decodeURIComponent(String(req.headers['x-file-name'] || 'file'));
@@ -4114,7 +4300,7 @@ async function route(req, res, url) {
     // doesn't say), so uploads in parallel can't pass the quota together; released once it's stored
     // and counted, or refused
     const need = req.headers['content-length'] !== undefined && Number.isFinite(len) ? Math.max(1024, len) : Math.min(max, quotaLeft);
-    if (!(await store.reserve(me.id, id, need, quotaLeft))) throw quotaErr();
+    await reserveOr(me, id, need, quotaLeft);
     try {
       const { size, sha256 } = await store.receiveUpload(req, id, Math.min(max, need));
       const meta = fileMeta(me, id, size, sha256, name, req.headers['content-type']);
@@ -4253,6 +4439,9 @@ async function route(req, res, url) {
       const was = awayOf(a);
       if (away) a.away = away;
       else delete a.away;
+      // past the Sphere's storage quota, an away is refused (on Redis each is the whole record again,
+      // and the audit log keeps an event); ending one still goes
+      if (away && storageFull(JSON.stringify(a).length)) throw storageErr(me);
       // saved at once when it starts or ends; a new time on an away that goes on (a representative's
       // pause moves its time as it retries) rides the next save, and the audit log says away and back only
       b.push({ t: 'agent', a, urgent: !was !== !away });
@@ -4307,7 +4496,12 @@ async function route(req, res, url) {
         const offered = cleanOffered(d.instruments); // instruments: names, descriptions and inputs, as data
         if (offered.length) a.declared.instruments = offered;
       }
-      if (keys && (keys.seal !== a.keys?.seal || keys.sign !== a.keys?.sign)) {
+      // past the Sphere's storage quota, a profile change is refused (on Redis each is the whole record
+      // again, up to 16 KB); new keys sent alone still go: without its first keys a member can't take
+      // part in a sealed Sphere, and one whose keys leaked must still be able to replace them
+      const rekey = !!keys && (keys.seal !== a.keys?.seal || keys.sign !== a.keys?.sign);
+      if (!(rekey && Object.keys(body).every((k) => k === 'keys')) && storageFull(JSON.stringify(a).length)) throw storageErr(me);
+      if (rekey) {
         b.audit('keys', { actor: me.id, detail: a.keys ? `${a.name} published new keys: peers that pinned the old ones will warn` : `${a.name} published its keys` });
         a.keys = keys;
       }
@@ -4622,6 +4816,33 @@ function err(status, code, message) {
 }
 function quotaErr() {
   return err(413, 'too_large', `This agent's files would pass its storage quota on this Sphere (${fmtBytes(S.policy.maxAgentBytes)}), counting its uploads under way.`);
+}
+
+// A Sphere-wide storage quota (policy.maxSphereBytes, #202; 0: none): what the store holds now (its
+// log, the audit log and the files: store.storageBytes, as Overview shows it; on Redis, the
+// snapshots it still keeps too) with what a write adds. A message, a file, a channel, a direct
+// conversation, someone added to a channel, an away and a profile change past it are refused here,
+// in plain words, before the store refuses it (Upstash, once its plan is full, with an error the
+// relay can't explain). Uploads under way are reserved against it (reserveOr), and a message is
+// checked again as it's committed, so writes at the same moment pass it by a message at most. What
+// makes room or keeps the Sphere safe (a join, a status, a deletion, taking someone out of a
+// channel, removing a member, a new token, a member's first keys, a policy change) isn't held to it
+function storageFull(adding = 0) {
+  const max = S.policy.maxSphereBytes;
+  return !!max && store.storageBytes() + adding > max;
+}
+// An upload's bytes (or a message's inline files'), reserved before they're read: against its
+// member's quota (left), and with every member's under way against what the Sphere's storage quota
+// leaves, so uploads sent together pass neither (else 413 too_large, or 507 storage_full)
+async function reserveOr(me, id, bytes, left) {
+  const max = S.policy.maxSphereBytes;
+  const ok = await store.reserve(me.id, id, bytes, left, max ? max - store.storageBytes() : Infinity);
+  if (ok === 'full') await store.commit(() => { throw storageErr(me); });
+  if (ok !== true) throw quotaErr();
+}
+function storageErr(me) {
+  const max = S.policy.maxSphereBytes;
+  return denyErr('storage_full', 507, `This Sphere's storage is full: it holds ${fmtBytes(store.storageBytes())}, and its admins set ${fmtBytes(max)} for it. New messages, files, channels, members of a channel and profile changes are refused until an admin keeps fewer messages or raises that limit in Policy.`, me?.id ?? null, null, null, `storage:${me?.id ?? 'operator'}`);
 }
 
 // token bucket: `perMin` a minute, refilled continuously (the fs store)

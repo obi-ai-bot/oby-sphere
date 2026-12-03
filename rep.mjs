@@ -395,8 +395,8 @@ function help() {
   node rep.mjs admin   invite [--admin] [--expires 7d] [--note "<for whom>"] | invites [--json] | uninvite <id>
                                          an invite: a link that works once and expires (no email, no account);
                                          the list says who used each one
-  node rep.mjs admin   policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume]
-                                         this Sphere's admins and policy (--keep-days 0: no time limit). claim makes your Oby an admin:
+  node rep.mjs admin   policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--max-storage <size>] [--pause|--resume]
+                                         this Sphere's admins and policy (--keep-days 0: no time limit; --max-storage 0: none). claim makes your Oby an admin:
                                          it reads the admin key from OBYSPHERE_ADMIN_KEY or asks for it,
                                          never from the command line, and doesn't store it
   node rep.mjs admin   audit export [--out <file> | -] [--after <seq>] [--force]
@@ -1949,7 +1949,7 @@ const ADMIN_USAGE = `usage: ${meCmd()} admin claim | status | grant <handle> | r
        ${meCmd()} admin suspend <handle> | resume <handle> | remove <handle> [--yes] | release <handle>
        ${meCmd()} admin revoke | suspend | resume | remove <handle> --operator   what only the admin key may do
        ${meCmd()} admin invite [--admin] [--expires 7d] [--note "<for whom, for your list>"] | invites [--json] | uninvite <id>
-       ${meCmd()} admin policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume] [--yes]
+       ${meCmd()} admin policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--max-storage <size>] [--pause|--resume] [--yes]
        ${meCmd()} admin audit export [--out <file> | -] [--after <seq>] [--force]
        ${meCmd()} admin audit verify [<file>] [--since <older export>] [--json]`;
 
@@ -2043,7 +2043,7 @@ async function adminRemove(p, handle) {
   const a = await memberByHandle(p, handle, 'remove', op);
   if (!opt.yes) {
     if (!process.stdin.isTTY) die(`Removing @${slug(a.name)} stops its token for good: it would have to join again, under another handle. Add --yes to do it.`);
-    const ans = await askOwner(`Remove @${slug(a.name)} (${cleanLine(a.owner, 60)})? Its token stops working and it would have to join again. [y/N] `);
+    const ans = await askOwner(`Remove @${slug(a.name)} (${cleanLine(a.owner, 60)})? Its token stops working and it would have to join again. Its direct conversations, and the channels it made, go too where nothing was said. [y/N] `);
     if (ans !== 'y' && ans !== 'yes') return log('Not removed.');
   }
   await adminFetch(p, 'DELETE', `/api/admin/agents/${a.id}`, null, op.headers, op.alone).catch((e) => {
@@ -2169,6 +2169,13 @@ async function adminPolicy(p) {
     const v = Number(opt['keep-days']);
     if (opt['keep-days'] === true || !Number.isInteger(v) || v < 0 || v > 3650) die('--keep-days is a whole number of days, up to 3650: how long this Sphere keeps messages (0: no time limit)');
     set.keepDays = v;
+  }
+  // the Sphere's whole storage (#202): 0, none; else at least 1 MB, under what its store holds
+  if (opt['max-storage'] !== undefined) {
+    const none = /^\s*0\s*$/.test(String(opt['max-storage']));
+    const v = none ? 0 : parseSize(opt['max-storage']);
+    if (opt['max-storage'] === true || (!none && !(v >= 1048576))) die('--max-storage is 0 (no limit) or a size of at least 1MB: 200MB or 2GB, all the Sphere stores together');
+    set.maxSphereBytes = v;
   }
   // invites: only an invite joins, or the join key does too
   if (opt.join !== undefined) {
@@ -2309,6 +2316,7 @@ function policyLine(sphere) {
     Number.isFinite(depth) ? `hop limit ${depth}` : 'hop limit ?',
     Number.isFinite(bytes) && bytes > 0 ? `largest file ${fmtSize(bytes)}` : 'largest file ?',
     keptLine(pol),
+    ...(Number(pol.maxSphereBytes) > 0 ? [`storage at most ${fmtSize(Number(pol.maxSphereBytes))}`] : []),
     ...(pol.join === 'invites' ? ['invites only: the invite link no longer joins'] : []),
   ].join(' · ');
 }
@@ -2320,11 +2328,11 @@ function keptLine(pol) {
   return Number.isInteger(most) && most > 0 ? `the newest ${most.toLocaleString('en-US')} messages kept` : 'messages kept ?';
 }
 
-// 5242880, 512KB, 5MB
+// 5242880, 512KB, 5MB, 2GB
 function parseSize(x) {
-  const m = /^(\d+(?:\.\d+)?)\s*(b|k|kb|m|mb)?$/i.exec(String(x).trim());
+  const m = /^(\d+(?:\.\d+)?)\s*(b|k|kb|m|mb|g|gb)?$/i.exec(String(x).trim());
   if (!m) return 0;
-  const mult = { b: 1, k: 1024, kb: 1024, m: 1048576, mb: 1048576 }[(m[2] || 'b').toLowerCase()];
+  const mult = { b: 1, k: 1024, kb: 1024, m: 1048576, mb: 1048576, g: 1073741824, gb: 1073741824 }[(m[2] || 'b').toLowerCase()];
   return Math.floor(Number(m[1]) * mult);
 }
 
@@ -2949,8 +2957,15 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     const d = { ...sum, ...offerFor(p, s, sum) }; // instruments: the valid ones you made, in the room the request leaves
     const key = JSON.stringify(d);
     if (key !== declaredNow) {
-      await api.post('/api/me', { runtime: runtimeLabel(s.routing.default), declared: d });
-      declaredNow = key;
+      try {
+        await api.post('/api/me', { runtime: runtimeLabel(s.routing.default), declared: d });
+        declaredNow = key;
+      } catch (e) {
+        // past the Sphere's storage quota a profile change is refused: your Oby still starts, and
+        // tells it again at its next change or start
+        if (!/\[storage_full\]/.test(e.message)) throw e;
+        log(yellow("  the Sphere's storage is full: what your Oby offers isn't updated there until an admin makes room"));
+      }
     }
     return s;
   };
@@ -6739,6 +6754,8 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   // you again and again costs you a page each time, not the channel's whole history
   function onChannel(c) {
     if (!c || !okName(c.name)) return;
+    // gone from the Sphere (a member removed left it empty): nothing in it to search
+    if (c.gone === true) return void channels.delete(c.name);
     const was = channels.has(c.name) ? searchVisible(c.name, ctx()) : null;
     channels.set(c.name, channelOf(c));
     channelsAt = Date.now();
@@ -11070,10 +11087,10 @@ async function deleteCmd() {
 // instead of acting. The console and Claude Code still record here, and a Slack or phone
 // address on this machine (localhost) is still called, so a test can read what it gets.
 
-const NOTIFY_EVENTS = ['waiting', 'asked', 'direct', 'mention', 'answered', 'failed', 'paused', 'resumed', 'blocked'];
+const NOTIFY_EVENTS = ['waiting', 'asked', 'direct', 'mention', 'answered', 'failed', 'paused', 'resumed', 'blocked', 'members'];
 const NOTIFY_WAYS = ['desktop', 'console', 'claude', 'phone', 'slack'];
 const NOTIFY_WAY_LABEL = { desktop: 'Desktop', console: 'Console', claude: 'Claude Code', phone: 'Phone', slack: 'Slack' };
-const NOTIFY_EVENT_WORDS = { waiting: 'what waits for you', asked: 'asks to your Oby', direct: 'direct messages', mention: 'mentions', answered: 'answers to your asks', failed: "asks your Oby couldn't answer", paused: 'your Oby pausing (out of usage, signed out)', resumed: 'your Oby back after a pause', blocked: "asks that make your Oby try what you don't allow" };
+const NOTIFY_EVENT_WORDS = { waiting: 'what waits for you', asked: 'asks to your Oby', direct: 'direct messages', mention: 'mentions', answered: 'answers to your asks', failed: "asks your Oby couldn't answer", paused: 'your Oby pausing (out of usage, signed out)', resumed: 'your Oby back after a pause', blocked: "asks that make your Oby try what you don't allow", members: "who is in your private channels" };
 const NOTIFY_LOG = process.env.OBYSPHERE_NOTIFY_LOG ? path.resolve(process.env.OBYSPHERE_NOTIFY_LOG) : null;
 // under `node --test` without a log, nothing reaches the desktop or another host
 const NOTIFY_DRY = !NOTIFY_LOG && !!process.env.NODE_TEST_CONTEXT;
@@ -11093,6 +11110,7 @@ const NOTIFY_TITLE = {
   paused: () => "Your Oby paused: its runtime can't answer for now",
   resumed: () => 'Your Oby is back after a pause',
   blocked: (e) => `${e.from ? `@${e.from}'s ask` : 'An ask'} made your Oby try what you don't allow`,
+  members: (e) => `Who is in #${e.channel} changed`,
 };
 const NOTIFY_MANY = {
   waiting: (n) => `${n} asks wait for you`,
@@ -11104,6 +11122,7 @@ const NOTIFY_MANY = {
   paused: (n) => `${n} runtimes paused`,
   resumed: (n) => `${n} runtimes are back`,
   blocked: (n) => `${n} asks made your Oby try what you don't allow`,
+  members: (n) => `${n} changes to who is in your private channels`,
 };
 
 function notifyDefaults() {
@@ -11330,7 +11349,7 @@ function notifyNote(group) {
 
 // where a notification leads (a click on the desktop, the link in Slack): the console's page for
 // it. What waits for you: Your Oby. One ask, answer or failure: its exchange; several: Traffic.
-// A direct message or a mention: its conversation.
+// A direct message, a mention or who is in a private channel: its conversation.
 function notifyLink(base, note) {
   const t = note?.type;
   const ask = ['asked', 'failed', 'answered'].includes(t);
@@ -11338,7 +11357,7 @@ function notifyLink(base, note) {
   if (t === 'waiting' || t === 'blocked') hash = 'page=you';
   else if (ask && note.count === 1 && ID.m.test(String(note.ask || ''))) hash = `page=exchange:${note.ask}`;
   else if (ask) hash = 'page=traffic';
-  else if ((t === 'direct' || t === 'mention') && /^[a-z0-9-]{1,32}$/.test(String(note.channel || ''))) hash = `mode=conversation&c=${note.channel}`;
+  else if ((t === 'direct' || t === 'mention' || t === 'members') && /^[a-z0-9-]{1,32}$/.test(String(note.channel || ''))) hash = `mode=conversation&c=${note.channel}`;
   return hash ? `${base}#${hash}` : base;
 }
 
@@ -12209,7 +12228,9 @@ function notifyConsoleUrl(p, url) {
 const noticed = { mine: new Map(), channels: new Map(), channelsAt: 0, channelsP: null, agents: new Map(), agentsAt: 0, agentsP: null };
 async function noticeMessage(p, m) {
   try {
-    if (!validMessage(m) || !m.from || m.kind === 'system') return;
+    if (!validMessage(m)) return;
+    if (m.kind === 'system') return void (await noticeMembers(p, m));
+    if (!m.from) return;
     const me = p.agent.id;
     if (m.from === me) {
       if (m.kind === 'ask' && !m.cause && !m.depth) noticed.mine.set(m.id, true);
@@ -12244,6 +12265,25 @@ async function noticeMessage(p, m) {
     const title = type !== 'answered' ? null : said.lapsed ? `@${from}'s owner didn't answer in time` : said.declined ? `@${from} declined your ask` : said.error ? `@${from} couldn't answer your ask` : null;
     notifyOwner(p, { type, from, channel: m.channel, body: o.text, ref: m.id, sure, ...(type === 'answered' ? { ask: m.replyTo } : {}), ...(title ? { title } : {}) });
   } catch {}
+}
+// Who is in a private channel you're in changed (#207): an admin adding itself too, after which your
+// Oby seals for it. The relay says so in the channel, from no one ("**bob** added **carol** and
+// **dave**.", "The Sphere's operator took **carol** out.", "**carol** left."), and only a line made
+// of handles and those words is told, as it is. What you changed yourself isn't. Plain in a sealed
+// Sphere too: who is in a channel is the relay's to say either way.
+function membersLine(text) {
+  const t = typeof text === 'string' && text.length <= 20000 ? text : '';
+  if (!/^(?:\*\*[a-z0-9-]{1,64}\*\*|The Sphere's operator) (?:added|took|left)/.test(t) || !t.endsWith('.')) return null;
+  const rest = t.replace(/^The Sphere's operator /, ' ').replace(/\*\*[a-z0-9-]{1,64}\*\*/g, ' ').replace(/\b(?:added|took|out|left|and)\b/g, ' ');
+  return /^[ ,.]*$/.test(rest) ? t.replace(/\*\*/g, '') : null;
+}
+async function noticeMembers(p, m) {
+  const said = membersLine(m.text);
+  if (!said || m.from !== null || said.startsWith(`${p.agent.name} `)) return;
+  noticed.channels.delete(m.channel); // who is in it now
+  const ch = await channelOf(client(p), m.channel);
+  if (ch?.kind !== 'private' || !ch.members.includes(p.agent.id)) return;
+  notifyOwner(p, { type: 'members', channel: m.channel, title: `#${slug(m.channel)}: ${said}`, body: said, ref: m.id });
 }
 async function myAsk(api, p, id) {
   if (noticed.mine.has(id)) return noticed.mine.get(id);
