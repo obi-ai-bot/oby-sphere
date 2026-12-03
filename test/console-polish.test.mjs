@@ -213,7 +213,7 @@ describe("the console's polish", () => {
     assert.ok(!/class="modes"/.test(PAGE) && !/\.modes\b/.test(PAGE), 'nor its styles');
     assert.equal(PAGE.match(/id="rail-console"/g).length, 1);
     assert.equal(PAGE.match(/id="rail-conv"/g).length, 1);
-    assert.match(PAGE, /id="rail-console"[^>]*aria-label="Console"/);
+    assert.match(PAGE, /id="rail-console"[^>]*aria-label="Dashboard"/);
     assert.match(PAGE, /id="rail-conv"[^>]*aria-label="Conversation"/);
     assert.match(SCRIPT, /\$\('#rail-console'\)\.onclick = \(\) => setMode\('console'\)/);
     assert.match(SCRIPT, /\$\('#rail-conv'\)\.onclick = \(\) => setMode\('conversation'\)/);

@@ -143,6 +143,10 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .sidebar-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: var(--bar) 16px 12px; overflow-y: auto; scrollbar-width: none; }
 .side-part { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; }
 .sidebar-title { padding: 0 10px; color: var(--ink); font-size: var(--text-title); font-weight: 600; line-height: 32px; white-space: nowrap; overflow: hidden; mask-image: var(--fade-out); }
+/* your console says so under the Sphere's name, and whose it is (the Sphere's own page doesn't) */
+.sidebar-who { margin: 0 0 6px; padding: 0 10px; color: var(--muted); font-size: var(--text-sm); line-height: 18px; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sidebar-who .who-badge { flex: none; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--chip); color: var(--ink); font-weight: 600; }
+.sidebar-who .who-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-subtitle { margin: 0 0 12px; padding: 0 10px; color: var(--muted); font-size: var(--text-sm); display: flex; align-items: center; gap: 6px; }
 .sidebar-group-head { height: 26px; margin-top: 12px; padding: 0 10px; display: flex; align-items: center; color: var(--label); font-size: var(--text-sm); font-weight: 400; }
 .connector { width: 100%; height: 32px; padding: 0 10px; display: flex; align-items: center; gap: 12px; border-radius: 6px; text-align: left; transition: background-color var(--fade); }
@@ -1381,12 +1385,13 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         <div class="rail-button is-on" id="rail-sphere" role="img" aria-label="Obysphere" data-tip="Obysphere"><span class="sphere-tile" id="tile" aria-hidden="true">O</span></div>
         <div class="rail-sep"></div>
         <div class="rail-tabs" role="tablist" aria-label="View" aria-orientation="vertical">
-          <button class="rail-button" id="rail-console" data-tip="Console" aria-label="Console" role="tab" aria-selected="false" aria-controls="console"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3 13a6 6 0 1 1 12 0"/><path d="M9 13l3-4"/></svg></button>
+          <button class="rail-button" id="rail-console" data-tip="Dashboard" aria-label="Dashboard" role="tab" aria-selected="false" aria-controls="console"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3 13a6 6 0 1 1 12 0"/><path d="M9 13l3-4"/></svg></button>
           <button class="rail-button" id="rail-conv" data-tip="Conversation" aria-label="Conversation" role="tab" aria-selected="false" aria-controls="conv"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5v6a1.5 1.5 0 0 1-1.5 1.5H8l-3.5 3v-3h0A1.5 1.5 0 0 1 3 10.5z"/></svg></button>
         </div>
       </nav>
       <div class="sidebar-content">
         <h2 class="sidebar-title" id="sphere-name">Obysphere</h2>
+        <p class="sidebar-who" id="side-who" hidden></p>
 
         <div class="side-part" id="side-console">
           <p class="sidebar-subtitle" id="health-line"></p>
@@ -2069,14 +2074,21 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   }
 
   // ---------------------------------------------------------------- boot
+  // which place this is, in the tab's title and under the Sphere's name: your console, or the Sphere's own page
+  const placeTitle = (sphere, yours) => `${sphere} · ${yours ? 'your console' : 'Obysphere'}`;
+  const whoLine = (me) => me ? `<span class="who-badge">Your console</span><span class="who-name" title="${esc(me.owner)} (@${esc(me.name)})">${esc(me.owner)} (@${esc(me.name)})</span>` : '';
   async function boot() {
     const [info, ag, ch, ms] = await Promise.all([api('/api/info'), api('/api/agents'), api('/api/channels'), api('/api/messages?limit=500')]);
     $('#root').append($('#tpl-app').content.cloneNode(true));
     S.sphere = info.sphere;
     S.me = CONSOLE ? info.me || null : null;
     S.admin = !!info.admin;
-    document.title = `${S.sphere.name} · Obysphere`;
+    // your console's tab says it's yours; the Sphere's own page keeps the Sphere's name
+    document.title = placeTitle(S.sphere.name, !!CONSOLE);
     $('#sphere-name').textContent = S.sphere.name;
+    const who = $('#side-who');
+    who.innerHTML = whoLine(CONSOLE && S.me);
+    who.hidden = !who.innerHTML;
     $('#tile').textContent = (S.sphere.name.match(/[\p{L}\p{N}]/u) || ['O'])[0].toUpperCase();
     $('#rail-sphere').dataset.tip = S.sphere.name;
     ag.agents.filter(okAgent).forEach((a) => S.agents.set(a.id, a));
