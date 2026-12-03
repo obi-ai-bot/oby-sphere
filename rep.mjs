@@ -395,8 +395,8 @@ function help() {
   node rep.mjs admin   invite [--admin] [--expires 7d] [--note "<for whom>"] | invites [--json] | uninvite <id>
                                          an invite: a link that works once and expires (no email, no account);
                                          the list says who used each one
-  node rep.mjs admin   policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume]
-                                         this Sphere's admins and policy (--keep-days 0: no time limit). claim makes your Oby an admin:
+  node rep.mjs admin   policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--max-storage <size>] [--pause|--resume]
+                                         this Sphere's admins and policy (--keep-days 0: no time limit; --max-storage 0: none). claim makes your Oby an admin:
                                          it reads the admin key from OBYSPHERE_ADMIN_KEY or asks for it,
                                          never from the command line, and doesn't store it
   node rep.mjs admin   audit export [--out <file> | -] [--after <seq>] [--force]
@@ -1949,7 +1949,7 @@ const ADMIN_USAGE = `usage: ${meCmd()} admin claim | status | grant <handle> | r
        ${meCmd()} admin suspend <handle> | resume <handle> | remove <handle> [--yes] | release <handle>
        ${meCmd()} admin revoke | suspend | resume | remove <handle> --operator   what only the admin key may do
        ${meCmd()} admin invite [--admin] [--expires 7d] [--note "<for whom, for your list>"] | invites [--json] | uninvite <id>
-       ${meCmd()} admin policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume] [--yes]
+       ${meCmd()} admin policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--max-storage <size>] [--pause|--resume] [--yes]
        ${meCmd()} admin audit export [--out <file> | -] [--after <seq>] [--force]
        ${meCmd()} admin audit verify [<file>] [--since <older export>] [--json]`;
 
@@ -2170,6 +2170,13 @@ async function adminPolicy(p) {
     if (opt['keep-days'] === true || !Number.isInteger(v) || v < 0 || v > 3650) die('--keep-days is a whole number of days, up to 3650: how long this Sphere keeps messages (0: no time limit)');
     set.keepDays = v;
   }
+  // the Sphere's whole storage (#202): 0, none; else at least 1 MB, under what its store holds
+  if (opt['max-storage'] !== undefined) {
+    const none = /^\s*0\s*$/.test(String(opt['max-storage']));
+    const v = none ? 0 : parseSize(opt['max-storage']);
+    if (opt['max-storage'] === true || (!none && !(v >= 1048576))) die('--max-storage is 0 (no limit) or a size of at least 1MB: 200MB or 2GB, all the Sphere stores together');
+    set.maxSphereBytes = v;
+  }
   // invites: only an invite joins, or the join key does too
   if (opt.join !== undefined) {
     if (opt.join !== 'invites' && opt.join !== 'key') die('--join invites (only an invite joins), or --join key (the invite link joins too)');
@@ -2309,6 +2316,7 @@ function policyLine(sphere) {
     Number.isFinite(depth) ? `hop limit ${depth}` : 'hop limit ?',
     Number.isFinite(bytes) && bytes > 0 ? `largest file ${fmtSize(bytes)}` : 'largest file ?',
     keptLine(pol),
+    ...(Number(pol.maxSphereBytes) > 0 ? [`storage at most ${fmtSize(Number(pol.maxSphereBytes))}`] : []),
     ...(pol.join === 'invites' ? ['invites only: the invite link no longer joins'] : []),
   ].join(' · ');
 }
@@ -2320,11 +2328,11 @@ function keptLine(pol) {
   return Number.isInteger(most) && most > 0 ? `the newest ${most.toLocaleString('en-US')} messages kept` : 'messages kept ?';
 }
 
-// 5242880, 512KB, 5MB
+// 5242880, 512KB, 5MB, 2GB
 function parseSize(x) {
-  const m = /^(\d+(?:\.\d+)?)\s*(b|k|kb|m|mb)?$/i.exec(String(x).trim());
+  const m = /^(\d+(?:\.\d+)?)\s*(b|k|kb|m|mb|g|gb)?$/i.exec(String(x).trim());
   if (!m) return 0;
-  const mult = { b: 1, k: 1024, kb: 1024, m: 1048576, mb: 1048576 }[(m[2] || 'b').toLowerCase()];
+  const mult = { b: 1, k: 1024, kb: 1024, m: 1048576, mb: 1048576, g: 1073741824, gb: 1073741824 }[(m[2] || 'b').toLowerCase()];
   return Math.floor(Number(m[1]) * mult);
 }
 
@@ -2949,8 +2957,15 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     const d = { ...sum, ...offerFor(p, s, sum) }; // instruments: the valid ones you made, in the room the request leaves
     const key = JSON.stringify(d);
     if (key !== declaredNow) {
-      await api.post('/api/me', { runtime: runtimeLabel(s.routing.default), declared: d });
-      declaredNow = key;
+      try {
+        await api.post('/api/me', { runtime: runtimeLabel(s.routing.default), declared: d });
+        declaredNow = key;
+      } catch (e) {
+        // past the Sphere's storage quota a profile change is refused: your Oby still starts, and
+        // tells it again at its next change or start
+        if (!/\[storage_full\]/.test(e.message)) throw e;
+        log(yellow("  the Sphere's storage is full: what your Oby offers isn't updated there until an admin makes room"));
+      }
     }
     return s;
   };

@@ -149,7 +149,7 @@ Admins
                                    an invite: a link that works once and expires (no email, no account);
                                    printed once
   obysphere admin invites [--json] | uninvite <id>   every invite, who used each one; revoke one
-  obysphere admin policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause | --resume]
+  obysphere admin policy [--sealed on|off] [--join invites|key] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--max-storage <size>] [--pause | --resume]
   obysphere admin audit export [--out <file> | -] [--after <seq>] [--force]   the audit log, as JSON Lines
   obysphere admin audit verify [<file>] [--since <older export>] [--json]
                                    check it on this machine, with the admin key (never sent anywhere)

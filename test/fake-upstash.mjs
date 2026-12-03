@@ -185,7 +185,7 @@ export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0
           return [base, items];
         }
         if (script.startsWith('-- obysphere:compact')) {
-          // KEYS log, base, tail, pointer, old snapshot list, new snapshot list;
+          // KEYS log, base, tail, pointer, old snapshot list, new snapshot list (and the change counter);
           // ARGV pointer expected, position, new pointer, new count, what the old log key says once moved
           if ((get(keys[3], 'string')?.v ?? '') !== argv[0]) return -1;
           const pos = Number(argv[1]);
@@ -203,6 +203,7 @@ export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0
           run(['SET', keys[3], argv[2]], true);
           run(['PERSIST', keys[5]], true);
           if (keys[4] !== keys[5]) run(['EXPIRE', keys[4], 900], true);
+          if (keys[6]) run(['INCR', keys[6]], true); // a seventh key: the log's change counter
           return pos;
         }
         if (script.startsWith('-- obysphere:fence')) {
