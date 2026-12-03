@@ -1,3 +1,0 @@
-### Fixed
-
-- **Settings › Runtimes lines up.** Every runtime's row is on one grid: its dot, its name, its state, and at the right edge its "Trusted Obys only" tag, (i) and version. A command to install it or sign it in (`npm install -g @openai/codex`, `cursor-agent login`) gets a line of its own under the state, as wide in every row, to the right edge. Before, a not-installed runtime's tag sat mid-row with its command squeezed beside it, and a not-signed-in one's command wrapped under the name at half width. On a phone, the dot, name and tag come first, with the state and its command under the name.
