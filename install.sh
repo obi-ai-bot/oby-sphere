@@ -100,6 +100,13 @@ fi
 # recursive downloads, and doesn't keep a single download's redirects on https.
 command -v curl >/dev/null 2>&1 || fail "this needs curl to download the Obysphere: it keeps every redirect on HTTPS, which wget can't promise. Install curl (on Debian or Ubuntu: sudo apt install curl), then run this again."
 if [ "$testing" = 1 ]; then protos='=https,http'; else protos='=https'; fi
+# each download within a minute, as obysphere update's: a server that sends nothing, or a byte now
+# and then, ends it instead of holding the installer for good. Tests may set a shorter one
+max_time=60
+if [ "$testing" = 1 ] && [ -n "${OBYSPHERE_TEST_DOWNLOAD_SEC:-}" ]; then
+  case "$OBYSPHERE_TEST_DOWNLOAD_SEC" in 0|*[!0-9]*) fail "OBYSPHERE_TEST_DOWNLOAD_SEC is a number of seconds, at least 1" ;; esac
+  max_time="$OBYSPHERE_TEST_DOWNLOAD_SEC"
+fi
 # GitHub over https and nothing else, redirects too (with the test variables, the test server and
 # nothing else), as obysphere update does
 from_github() {
@@ -118,8 +125,8 @@ from_github() {
   return 1
 }
 # GitHub sends a release's files on to where it keeps them: curl follows no redirect itself, and each
-# is checked before it's followed, at most 5. Cut off at 64 MB, as obysphere update does (the app is
-# far smaller).
+# is checked before it's followed, at most 5. Cut off at 64 MB and after a minute, as obysphere update
+# does (the app is far smaller).
 fetch() {
   url="$1"
   hops=0
@@ -129,7 +136,10 @@ fetch() {
       printf 'obysphere install: refusing to download from %s: the app comes from GitHub only\n' "${url%%://*}://${p%%/*}" >&2
       return 1
     fi
-    url="$(curl -fsS --no-location --proto "$protos" --max-filesize 67108864 -w '%{redirect_url}' -o "$2" "$url")" || return 1
+    url="$(curl -fsS --no-location --proto "$protos" --max-filesize 67108864 --max-time "$max_time" -w '%{redirect_url}' -o "$2" "$url")" || {
+      [ $? -ne 28 ] || printf 'obysphere install: the download took longer than %s seconds: check your network and try again\n' "$max_time" >&2
+      return 1
+    }
     [ -n "$url" ] || return 0
     hops=$((hops + 1))
     [ "$hops" -le 5 ] || { printf 'obysphere install: the download was sent on too many times\n' >&2; return 1; }
