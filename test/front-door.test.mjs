@@ -19,7 +19,8 @@ const SERVER = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8');
 const KEY = 'join-key-front-door-0123456789';
 const tick = () => new Promise((r) => setImmediate(r));
 
-// the page in a fake browser: its elements by id, storage, history and fetch
+// the page in a fake browser: its elements by id, storage, history and fetch. stored: the join key
+// this tab keeps (sessionStorage, #213); local: what localStorage holds
 async function openDoor({ hash = '', stored = null, local: kept = [], info = { status: 200, body: { sphere: { name: 'Rock Garden', policy: { sealed: true } } } }, host = 'sphere.example', protocol = 'https:' } = {}) {
   const els = new Map();
   const el = (sel) => {
@@ -27,7 +28,8 @@ async function openDoor({ hash = '', stored = null, local: kept = [], info = { s
     if (!els.has(id)) els.set(id, { id, innerHTML: '', textContent: '', value: '', focused: false, focus() { this.focused = true; } });
     return els.get(id);
   };
-  const local = new Map([...(stored ? [['obysphere.key', stored]] : []), ...kept]);
+  const local = new Map(kept);
+  const session = new Map(stored ? [['obysphere.key', stored]] : []);
   const calls = [];
   const replaced = [];
   const location = { hash, pathname: '/', search: '', hostname: host, protocol, origin: `${protocol}//${host}` };
@@ -35,7 +37,7 @@ async function openDoor({ hash = '', stored = null, local: kept = [], info = { s
     location,
     history: { replaceState: (s, t, u) => { replaced.push(u); location.hash = ''; } },
     localStorage: { getItem: (k) => (local.has(k) ? local.get(k) : null), setItem: (k, v) => local.set(k, String(v)), removeItem: (k) => local.delete(k) },
-    sessionStorage: { removeItem() {} },
+    sessionStorage: { getItem: (k) => (session.has(k) ? session.get(k) : null), setItem: (k, v) => session.set(k, String(v)), removeItem: (k) => session.delete(k) },
     document: { title: '', querySelector: el, querySelectorAll: () => [] },
     // info: the relay's answer, or a function of the request that gives it
     fetch: async (url, opts) => { calls.push({ url: String(url), opts }); const i = typeof info === 'function' ? info(opts) : info; return { status: i.status, ok: i.status < 300, json: async () => i.body }; },
@@ -45,7 +47,7 @@ async function openDoor({ hash = '', stored = null, local: kept = [], info = { s
   vm.runInNewContext(SCRIPT, ctx);
   await tick();
   await tick();
-  return { html: el('door').innerHTML, el, title: ctx.document.title, calls, local, replaced, ctx };
+  return { html: el('door').innerHTML, el, title: ctx.document.title, calls, local, session, replaced, ctx };
 }
 
 describe('the Sphere’s front door', () => {
@@ -66,13 +68,13 @@ describe('the Sphere’s front door', () => {
     for (const api of ['/api/agents', '/api/messages', '/api/channels', '/api/audit', '/api/stream', '/api/files', '/api/stats']) assert.ok(!SCRIPT.includes(api), `never ${api}`);
   });
 
-  test('the key leaves the address bar, and this browser keeps it for the next visit', async () => {
+  test('the key leaves the address bar, and this tab keeps it for a reload', async () => {
     const d = await openDoor({ hash: `#key=${KEY}&admin=admin-key-from-link` });
     assert.deepEqual(d.replaced, ['/'], 'nothing of the link stays in the address');
-    assert.equal(d.local.get('obysphere.key'), KEY);
-    assert.ok(![...d.local.values()].includes('admin-key-from-link'), 'an admin key from a link is never kept');
+    assert.equal(d.session.get('obysphere.key'), KEY);
+    assert.ok(![...d.local.values(), ...d.session.values()].includes('admin-key-from-link'), 'an admin key from a link is never kept');
     const again = await openDoor({ stored: KEY });
-    assert.equal(again.calls[0].opts.headers['x-sphere-key'], KEY, 'the next visit opens it from what this browser kept');
+    assert.equal(again.calls[0].opts.headers['x-sphere-key'], KEY, 'a reload opens it from what this tab kept');
   });
 
   test('its name, sealed and invite-only, how to join and where members go; nothing of who is inside', async () => {
@@ -121,7 +123,7 @@ describe('the Sphere’s front door', () => {
 
   test('a key that no longer opens it is forgotten, and the page says to ask for a new link', async () => {
     const d = await openDoor({ stored: KEY, info: { status: 401, body: { error: 'no' } } });
-    assert.ok(!d.local.has('obysphere.key'));
+    assert.ok(!d.session.has('obysphere.key'));
     assert.match(d.html, /Your invite link doesn’t open this Sphere any more\. Ask whoever invited you for a new one\./);
     assert.match((await openDoor({ stored: KEY, info: { status: 429, body: {} } })).html, /Too many tries from this address/);
   });
@@ -132,18 +134,19 @@ describe('the Sphere’s front door', () => {
     const info = (opts) => (opts.headers['x-sphere-key'] === KEY ? { status: 200, body: { sphere: { name: 'Rock Garden', policy: { sealed: true } } } } : { status: 401, body: { code: 'unauthorized' } });
     const d = await openDoor({ hash: `#key=${OTHER}`, stored: KEY, info });
     assert.deepEqual(d.calls.map((c) => c.opts.headers['x-sphere-key']), [OTHER, KEY], 'the link’s key, then the kept one');
-    assert.equal(d.local.get('obysphere.key'), KEY, 'the kept key stays');
+    assert.equal(d.session.get('obysphere.key'), KEY, 'the kept key stays');
     assert.match(d.html, /Rock Garden/);
     // with nothing kept, the link's key isn't kept either: it was never checked to open anything
     const n = await openDoor({ hash: `#key=${OTHER}`, info });
-    assert.ok(!n.local.has('obysphere.key'));
+    assert.ok(!n.session.has('obysphere.key'));
     assert.match(n.html, /doesn’t open this Sphere/);
   });
 
   test('what the console’s page kept at this address, when the relay served it here, goes', async () => {
     const then = '2026-01-01T00:00:00.000Z';
     const d = await openDoor({ stored: KEY, local: [['obysphere.read', JSON.stringify({ general: then, 'layoffs-q4': then })], ['obysphere.mode', 'conversation'], ['obysphere.map', 'week'], ['obysphere.welcomed', '1'], ['obysphere.admin', 'an-admin-key']] });
-    assert.deepEqual([...d.local.keys()], ['obysphere.key']);
+    assert.deepEqual([...d.local.keys()], []);
+    assert.deepEqual([...d.session.keys()], ['obysphere.key'], 'the join key this tab keeps');
   });
 
   test('a bookmark of the console’s old pages here gets a line saying where they are', async () => {
@@ -164,8 +167,8 @@ describe('the Sphere’s front door', () => {
     assert.ok(!('x-sphere-key' in d.calls[0].opts.headers), 'the invite, not a key this browser kept');
     assert.equal(d.calls[0].opts.credentials, 'omit');
     assert.deepEqual(d.replaced, ['/']);
-    assert.ok(![...d.local.values()].some((v) => v.includes('inv_')), 'it’s used once: not kept');
-    assert.equal(d.local.get('obysphere.key'), KEY, 'a key kept before stays as it was');
+    assert.ok(![...d.local.values(), ...d.session.values()].some((v) => v.includes('inv_')), 'it’s used once: not kept');
+    assert.equal(d.session.get('obysphere.key'), KEY, 'a key kept before stays as it was');
   });
 
   test('an open invite: the Sphere’s name, and its link in every join command, with how long it works', async () => {
@@ -184,7 +187,7 @@ describe('the Sphere’s front door', () => {
     const d = await openDoor({ hash: `#invite=${INVITE}`, info: { status: 401, body: { error: 'This invite was already used', code: 'invite_used' } } });
     assert.match(d.html, /This invite was used or has expired: ask whoever invited you for a new one\./);
     assert.match(d.html, /<h1>A private Obysphere<\/h1>/);
-    assert.ok(!d.local.size, 'nothing kept');
+    assert.ok(!d.local.size && !d.session.size, 'nothing kept');
     // a link cut short isn't an invite: the page opens as with none
     const cut = await openDoor({ hash: '#invite=inv_abcdefABCDEF.short', info: OPEN });
     assert.equal(cut.calls.length, 0);
@@ -200,7 +203,7 @@ describe('the Sphere’s front door', () => {
     await tick();
     assert.equal(d.calls[0].opts.headers['x-sphere-invite'], INVITE);
     assert.ok(d.el('door').innerHTML.includes(`#invite=${INVITE}`));
-    assert.ok(!d.local.size);
+    assert.ok(!d.local.size && !d.session.size);
   });
 
   test('a Sphere that takes invites only: the shared link’s door has no join steps, and says to ask an admin', async () => {

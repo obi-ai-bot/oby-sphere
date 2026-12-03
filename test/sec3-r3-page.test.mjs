@@ -134,22 +134,28 @@ describe("the Sphere's own page in a real browser", () => {
     assert.deepEqual(asked, [['/api/info', false]], 'the page asks the relay for its name and sealing only, and never with the admin key');
   });
 
-  // S3-R3-PAGE-04
+  // S3-R3-PAGE-04. The front door keeps the key for its tab (sessionStorage, #213): what it keeps is
+  // what a reload, or coming back in that tab, opens
   test("a link whose #key= doesn't open the Sphere never replaces the key this browser keeps for it", { timeout: 60000 }, async (t) => {
     const r = await sphere(t);
     await members(r.base, ['alice']);
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     t.after(() => context.close());
+    const page = await context.newPage();
+    // a navigation of the tab to the Sphere's address (from elsewhere: a link to the same page with
+    // another #… would only change its hash)
+    const visit = async (url) => {
+      await page.goto('about:blank');
+      await page.goto(url);
+    };
     // what the front door does when it's opened with no link: it opens (the Sphere's name and how to
     // join), asks for an invite link, or stops (an error in its console, and nothing on the screen)
     const comeBack = async () => {
-      const p = await context.newPage();
-      const failed = p.waitForEvent('console', { predicate: (m) => m.type() === 'error' && !/Failed to load resource/.test(m.text()), timeout: 15000 }).then(() => 'stopped', () => 'nothing');
-      await p.goto(`${r.base}/`);
-      const shown = p.waitForSelector('#join-h, #open', { timeout: 15000 }).then((el) => el.evaluate((n) => (n.id === 'join-h' ? 'opened' : 'asks for a key')), () => 'nothing');
+      const failed = page.waitForEvent('console', { predicate: (m) => m.type() === 'error' && !/Failed to load resource/.test(m.text()), timeout: 15000 }).then(() => 'stopped', () => 'nothing');
+      await visit(`${r.base}/`);
+      const shown = page.waitForSelector('#join-h, #open', { timeout: 15000 }).then((el) => el.evaluate((n) => (n.id === 'join-h' ? 'opened' : 'asks for a key')), () => 'nothing');
       const what = await Promise.race([shown, failed]);
-      const kept = await p.evaluate(() => localStorage.getItem('obysphere.key'));
-      await p.close();
+      const kept = await page.evaluate(() => sessionStorage.getItem('obysphere.key'));
       return { what, kept };
     };
     const got = {};
@@ -157,17 +163,13 @@ describe("the Sphere's own page in a real browser", () => {
     // with a key that isn't this Sphere's: a wrong one, and one no header can carry
     for (const bad of ['not-this-spheres-key-0123456789abcd', '\u2603-not-a-key-\u2603']) {
       // the newcomer opened the Sphere's page with their invite link: the page keeps its key
-      const first = await context.newPage();
-      await first.goto(`${r.base}/#key=${encodeURIComponent(KEY)}`);
-      await first.waitForSelector('#join-h');
-      await first.close();
+      await visit(`${r.base}/#key=${encodeURIComponent(KEY)}`);
+      await page.waitForSelector('#join-h');
       assert.deepEqual(await comeBack(), { what: 'opened', kept: KEY }, 'the invite link opened the Sphere');
-      const other = await context.newPage();
-      await other.goto(`${r.base}/#key=${encodeURIComponent(bad)}`);
-      await other.waitForFunction(() => !location.hash.includes('key='), null, { timeout: 10000 }); // the page read it
-      await other.waitForSelector('#join-h, #open', { timeout: 15000 }); // and answered it
-      await other.close();
-      // they come back later, as always, with no link
+      await visit(`${r.base}/#key=${encodeURIComponent(bad)}`);
+      await page.waitForFunction(() => !location.hash.includes('key='), null, { timeout: 10000 }); // the page read it
+      await page.waitForSelector('#join-h, #open', { timeout: 15000 }); // and answered it
+      // they come back later in that tab, with no link
       got[bad] = await comeBack();
     }
     assert.deepEqual(got, { 'not-this-spheres-key-0123456789abcd': { what: 'opened', kept: KEY }, '\u2603-not-a-key-\u2603': { what: 'opened', kept: KEY } });

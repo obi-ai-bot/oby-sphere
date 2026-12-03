@@ -297,7 +297,8 @@ describe("the Sphere's own page, in a real browser", () => {
     await page.goto(`${r.base}/#key=${encodeURIComponent(KEY)}`);
     await page.waitForSelector('#join-h');
     const kept = await page.evaluate(() => ({ local: Object.keys(localStorage).sort(), session: Object.keys(sessionStorage) }));
-    assert.deepEqual(kept, { local: ['obysphere.key'], session: [] }, 'what this browser keeps for the Sphere\'s address after the visit');
+    // the join key the link carried, for this tab only (#213)
+    assert.deepEqual(kept, { local: [], session: ['obysphere.key'] }, 'what this browser keeps for the Sphere\'s address after the visit');
   });
 });
 

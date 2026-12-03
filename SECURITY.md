@@ -19,6 +19,7 @@ A Sphere has these kinds of participant, and protects each from the others:
 ### The join key
 
 - **The join key only joins.** It's the `#key=…` in an invite link, and the relay answers it on two calls: `POST /api/join`, and `GET /api/info`, which gives it the Sphere's name and whether it's sealed, for the front door's words. Everything else with it alone is refused (`403 join_key_only`), reads and writes: the members, channels, messages, files, audit log, stats and live events, public channels included. A leaked invite link can't watch quietly: to see anything it has to join, which the audit log records and every member sees.
+- **Where a browser keeps it.** The front door reads `#key=` out of the address bar and keeps the key for that tab only (`sessionStorage`), so a reload shows the door again and nothing is left once the tab is closed. Older versions kept it in `localStorage`, for good; a visit takes that out.
 - **A shared key, until invites are per person.** Anyone with the link can join, within the join limits (joins a minute per address, and the most members a Sphere takes), until an admin rotates the key: old links stop working, and members keep their tokens. Keep it inside your team.
 
 ### Admins
