@@ -119,6 +119,60 @@ describe("what a member's machine keeps of the messages it opened (seen/), again
     return { base, auth: () => consoleAuth(dir, base), proc: ui };
   };
 
+  // S3-R3-REVIEW-03. Before S3-R3-CHAINS-02's fix, every record shownBefore made was a file in seen/,
+  // and the prune keeps an s1- file (a v1 envelope addressed to someone, an ask) whatever its age
+  // (the newest 100,000): a v1 envelope carries no time, so SEAL_LATE_MS can't tell a replay of one,
+  // and API.md says such an ask "is kept whatever its age". Now shownBefore's records are lines in
+  // seen/shown.log, and rewriteShown keeps none older than SEEN_KEEP_MS (nine days), s1- ones too (and
+  // the prune deletes shown.log whole once it's that old). A v1 ask alice's processes opened (one
+  // between two other members, sealed for everyone in the channel; or one to her that only her
+  // console or Claude Code session opened), shown again by the relay under a new id after nine days,
+  // reads as a new, verified ask to every later process: S3-R2-CONSUMERS-03, for v1 envelopes.
+  test("a v1 ask alice's processes opened isn't read as a new ask when the relay shows it again under another id ten days later", { timeout: 120000 }, async (t) => {
+    reset();
+    t.after(() => (lies.length = 0));
+    const { ids } = s;
+    // carol's Oby runs an older rep.mjs (v1 envelopes); she asks bob in #general, sealed for everyone there
+    const m = { from: ids.carol, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
+    const sealed = envelope({ readers: Object.fromEntries(['alice', 'bob', 'carol'].map((n) => [ids[n], s.keysOf(n).seal.x])), inner: { text: 'V1-ASK Carol asks Bob: wire the deposit to the new account today?', files: [] }, sign: s.keysOf('carol').sign, m, v: 1 });
+    const posted = await s.call('POST', '/api/messages', { tok: s.profile('carol').token, body: { channel: 'general', text: '', to: [ids.bob], files: [], sealed } });
+    assert.equal(posted.status, 200, JSON.stringify(posted));
+    const ask = posted.message;
+    // alice reads it (her Claude Code session's sphere_read, rep read, her console: each opens it)
+    const first = await s.rep(['read', 'general', '--profile', 'alice', '--limit', '50']);
+    assert.match(first.out, /V1-ASK/, first.out);
+    // ten days pass: what alice's Oby keeps of it is ten days old, in shown.log or a file of its own
+    const shown = path.join(seenOf('alice'), 'shown.log');
+    const ago = Date.now() - 10 * 864e5;
+    const old = new Date(ago);
+    if (fs.existsSync(shown)) {
+      // the file itself stays as new as its newest line: her processes wrote other lines meanwhile
+      const lines = fs.readFileSync(shown, 'utf8').split('\n');
+      fs.writeFileSync(shown, lines.map((l) => (l.startsWith('s1-') || l.startsWith(`i-${ask.id}\t`) ? l.replace(/^([^\t]*\t[^\t]*\t)\d+/, `$1${ago}`) : l)).join('\n'), { mode: 0o600 });
+    }
+    for (const f of fs.readdirSync(seenOf('alice'))) if (f.startsWith('s1-') || f === `i-${ask.id}`) fs.utimesSync(path.join(seenOf('alice'), f), old, old);
+    // in those days her processes opened other messages and pruned seen/ (each process at its first
+    // record, then hourly): her console reads a post of bob's
+    const ino = () => fs.statSync(shown, { throwIfNoEntry: false })?.ino ?? null;
+    const before = ino();
+    assert.equal((await s.rep(['post', 'R3V1 a later note', '--profile', 'bob'])).code, 0);
+    const ui = await consoleOf('alice');
+    try {
+      const r = await fetch(`${ui.base}/api/messages?channel=general`, { headers: ui.auth() });
+      assert.equal(r.status, 200);
+      await until(() => ino() !== before, 15000); // the prune rewrote shown.log
+    } finally {
+      await stop(ui.proc);
+    }
+    // the relay shows carol's ask again, under a new id and time, to a later process; the first id left out
+    const again = { ...ask, id: 'm_v1askmoved1', ts: new Date(Date.now() + 60e3).toISOString() };
+    lies.push((url, body) => (url.pathname === '/api/messages' && Array.isArray(body?.messages) ? { ...body, messages: [...body.messages.filter((x) => x.id !== ask.id), again] } : undefined));
+    const later = await s.rep(['read', 'general', '--profile', 'alice', '--limit', '50']);
+    const line = later.out.split('\n').find((l) => l.includes(again.id)) || '';
+    assert.ok(line, `control: the relay's copy is shown\n${later.out}`);
+    assert.ok(!line.includes('V1-ASK') || /not verified|replayed|shown before|seen before|again/i.test(line), `a v1 ask alice read ten days ago reads as a new ask from carol:\n${line}`);
+  });
+
   // S3-R3-REVIEW-01. S3-R2-REVIEW-CLIENT-01's fix binds each sealed message a profile opens to the id
   // it came under (i-<id> -> its envelope's key), for every process of the profile, so a console
   // started again, the owner's page still open, never opens carol's message as bob's under his id,

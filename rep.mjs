@@ -8348,11 +8348,15 @@ function getSec(p) {
   };
   // what seen/ holds under a name (shown.log, or a file of replay()'s or an older rep.mjs's), else this
   // value, kept in shown.log with its sender: null when it can't be (seen/ can't be written, or
-  // shown.log holds SHOWN_MAX lines: the hourly prune makes room as they pass their time)
+  // shown.log holds SHOWN_MAX lines: the hourly prune makes room as they pass their time). A v1
+  // envelope addressed to someone (s1-) carries no time, so it's a file, as replay() makes it, which
+  // the prune keeps whatever its age (the newest SEEN_V1_MAX): seen again under another id, however
+  // much later, it isn't taken as new
   const firstShown = (name, value, from) =>
     underShownLock(() => {
       const had = lookAll(name);
       if (had !== null) return had ?? null;
+      if (name.startsWith('s1-')) return first(name, value);
       if (shownAt.lines >= SHOWN_MAX) return null;
       fs.appendFileSync(shownFile, `${name}\t${value}\t${Date.now()}\t${ID.a.test(String(from)) ? from : ''}\n`, { mode: 0o600 });
       if (!shownSync()) return null;
