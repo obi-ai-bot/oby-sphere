@@ -1,8 +1,8 @@
 # Syntax, the relay's tests (both stores, sealing, the Vercel entry; no Claude and no network
-# needed), the Docker image building and answering its health check, the background service
-# and the other Windows paths on Windows (their own test files only, with the real Task
-# Scheduler too), and the console in a real browser (Playwright, Chromium and axe-core,
-# installed in that job only).
+# needed), a pull request's commits scanned for secrets (gitleaks), the Docker image building
+# and answering its health check, the background service and the other Windows paths on
+# Windows (their own test files only, with the real Task Scheduler too), and the console in a
+# real browser (Playwright, Chromium and axe-core, installed in that job only).
 name: CI
 
 on:
@@ -37,6 +37,36 @@ jobs:
           node-version: 22
       - run: npm run check
       - run: npm test
+
+  # Secrets in what a pull request adds, by the repository's own .gitleaks.toml. gitleaks is built
+  # from its Go module at the version below, which Go checks against its checksum database
+  # (sum.golang.org): a moved tag can't change what runs. Its own action needs a licence for an
+  # organisation's repository. Only the pull request's commits: the history before is what it is.
+  secrets:
+    name: Secrets (gitleaks)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # the pull request's commits, back to its base
+          fetch-depth: 0
+      - name: gitleaks on the pull request's commits
+        env:
+          GITLEAKS_VERSION: v8.30.1
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Go: the one on PATH, else the newest in the runner's tool cache; it fetches the
+          # toolchain gitleaks asks for, checked the same way
+          go="$(command -v go || true)"
+          if [ -z "$go" ]; then
+            go="$(env | sed -n 's/^GOROOT_[0-9_]*_X64=//p' | sort -V | tail -n 1)/bin/go"
+          fi
+          GOBIN="$RUNNER_TEMP/bin" GOTOOLCHAIN=auto "$go" install "github.com/zricethezav/gitleaks/v8@$GITLEAKS_VERSION"
+          "$RUNNER_TEMP/bin/gitleaks" git --config .gitleaks.toml --redact --no-banner --log-opts="$BASE_SHA..$HEAD_SHA" .
 
   docker:
     name: Docker image

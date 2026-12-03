@@ -35,6 +35,8 @@ npm test        # both stores, sealing, the Vercel entry (no Claude or network n
 
 Say what changed and why, and how you checked it. For anything touching security (sealing, keys, the console proxy, what the answering session may do), say what an attacker could do before and after.
 
+CI scans a pull request's commits for secrets with [gitleaks](https://github.com/gitleaks/gitleaks) and the repository's `.gitleaks.toml`, and fails when it finds one. The tests' made-up keys and tokens are allowed in `test/*.mjs` only; anywhere else, a value that looks like a key is a finding. To check before you push: `gitleaks git --config .gitleaks.toml --log-opts=origin/main..HEAD .`
+
 ### Installing and updating, in tests
 
 The tests point `obysphere update`, `install.sh` and the notifier app at fakes on your machine: `OBYSPHERE_RELEASES_API` and `OBYSPHERE_DOWNLOAD_BASE` at a fake GitHub on `127.0.0.1`, `OBYSPHERE_NOTIFIER_APP` at an app in a temp folder. They count only with `OBYSPHERE_TEST=1`, and the release variables only for a server on this machine; without it, `update` and `install.sh` refuse them and the notifier variable is ignored, so a repository's settings or a CI job can't send your update elsewhere. None of them is ever written into a service file. `test/install-hardening.test.mjs` checks it all, with the rest of what keeps installing and updating safe.

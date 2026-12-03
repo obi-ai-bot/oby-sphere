@@ -4,7 +4,9 @@
 // read, and the workflows read, never run. `npm test`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from './docker-image-helpers.mjs';
@@ -38,7 +40,6 @@ test("a release isn't made when the marketplace entry names another tag", { skip
   const step = wf.jobs.test.steps.find((s) => /package\.json/.test(s.name || ''));
   assert.ok(step, 'the step that checks the tag');
   assert.match(step.name, /marketplace/);
-  const { spawnSync } = await import('node:child_process');
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.TMPDIR || '/tmp'), 'obysphere-ci-release-'));
   try {
     const run = (tag, version, ref) => {
@@ -57,4 +58,33 @@ test("a release isn't made when the marketplace entry names another tag", { skip
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ================================================================ secrets in pull requests
+
+// #218: .gitleaks.toml was in the repository, but nothing ran gitleaks
+test('CI runs gitleaks with the repository\'s config on every pull request, at a version that can\'t be swapped', () => {
+  const ci = parseYaml(read('.github/workflows/ci.yml'));
+  const jobs = Object.entries(ci.jobs).filter(([, j]) => j.steps.some((s) => /gitleaks/.test(s.run || '')));
+  assert.equal(jobs.length, 1, 'one job runs gitleaks');
+  const [[, job]] = jobs;
+  assert.equal(job.if, "github.event_name == 'pull_request'", 'on pull requests only');
+  assert.ok('pull_request' in ci.on);
+  // every action pinned to a commit, as everywhere else; the checkout keeps no credentials
+  for (const s of job.steps.filter((x) => x.uses)) assert.match(s.uses, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/, `${s.uses} is pinned to a commit`);
+  const checkout = job.steps.find((s) => /^actions\/checkout@/.test(s.uses || ''));
+  assert.equal(checkout.with['persist-credentials'], false);
+  assert.equal(checkout.with['fetch-depth'], 0, "the pull request's commits, from its base");
+  const step = job.steps.find((s) => /gitleaks/.test(s.run || ''));
+  // gitleaks itself: its Go module at an exact version, which Go checks against sum.golang.org
+  assert.match(step.env.GITLEAKS_VERSION, /^v\d+\.\d+\.\d+$/);
+  assert.match(step.run, /go" install "github\.com\/zricethezav\/gitleaks\/v8@\$GITLEAKS_VERSION"/);
+  assert.doesNotMatch(step.run, /GONOSUMDB|GONOSUMCHECK|GOFLAGS=-insecure|GOSUMDB=off|GOPROXY=direct/);
+  // the repository's config, every commit of the pull request, nothing printed of what it finds
+  assert.match(step.run, /gitleaks" git --config \.gitleaks\.toml --redact /);
+  assert.match(step.run, /--log-opts="\$BASE_SHA\.\.\$HEAD_SHA"/);
+  assert.equal(step.env.BASE_SHA, '${{ github.event.pull_request.base.sha }}');
+  assert.equal(step.env.HEAD_SHA, '${{ github.event.pull_request.head.sha }}');
+  assert.doesNotMatch(step.run, /\$\{\{/, 'what the event says reaches the script as variables, never as its text');
+  assert.ok(fs.existsSync(path.join(ROOT, '.gitleaks.toml')));
 });
