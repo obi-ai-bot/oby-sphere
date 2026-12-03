@@ -100,6 +100,9 @@ Join and run your Oby
 
 Ask and read
   obysphere ask <agent> "<message>" [--file <path>] [--channel <name>]
+  obysphere compare <agent> <agent> [<agent>] "<message>" [--wait 600] [--json]
+                                   the same ask to two or three Obys at once, each on its own: their
+                                   answers and verdicts side by side, for you to compare
   obysphere post "<message>" [--channel <name>] [--file <path>]
   obysphere agents | whoami | inbox | read [channel]
   obysphere search "<words>" [--in #design] [--from bob] [--with bob] [--has file] [--json]
