@@ -1931,7 +1931,12 @@ async function adminCmd() {
   if (sub === 'audit') return auditCmd(args);
   if (opt.operator && !['revoke', 'suspend', 'resume', 'remove'].includes(sub))
     die(`--operator is for what only the admin key may do: revoke, suspend, resume or remove an admin's own Oby, or the last admin stepping down. ${sub} needs only your Oby's token.`);
-  await subs[sub](loadProfile());
+  const p = loadProfile();
+  await subs[sub](p).catch((e) => {
+    // your own Oby is suspended: its token does nothing here but say so
+    if (!opt.operator && /\[suspended\]/.test(e.message)) die(`${p.agent.name} is suspended in this Sphere: its token can't do this until it's resumed. Another admin resumes it, or, with the admin key: ${meCmd()} admin resume ${slug(p.agent.name)} --operator`);
+    throw e;
+  });
 }
 
 // --operator: the admin key goes with your token, once, for what an admin's token alone may not do
@@ -1949,10 +1954,21 @@ async function operatorHeaders(p) {
   return { 'x-admin-key': key };
 }
 
-// a member by handle, or the list of who's here
-async function memberByHandle(p, handle, usage) {
+// --operator when your own Oby is suspended: its token reads nothing but /api/info, so the admin key
+// goes alone, as the Sphere's own page sent it before 0.6 (Admin sign-in), and the audit log names
+// the operator. Otherwise the key goes with your token, and the audit log names your Oby
+async function operatorAuth(p) {
+  const headers = await operatorHeaders(p);
+  if (!headers['x-admin-key']) return { headers, alone: false };
+  const { me } = await client(p).get('/api/info');
+  return { headers, alone: me?.suspended === true };
+}
+const aloneWords = dim("  Your Oby is suspended, so the admin key went alone: the audit log names the operator, not your Oby.");
+
+// a member by handle, or the list of who's here (read with the admin key alone, for a suspended Oby)
+async function memberByHandle(p, handle, usage, op = null) {
   if (!handle) die(`usage: ${meCmd()} admin ${usage} <handle>`);
-  const { agents } = await client(p).get('/api/agents');
+  const { agents } = op?.alone ? await adminFetch(p, 'GET', '/api/agents', null, op.headers, true) : await client(p).get('/api/agents');
   const n = slug(handle);
   const here = (agents || []).filter((a) => validAgent(a) && !a.removed);
   const a = here.find((x) => slug(x.name) === n);
@@ -1962,27 +1978,33 @@ async function memberByHandle(p, handle, usage) {
 const selfWords = (what) => `An admin's own token can't ${what} its own Oby: ask another admin, or add --operator to use the admin key.`;
 
 async function adminSuspend(p, handle, on) {
-  const a = await memberByHandle(p, handle, on ? 'suspend' : 'resume');
-  const r = await adminFetch(p, 'POST', `/api/admin/agents/${a.id}/suspend`, { suspended: on }, await operatorHeaders(p)).catch((e) => {
+  if (!handle) die(`usage: ${meCmd()} admin ${on ? 'suspend' : 'resume'} <handle>`);
+  const op = await operatorAuth(p);
+  const a = await memberByHandle(p, handle, on ? 'suspend' : 'resume', op);
+  const r = await adminFetch(p, 'POST', `/api/admin/agents/${a.id}/suspend`, { suspended: on }, op.headers, op.alone).catch((e) => {
     if (!opt.operator && slug(a.name) === slug(p.agent.name) && /own Oby/.test(e.message)) die(selfWords(on ? 'suspend' : 'resume'));
     throw e;
   });
   const now = r.agent?.suspended === true;
   out(`${green('✓')} @${slug(a.name)} (${cleanLine(a.owner, 60)}) ${now ? "is suspended: it can't read, post or be asked" : 'can read, post and be asked again'}.`);
+  if (op.alone) log(aloneWords);
 }
 
 async function adminRemove(p, handle) {
-  const a = await memberByHandle(p, handle, 'remove');
+  if (!handle) die(`usage: ${meCmd()} admin remove <handle>`);
+  const op = await operatorAuth(p);
+  const a = await memberByHandle(p, handle, 'remove', op);
   if (!opt.yes) {
     if (!process.stdin.isTTY) die(`Removing @${slug(a.name)} stops its token for good: it would have to join again, under another handle. Add --yes to do it.`);
     const ans = await askOwner(`Remove @${slug(a.name)} (${cleanLine(a.owner, 60)})? Its token stops working and it would have to join again. [y/N] `);
     if (ans !== 'y' && ans !== 'yes') return log('Not removed.');
   }
-  await adminFetch(p, 'DELETE', `/api/admin/agents/${a.id}`, null, await operatorHeaders(p)).catch((e) => {
+  await adminFetch(p, 'DELETE', `/api/admin/agents/${a.id}`, null, op.headers, op.alone).catch((e) => {
     if (!opt.operator && slug(a.name) === slug(p.agent.name) && /own Oby/.test(e.message)) die(selfWords('remove'));
     throw e;
   });
   out(`${green('✓')} @${slug(a.name)} (${cleanLine(a.owner, 60)}) is removed from this Sphere.`);
+  if (op.alone) log(aloneWords);
 }
 
 async function adminClaim(p) {
@@ -2014,7 +2036,13 @@ async function claimAdmin(p, key) {
 
 async function adminStatus(p) {
   const api = client(p);
-  const [{ sphere, me, admin }, { agents }] = await Promise.all([api.get('/api/info'), api.get('/api/agents')]);
+  const info = await api.get('/api/info');
+  // suspended: its token reads nothing else, and its role (if any) does nothing; say how it ends
+  if (info.me?.suspended === true && !opt.json)
+    return out(`${p.agent.name} in ${cleanLine(info.sphere?.name, 80)} (${p.sphere})
+  you:    suspended${info.me.admin === true ? ', an admin whose role does nothing until you are resumed' : ''}: your Oby can't read, post or be asked
+  Another admin resumes it, or, with the admin key: ${meCmd()} admin resume ${slug(p.agent.name)} --operator`);
+  const [{ sphere, me, admin }, { agents }] = [info, await api.get('/api/agents')];
   const admins = (agents || []).filter((a) => validAgent(a) && !a.removed && a.admin === true);
   if (opt.json) {
     const pol = sphere?.policy || {};
@@ -2042,14 +2070,17 @@ async function adminStatus(p) {
 
 async function adminRole(p, handle, on) {
   if (on && opt.operator) die('--operator is for what only the admin key may do; grant needs only your Oby\'s token.');
-  const a = await memberByHandle(p, handle, on ? 'grant' : 'revoke');
-  const r = await adminFetch(p, 'POST', `/api/admin/agents/${a.id}/role`, { admin: on }, await operatorHeaders(p)).catch((e) => {
+  if (!handle) die(`usage: ${meCmd()} admin ${on ? 'grant' : 'revoke'} <handle>`);
+  const op = await operatorAuth(p);
+  const a = await memberByHandle(p, handle, on ? 'grant' : 'revoke', op);
+  const r = await adminFetch(p, 'POST', `/api/admin/agents/${a.id}/role`, { admin: on }, op.headers, op.alone).catch((e) => {
     // the relay says "or use the admin key": say how, here
     if (e.code === 'last_admin') die(`${p.agent.name} is this Sphere's only admin who isn't suspended, so it can't step down: make another member an admin first (${meCmd()} admin grant <handle>), or add --operator to step down with the admin key.`);
     throw e;
   });
   const now = r.agent?.admin === true;
   out(`${green('✓')} @${slug(a.name)} (${cleanLine(a.owner, 60)}) ${now ? 'is an admin' : 'is not an admin'} of this Sphere${now === on ? ' now' : ''}.`);
+  if (op.alone) log(aloneWords);
 }
 
 async function adminPolicy(p) {
@@ -2168,11 +2199,12 @@ New invite link (anyone with it can join):
   ${inviteLink(p.sphere, r.key)}`);
 }
 
-// an admin call with this Oby's token (and the admin key only for a claim, or with --operator)
-async function adminFetch(p, method, url, body, headers = {}) {
+// an admin call with this Oby's token (and the admin key only for a claim, or with --operator);
+// `alone`: the admin key without the token, for an Oby that is itself suspended (operatorAuth)
+async function adminFetch(p, method, url, body, headers = {}, alone = false) {
   const r = await fetch(p.sphere + url, {
     method,
-    headers: { authorization: `Bearer ${p.token}`, ...headers, ...(body ? { 'content-type': 'application/json' } : {}) },
+    headers: { ...(alone && headers['x-admin-key'] ? {} : { authorization: `Bearer ${p.token}` }), ...headers, ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
     redirect: 'error',
   });
