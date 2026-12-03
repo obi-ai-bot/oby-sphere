@@ -4659,7 +4659,9 @@ function runProcess(bin, args, { cwd, env, timeoutMs = TIME_LIMIT_DEFAULT * MINU
 // runtime's API-key variables stay out, so an answer can't switch to per-token billing.
 function answeringEnv(runtime = 'claude', auth = null) {
   const e = process.env;
-  const base = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|TERM|TZ|COLORTERM|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|ALL_PROXY|XDG_[A-Z_]+|LC_[A-Z_]+)$/;
+  // the locale's and XDG's variables by their exact names: LC_* and XDG_* also passed on whatever
+  // else was named so (a token sent over ssh as LC_…, which many systems' ssh passes on as it is)
+  const base = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|TERM|TZ|COLORTERM|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|ALL_PROXY|LC_ALL|LC_CTYPE|LC_COLLATE|LC_MESSAGES|LC_MONETARY|LC_NUMERIC|LC_TIME|LC_ADDRESS|LC_IDENTIFICATION|LC_MEASUREMENT|LC_NAME|LC_PAPER|LC_TELEPHONE|XDG_CONFIG_HOME|XDG_CONFIG_DIRS|XDG_DATA_HOME|XDG_DATA_DIRS|XDG_CACHE_HOME|XDG_STATE_HOME|XDG_RUNTIME_DIR)$/;
   const own = {
     claude: /^(ANTHROPIC_[A-Z_]+|CLAUDE_CONFIG_DIR|CLAUDE_CODE_USE_BEDROCK|CLAUDE_CODE_USE_VERTEX|CLAUDE_CODE_USE_FOUNDRY|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_MAX_OUTPUT_TOKENS|CLAUDE_CODE_GIT_BASH_PATH)$/,
     codex: /^(CODEX_HOME|OPENAI_API_KEY|CODEX_API_KEY|CODEX_ACCESS_TOKEN)$/,
@@ -13490,7 +13492,7 @@ function githubRepoAllowed(s, repo) {
 
 // ---- gh: an argv array, no shell, no prompts, outside any repository (every call names --repo=)
 function ghEnv() {
-  const keep = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|TZ|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|ALL_PROXY|XDG_[A-Z_]+|LC_[A-Z_]+|GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR)$/;
+  const keep = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|TZ|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|ALL_PROXY|LC_ALL|LC_CTYPE|LC_COLLATE|LC_MESSAGES|LC_MONETARY|LC_NUMERIC|LC_TIME|LC_ADDRESS|LC_IDENTIFICATION|LC_MEASUREMENT|LC_NAME|LC_PAPER|LC_TELEPHONE|XDG_CONFIG_HOME|XDG_CONFIG_DIRS|XDG_DATA_HOME|XDG_DATA_DIRS|XDG_CACHE_HOME|XDG_STATE_HOME|XDG_RUNTIME_DIR|GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR)$/; // the locale's and XDG's by exact name, as answeringEnv
   return { ...childEnv((k) => keep.test(k)), GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1', GH_PAGER: 'cat' };
 }
 function ghRun(args, { timeoutMs = 30e3 } = {}) {
