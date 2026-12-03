@@ -71,6 +71,7 @@
   --t-hint: 600ms;    /* how long the pointer rests before a tooltip shows */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);  /* arriving, leaving, settling (an ease-out quint) */
   --ease-move: cubic-bezier(0.2, 0, 0, 1);     /* moving across the screen */
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1); /* a panel sliding in from the edge */
   --ease-spring: var(--ease-out);              /* a small settle: a spring where the browser draws one (below) */
   --rise: 6px;        /* how far something arriving travels */
   --pop-scale: 0.97;  /* what a menu or a dialog grows from */
@@ -140,6 +141,12 @@
 }
 /* the computer switched between light and dark (or contrast): every colour changes at once, none fades */
 :root.is-retheming *, :root.is-retheming *::before, :root.is-retheming *::after { transition: none !important; }
+/* a <details> opens and closes with its height, where the browser can animate to auto (elsewhere it snaps, as before) */
+@supports (interpolate-size: allow-keywords) {
+  :root { interpolate-size: allow-keywords; }
+  details::details-content { block-size: 0; overflow: clip; transition: block-size var(--t-move) var(--ease-move), content-visibility var(--t-move) allow-discrete; }
+  details[open]::details-content { block-size: auto; }
+}
 
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
@@ -162,6 +169,8 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .rail-sep { width: 20px; height: 1px; background: var(--line); }
 .rail-button::after { content: attr(data-tip); position: absolute; left: calc(100% + 8px); top: 50%; z-index: 40; padding: 4px 8px; border: 1px solid var(--surface-edge); border-radius: 6px; background: var(--surface); color: var(--text); font-size: var(--text-sm); white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-4px, -50%); transition: opacity var(--t-pop) var(--ease-out), transform var(--t-pop) var(--ease-out); }
 .rail-button:hover::after { opacity: 1; transform: translate(0, -50%); transition-delay: var(--t-hint); }
+/* once a name has shown, the next one shows at once (railHints) */
+.rail.is-warm .rail-button:hover::after { transition-delay: 0ms; }
 /* a touch screen keeps "hover" after a tap: the view switch's names would stay over the panel (console-polish) */
 @media (hover: none) { .rail-button::after { content: none; } }
 .sphere-tile { position: relative; width: 26px; height: 26px; display: grid; place-items: center; overflow: hidden; border-radius: 8px; background: #000; color: #ececec; font-size: 13px; font-weight: 600; }
@@ -370,7 +379,7 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .composer-input::placeholder { color: var(--muted); }
 .composer-hint { margin: 8px 16px 0; color: var(--muted); font-size: var(--text-sm); line-height: 16px; }
 .composer-hint.is-problem { color: var(--danger); }
-.add-panel { position: absolute; z-index: 20; left: -1px; right: -1px; bottom: calc(100% + 8px); padding: 4px; display: flex; flex-direction: column; gap: 2px; background: var(--surface); border: 1px solid var(--surface-edge); border-radius: 20px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); transform-origin: bottom left; animation: add-panel-in var(--t-pop) var(--ease-out) both; max-height: 60vh; overflow-y: auto; scrollbar-width: none; }
+.add-panel { position: absolute; z-index: 20; left: -1px; width: min(340px, calc(100% + 2px)); bottom: calc(100% + 8px); padding: 4px; display: flex; flex-direction: column; gap: 2px; background: var(--surface); border: 1px solid var(--surface-edge); border-radius: 20px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); transform-origin: bottom left; animation: add-panel-in var(--t-pop) var(--ease-out) both; max-height: 60vh; overflow-y: auto; scrollbar-width: none; }
 @keyframes add-panel-in { from { opacity: 0; transform: translateY(var(--rise)) scale(var(--pop-scale)); } }
 .add-panel button { height: 34px; padding: 0 10px; display: flex; align-items: center; gap: 10px; border-radius: 10px; color: var(--text); font-size: var(--text-base); text-align: left; transition: background-color var(--fade), color var(--fade); }
 .add-panel button:hover, .add-panel button:focus-visible { background: var(--hover); color: var(--ink); outline-offset: -2px; }
@@ -821,6 +830,9 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .ctl-dd.is-multi .ctl-pop { min-width: min(300px, calc(100vw - 32px)); max-width: min(440px, calc(100vw - 32px)); }
 @keyframes ctl-in { from { opacity: 0; transform: translateY(calc(var(--rise) * -1)); } }
 .ctl-pop.is-up { animation-name: ctl-in-up; } /* opening upward, it rises toward its button */
+/* a menu opened from the keyboard is there at once; one leaving (a copy, ghostOut) can't be clicked */
+:is(.add-panel, .ctl-pop, .pol-menu, .au-menu).is-instant { animation: none; }
+.is-leaving { pointer-events: none; }
 @keyframes ctl-in-up { from { opacity: 0; transform: translateY(var(--rise)); } }
 .ctl-search { width: 100%; height: 32px; margin-bottom: 4px; padding: 0 10px; border: 1px solid var(--field-edge); border-radius: 8px; background: var(--field); color: var(--ink); font: var(--text-md) var(--font); outline: none; }
 .ctl-search::placeholder { color: var(--muted); }
@@ -1226,14 +1238,21 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .modal-error { margin-top: 10px; color: var(--danger); font-size: var(--text-sm); line-height: 17px; }
 
 /* ---------- a narrow window */
+/* the side panel's scrim and close button are the phone's (below) */
+.side-scrim, .side-close { display: none; }
 @media (max-width: 980px) {
   .split { grid-template-columns: 1fr; }
   .trace-axis, .span { grid-template-columns: 180px minmax(0, 1fr) 64px; }
   .hide-narrow { display: none; }
 }
 @media (max-width: 760px) {
-  .sidebar { position: fixed; z-index: 30; top: 0; bottom: 0; left: 0; transform: translateX(-100%); transition: transform var(--t-panel) var(--ease-out); box-shadow: 0 0 40px rgba(0, 0, 0, 0.6); max-width: 86vw; }
-  .sidebar.is-open { transform: none; }
+  /* the side panel slides in over the page (--t-panel), with a scrim behind it that closes it; it
+     leaves quicker (--t-pop), follows a finger dragging it away (sideDrag), and has its own close button */
+  .sidebar { position: fixed; z-index: 30; top: 0; bottom: 0; left: 0; transform: translateX(-100%); transition: transform var(--t-pop) var(--ease-out); box-shadow: 0 0 40px rgba(0, 0, 0, 0.6); max-width: 86vw; touch-action: pan-y; }
+  .sidebar.is-open { transform: none; transition-duration: var(--t-panel); transition-timing-function: var(--ease-drawer); }
+  .side-scrim { display: block; position: fixed; inset: 0; z-index: 29; background: var(--backdrop); opacity: 0; pointer-events: none; transition: opacity var(--t-pop) var(--ease-out); }
+  .sidebar.is-open ~ .side-scrim { opacity: 1; pointer-events: auto; transition-duration: var(--t-panel); }
+  .side-close { display: grid; position: absolute; top: 8px; right: 8px; }
   .panel-toggle { display: grid; }
   .titlebar { padding-left: 8px; }
   .trail .trail-part, .trail .trail-chev, .bar-end .avatar-stack { display: none; }
@@ -1247,6 +1266,11 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
   .topo-key { display: none; }
   .look { flex-direction: column; align-items: flex-start; gap: 14px; }
   .look-row .route-label-sm { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) and (max-width: 760px) {
+  /* the side panel fades in where it is, instead of sliding */
+  .sidebar { transform: none; opacity: 0; visibility: hidden; transition: opacity var(--t-pop) var(--ease-out), visibility var(--t-pop) var(--ease-out); }
+  .sidebar.is-open { opacity: 1; visibility: visible; transition-duration: var(--t-panel); }
 }
 @media (prefers-reduced-motion: reduce) {
   .status-dot.is-working, .node.is-working .pic::after, .topo .link.is-busy { animation: none; }
@@ -1437,7 +1461,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
           <div id="bots"></div>
         </nav>
       </div>
+      <button class="icon-button side-close" id="side-close" aria-label="Hide the panel"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8"/></svg></button>
     </aside>
+    <div class="side-scrim" id="side-scrim" aria-hidden="true"></div>
 
     <main class="view">
       <header class="titlebar">
@@ -2209,13 +2235,17 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       m.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => closeModal(m)));
     });
     $('#toggle').onclick = () => $('#side').classList.toggle('is-open');
+    $('#side-scrim').onclick = () => $('#side').classList.remove('is-open');
+    $('#side-close').onclick = () => { $('#side').classList.remove('is-open'); $('#toggle').focus(); };
+    sideDrag();
+    railHints();
     $('#rail-console').onclick = () => setMode('console');
     $('#rail-conv').onclick = () => setMode('conversation');
     $('#new-exchange').onclick = openNew;
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && a11yEscape()) return; // an open menu, or the side panel on a phone, goes first
       if (e.key === 'Escape') {
-        document.querySelectorAll('.modal-backdrop').forEach((m) => !m.hidden && closeModal(m));
+        document.querySelectorAll('.modal-backdrop').forEach((m) => !m.hidden && !m.leaving && closeModal(m));
         closeAdd();
         $('#side').classList.remove('is-open');
       }
@@ -2225,11 +2255,103 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     wireAdmin();
   }
 
+  // A dialog leaves: the focus goes back and the page is usable again at once, while the dialog fades
+  // and settles away (--t-pop); then it's hidden, and what it held goes home. Shown again meanwhile
+  // (showModal), it simply stays.
   function closeModal(m) {
-    m.hidden = true;
-    if (m.id === 'new-modal') { $('#composer-home').append($('#composer')); closeAdd(); }
-    if (m.id === 'admin-modal') { $('#adm-key').value = ''; $('#adm-error').hidden = true; }
-    if (m.id === 'invite-modal') closeInvite();
+    if (m.hidden || m.leaving) return;
+    if (m.id === 'admin-modal') { $('#adm-key').value = ''; $('#adm-error').hidden = true; } // a key: not even while it fades
+    m.leaving = true;
+    m.inert = true;
+    a11yModal(m);
+    const ms = motionMs('--t-pop'), box = m.querySelector('.modal');
+    const out = [m.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: 'ease-out', fill: 'forwards' })];
+    if (box) out.push(box.animate([{ transform: 'none' }, { transform: `translateY(calc(var(--rise) / 2)) scale(${getComputedStyle(document.documentElement).getPropertyValue('--pop-scale').trim() === '1' ? 1 : 0.98})` }], { duration: ms, easing: 'ease-out', fill: 'forwards' }));
+    m.leaveAnims = out;
+    Promise.all(out.map((a) => a.finished)).then(() => {
+      if (!m.leaving) return; // shown again meanwhile
+      m.leaving = false;
+      m.inert = false;
+      m.hidden = true;
+      out.forEach((a) => a.cancel());
+      if (m.id === 'new-modal') { if ($('#new-slot').contains($('#composer'))) $('#composer-home').append($('#composer')); closeAdd(); }
+      if (m.id === 'invite-modal') closeInvite();
+    }, () => {});
+  }
+  // On a phone, the side panel follows a finger dragging it left (and the scrim fades with it), and
+  // goes when let go past a third of its width or flicked; a drag isn't a tap on what's under it.
+  function sideDrag() {
+    const side = $('#side'), scrim = $('#side-scrim');
+    let x0 = 0, y0 = 0, dx = 0, t0 = 0, id = null, on = false, dragged = false;
+    side.addEventListener('pointerdown', (e) => {
+      if (!narrow() || !side.classList.contains('is-open') || e.pointerType === 'mouse') return;
+      [x0, y0, dx, t0, id, on] = [e.clientX, e.clientY, 0, performance.now(), e.pointerId, false];
+    });
+    side.addEventListener('pointermove', (e) => {
+      if (id !== e.pointerId) return;
+      const mx = e.clientX - x0, my = e.clientY - y0;
+      if (!on) {
+        if (Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx)) { id = null; return; } // a scroll
+        if (Math.abs(mx) < 10) return;
+        on = true;
+        side.style.transition = scrim.style.transition = 'none';
+      }
+      dx = Math.min(0, mx);
+      side.style.transform = `translateX(${dx}px)`;
+      scrim.style.opacity = String(Math.max(0, 1 + dx / side.offsetWidth));
+    });
+    const end = (e) => {
+      if (id !== e.pointerId) return;
+      id = null;
+      if (!on) return;
+      on = false;
+      dragged = true;
+      const flick = dx / Math.max(1, performance.now() - t0) < -0.5;
+      side.style.transition = side.style.transform = scrim.style.transition = scrim.style.opacity = '';
+      if (dx < -side.offsetWidth / 3 || flick) side.classList.remove('is-open');
+    };
+    side.addEventListener('pointerup', end);
+    side.addEventListener('pointercancel', end);
+    side.addEventListener('click', (e) => { if (dragged) { dragged = false; e.preventDefault(); e.stopPropagation(); } }, true);
+  }
+  // The rail's names: the first waits for the pointer to rest on a button (--t-hint); while one shows,
+  // and for a moment after the pointer leaves the rail, the next shows at once.
+  function railHints() {
+    const rail = $('.rail');
+    let warm = 0, cool = 0;
+    rail.addEventListener('pointerover', (e) => {
+      if (!e.target.closest?.('.rail-button')) return;
+      clearTimeout(cool);
+      if (!rail.classList.contains('is-warm')) { clearTimeout(warm); warm = setTimeout(() => rail.classList.add('is-warm'), motionMs('--t-hint')); }
+    });
+    rail.addEventListener('pointerleave', () => { clearTimeout(warm); cool = setTimeout(() => rail.classList.remove('is-warm'), 800); });
+  }
+
+  // A menu or popover leaves: the real one goes at once, as before (nothing waits on it), and a copy
+  // of it, inert and without ids, fades out where it was (--t-quick). keep: the real one stays (hidden
+  // by the caller), and the copy fades beside it. From the keyboard, and with reduced motion's 0ms
+  // moves too, nothing fades: a key's action is instant.
+  function ghostOut(el, keep = false) {
+    if (!el?.isConnected || el.hidden) return keep ? null : el?.remove();
+    if (A11Y.keyboard) return keep ? null : el.remove();
+    const g = el.cloneNode(true), top = el.scrollTop;
+    g.removeAttribute('id');
+    g.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));
+    g.classList.add('is-leaving');
+    g.inert = true;
+    g.setAttribute('aria-hidden', 'true');
+    if (keep) el.after(g); else el.replaceWith(g);
+    g.scrollTop = top;
+    g.animate([{ opacity: 1 }, { opacity: 0 }], { duration: motionMs('--t-quick'), easing: 'ease-out', fill: 'forwards' }).finished.then(() => g.remove(), () => g.remove());
+  }
+  // a menu arriving grows in from its button (its stylesheet's animation), unless it was opened from the keyboard
+  const arrive = (el) => el?.classList.toggle('is-instant', !!A11Y.keyboard);
+
+  // show a dialog (one leaving stays instead)
+  function showModal(m) {
+    if (m.leaving) { m.leaving = false; m.inert = false; (m.leaveAnims || []).forEach((a) => a.cancel()); }
+    m.hidden = false;
+    a11yModal(m);
   }
 
   function setMode(mode) {
@@ -3681,10 +3803,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     }
   }
   function closeAuditMenu(focus) {
-    const m = document.querySelector('.au-menu');
+    const m = document.querySelector('.au-menu:not(.is-leaving)');
     if (!m) return;
     const btn = m.parentElement.querySelector('.au-drop');
-    m.remove();
+    ghostOut(m);
     btn.setAttribute('aria-expanded', 'false');
     if (focus) btn.focus();
   }
@@ -3699,7 +3821,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       pick.insertAdjacentHTML('beforeend', `<div class="au-menu">${find ? `<input class="au-menu-search" placeholder="Find" aria-label="Find ${key === 'type' ? 'an' : 'a'} ${AU_ARIA[key].toLowerCase()}" autocomplete="off" spellcheck="false">` : ''}<div class="au-list" role="listbox" aria-label="${AU_ARIA[key]}">${opts
         .map((o) => (o.label ? `<div class="au-menu-label" role="presentation">${esc(o.label)}</div>` : `<button type="button" class="au-opt" role="option" data-v="${esc(o.v)}" aria-selected="${o.v === AU[key]}"><span class="ck">${o.v === AU[key] ? '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2.5 6.2 2.3 2.3 4.7-5"/></svg>' : ''}</span><span class="t${o.mono ? ' mono' : ''}">${esc(o.t)}</span>${o.h ? `<span class="h">${esc(o.h)}</span>` : ''}</button>`))
         .join('')}</div><p class="au-none" hidden>No match</p></div>`);
-      const menu = pick.querySelector('.au-menu');
+      const menu = pick.querySelector('.au-menu:not(.is-leaving)');
+      arrive(menu);
       btn.setAttribute('aria-expanded', 'true');
       if (menu.getBoundingClientRect().right > window.innerWidth - 8) menu.classList.add('is-right');
       const visible = () => [...menu.querySelectorAll('.au-opt')].filter((b) => !b.hidden);
@@ -3729,7 +3852,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       };
       (search || menu.querySelector('.au-opt[aria-selected="true"]') || visible()[0])?.focus();
     };
-    btn.onclick = () => (pick.querySelector('.au-menu') ? closeAuditMenu() : open());
+    btn.onclick = () => (pick.querySelector('.au-menu:not(.is-leaving)') ? closeAuditMenu() : open());
     btn.onkeydown = (e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); open(); } };
   }
 
@@ -3886,7 +4009,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (!key) return;
     POL.open = null;
     const box = document.querySelector(`#page .pol-dd[data-pol="${CSS.escape(key)}"]`);
-    box?.querySelector('.pol-menu')?.remove();
+    ghostOut(box?.querySelector('.pol-menu:not(.is-leaving)'));
     const b = box?.querySelector('.pol-dd-b');
     b?.setAttribute('aria-expanded', 'false');
     if (focusButton) b?.focus();
@@ -3903,7 +4026,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     POL.active = Math.max(0, Math.min(choices.length - 1, active ?? choices.indexOf(cur)));
     const id = polId(key);
     box.insertAdjacentHTML('beforeend', `<ul class="pol-menu${again ? ' is-again' : ''}" role="listbox" tabindex="-1" aria-labelledby="pol-t-${id}">${choices.map((v, i) => `<li role="option" id="pol-o-${id}-${i}" data-i="${i}" aria-selected="${v === cur}" class="${i === POL.active ? 'is-active' : ''}">${esc(row.fmt(v))}${v === cur ? '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.5 5 9l4.5-6"/></svg>' : ''}</li>`).join('')}</ul>`);
-    const list = box.querySelector('.pol-menu');
+    const list = box.querySelector('.pol-menu:not(.is-leaving)');
+    if (!again) arrive(list);
     const btn = box.querySelector('.pol-dd-b');
     btn.setAttribute('aria-expanded', 'true');
     // it opens below its button; the page scrolls to show all of it
@@ -4670,12 +4794,13 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (CTL.open && CTL.open !== root) ctlClose(CTL.open, false);
     const id = root.id;
     const d = CTL.data.get(id);
-    if (!d || root.querySelector('.ctl-pop')) return;
+    if (!d || root.querySelector('.ctl-pop:not(.is-leaving)')) return;
     const pop = document.createElement('div');
     pop.className = 'ctl-pop';
     pop.innerHTML = (d.search ? `<input class="ctl-search" id="${esc(id)}-q" role="combobox" aria-expanded="true" aria-controls="${esc(id)}-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="${esc(d.searchWords)}" aria-label="${esc(`${d.searchWords}: ${d.label}`)}">` : '') +
       `<ul class="ctl-list" role="listbox" id="${esc(id)}-list" aria-label="${esc(d.label || 'Options')}"${d.multiple ? ' aria-multiselectable="true"' : ''}>${ctlListHtml(id)}</ul>`;
     root.append(pop);
+    arrive(pop);
     root.classList.add('is-open');
     root.querySelector(`#${CSS.escape(id)}-btn`)?.setAttribute('aria-expanded', 'true');
     CTL.open = root;
@@ -4697,13 +4822,13 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     // closed first, then the focus moves, then the list goes: a field that loses focus as it goes
     // finds nothing left to close
     if (CTL.open === root) CTL.open = null;
-    const pop = root.querySelector('.ctl-pop');
+    const pop = root.querySelector('.ctl-pop:not(.is-leaving)');
     root.classList.remove('is-open');
     const btn = root.querySelector(`#${CSS.escape(root.id)}-btn`);
     btn?.setAttribute('aria-expanded', 'false');
     btn?.removeAttribute('aria-activedescendant');
     if (focus && root.isConnected) btn?.focus();
-    if (pop?.isConnected) pop.remove();
+    if (pop?.isConnected) ghostOut(pop);
   }
   function ctlPaintValue(root) {
     const d = CTL.data.get(root.id);
@@ -4761,7 +4886,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const isBtn = e.target.id === `${id}-btn`;
     const isQ = e.target.classList.contains('ctl-search');
     if (!isBtn && !isQ) return;
-    const pop = root.querySelector('.ctl-pop');
+    const pop = root.querySelector('.ctl-pop:not(.is-leaving)');
     if (!pop) {
       if (isBtn && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) { e.preventDefault(); ctlOpen(root); }
       return;
@@ -4999,7 +5124,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         if (x) return ctlRemoveAt(root, Number(x.dataset.ctlX));
         const li = t.closest('.ctl-opt');
         if (li) return ctlPick(root, li);
-        if (t.closest(`#${CSS.escape(root.id)}-btn`)) return root.querySelector('.ctl-pop') ? ctlClose(root) : ctlOpen(root);
+        if (t.closest(`#${CSS.escape(root.id)}-btn`)) return root.querySelector('.ctl-pop:not(.is-leaving)') ? ctlClose(root) : ctlOpen(root);
       } else if (kind === 'seg') ctlSegPick(root, t.closest('[role="radio"]'));
       else if (kind === 'step') { const b = t.closest('[data-step]'); if (b && !b.disabled) ctlStepBy(root, Number(b.dataset.step)); }
       else if (kind === 'chips') { const x = t.closest('[data-ctl-x]'); if (x) ctlChipsRemove(root, Number(x.dataset.ctlX)); else if (!t.closest('button, input')) root.querySelector('.ctl-chips-field').focus(); }
@@ -6026,10 +6151,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       const n = document.querySelector('#settings-root [data-undo-bar]');
       if (!n) return;
       const had = n.contains(document.activeElement);
-      n.remove();
+      ghostOut(n);
       if (had) document.querySelector(`#settings-root ${UNDO_AFTER[kind]}`)?.focus();
     }, 12000) };
-    if (old && old !== kind) document.querySelectorAll('#settings-root [data-undo-bar]').forEach((n) => n.remove());
+    if (old && old !== kind) document.querySelectorAll('#settings-root [data-undo-bar]').forEach((n) => ghostOut(n));
   }
   function removeRule(i) {
     const [rule] = SET.settings.routing.rules.splice(i, 1);
@@ -6577,7 +6702,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     $('#adm-note').textContent = 'It goes to the Sphere once, through your console on this machine, and the audit log records the claim. From then on your Oby’s own sign-in is enough. In a terminal: obysphere admin claim.';
     $('#adm-error').hidden = true;
     $('#adm-key').value = '';
-    m.hidden = false;
+    showModal(m);
     $('#adm-key').focus();
   }
   async function submitAdmin() {
@@ -6984,7 +7109,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     };
     $('#ch-create').onclick = create;
     $('#ch-name').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); create(); } };
-    $('#channel-modal').hidden = false;
+    showModal($('#channel-modal'));
     setTimeout(() => $('#ch-name').focus(), 50);
   }
   function openMembersModal(name) {
@@ -7022,7 +7147,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         closeModal($('#channel-modal'));
       } catch (e) { chProblem(e.message); }
     });
-    $('#channel-modal').hidden = false;
+    showModal($('#channel-modal'));
   }
 
   // ---------------------------------------------------------------- conversation: the thread
@@ -7610,7 +7735,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // asked only in a channel it's in). In a direct conversation: an ask to the other person's
   // Oby, or, with "Just for <Name>", a post their Oby doesn't answer.
   const C = { to: null, files: [], just: false, menu: null, hits: [], pick: 0 };
-  const inModal = () => !!document.getElementById('new-modal') && !$('#new-modal').hidden;
+  const inModal = () => !!document.getElementById('new-modal') && !$('#new-modal').hidden && !$('#new-modal').leaving;
   // New exchange asks from the Console view: in #general when the open conversation is closed
   const composerChannel = () => (inModal() && isClosed(chOf(S.current)) ? 'general' : S.current);
   function setupComposer() {
@@ -7651,7 +7776,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function openNew() {
     if (!S.me) return;
     $('#new-slot').append($('#composer'));
-    $('#new-modal').hidden = false;
+    showModal($('#new-modal'));
     if (!C.to) {
       const firstOther = members().filter((a) => !isMe(a)).sort((a, b) => b.online - a.online)[0];
       C.to = firstOther ? firstOther.name : null;
@@ -7675,6 +7800,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
           `<button type="button" role="menuitem" data-to="" class="${C.to ? '' : 'is-on'}"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M3.5 10h13M10 3.5c2 2 2 11 0 13M10 3.5c-2 2-2 11 0 13"/></svg><span class="t">Everyone in #${esc(c.name)}</span></button>` +
           (c.kind === 'private' && !inModal() ? `<button type="button" role="menuitem" data-add="people">${plusIcon()}<span class="t">Add people or Obys to #${esc(c.name)}…</span></button>` : ''));
     $('#add-panel').hidden = false;
+    arrive($('#add-panel'));
     $('#plus').classList.add('is-on');
     a11yMenuOpened($('#add-panel'), 'menu');
     $('#add-panel').querySelectorAll('button').forEach((b) => {
@@ -7689,6 +7815,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   }
   function closeAdd() {
     const p = document.getElementById('add-panel');
+    if (p && !p.hidden && C.menu === 'add') ghostOut(p, true); // the @ list follows your typing: it goes at once
     if (p) p.hidden = true;
     C.menu = null;
     document.getElementById('plus')?.classList.remove('is-on');
@@ -7723,6 +7850,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     $('#add-panel').innerHTML = `<div class="add-label" id="mention-label">${c.kind === 'private' ? `Ask someone in #${esc(c.name)}` : 'Ask an Oby'}</div>` +
       hits.map((a, i) => `<button type="button" role="option" id="mention-${i}" aria-selected="${i === C.pick}" tabindex="-1" data-mention="${esc(a.name)}" class="${i === C.pick ? 'is-pick' : ''}">${avatar(a, 20)}<span class="t">${esc(obyOf(a))}</span><span class="mention-handle">@${esc(a.name)}</span></button>`).join('');
     $('#add-panel').hidden = false;
+    $('#add-panel').classList.add('is-instant'); // it follows your typing: no motion
     a11yMenuOpened($('#add-panel'), 'listbox');
     $('#add-panel').querySelectorAll('[data-mention]').forEach((b) => {
       b.onpointerdown = (e) => e.preventDefault(); // keep the caret in the message
@@ -7959,7 +8087,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   async function openInvite() {
     const seq = ++INV.seq;
-    $('#invite-modal').hidden = false;
+    showModal($('#invite-modal'));
     // an admin hands out an invite (#127), made here with one click; a member of a Sphere that takes
     // invites only asks an admin for one
     if (S.admin && !INVT.off) return paintInvite({ make: true });
@@ -7968,7 +8096,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     $('#inv-body').innerHTML = '<p class="modal-line">Getting your invite link…</p>';
     let r = null, failed = null;
     try { r = await local('GET', '/local/invite'); } catch (e) { failed = e; }
-    if (seq !== INV.seq || $('#invite-modal').hidden) return; // closed, or opened again, meanwhile
+    if (seq !== INV.seq || $('#invite-modal').hidden || $('#invite-modal').leaving) return; // closed, or opened again, meanwhile
     if (failed) return paintInvite({ ask: failed.status === 404 ? 'old' : 'error', error: failed.message });
     const key = inviteKeyOf(r.invite);
     paintInvite(key && r.current !== false ? { key } : { ask: key ? 'rotated' : 'none' });
@@ -8707,7 +8835,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // a dialog, not in the side panel while it's slid away
   const reachable = (el) => !!el && el.isConnected && el.getClientRects().length > 0 && (!el.checkVisibility || el.checkVisibility({ visibilityProperty: true }))
     && !el.closest('details:not([open]) > :not(summary), [inert]') && !(narrow() && el.closest('.sidebar:not(.is-open)'));
-  const openModal = () => [...document.querySelectorAll('.modal-backdrop')].find((m) => !m.hidden) || null;
+  const openModal = () => [...document.querySelectorAll('.modal-backdrop')].find((m) => !m.hidden && !m.leaving) || null;
   const viewKey = () => `${S.mode}|${S.mode === 'console' ? S.page : S.current}`;
   const a11ySay = (kind, item) => A11Y.voice?.say(kind, item);
 
@@ -8951,14 +9079,14 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   // a dialog: the rest of the page goes inert, focus goes in and stays, and comes back on close
   function a11yModal(m) {
-    if (!m.hidden) {
+    if (!m.hidden && !m.leaving) {
       if (A11Y.opened.has(m)) return;
       A11Y.opened.set(m, { from: A11Y.from, key: A11Y.fromKey, view: viewKey() });
       $('.window').inert = true;
-      setTimeout(() => {
-        if (m.hidden || m.contains(document.activeElement)) return;
+      requestAnimationFrame(() => { // in its first frame, as it arrives
+        if (m.hidden || m.leaving || m.contains(document.activeElement)) return;
         ([...m.querySelectorAll(FOCUSABLE)].find(reachable) || m.querySelector('[role="dialog"]'))?.focus();
-      }, 90);
+      });
       return;
     }
     const was = A11Y.opened.get(m);

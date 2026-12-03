@@ -250,6 +250,44 @@ if (!chromium) {
           });
         });
 
+        test('a dialog and a menu leave: the focus is back at once, they fade, and one opened again stays', EACH, async (t) => {
+          await run(t, alice.url, vp, async (page) => {
+            await title(page, 'Overview').waitFor();
+            const open = page.getByRole('button', { name: 'New exchange' });
+            const dialog = page.getByRole('dialog', { name: 'New exchange' });
+            await open.click();
+            await dialog.waitFor();
+            await page.keyboard.press('Escape');
+            // in the same moment: the page is usable again and the focus is on what opened it, while the dialog fades
+            const now = await page.evaluate(() => ({ focus: document.activeElement?.id, inert: document.querySelector('.window').inert, gone: document.getElementById('new-modal').hidden || !!document.getElementById('new-modal').leaving }));
+            assert.deepEqual(now, { focus: 'new-exchange', inert: false, gone: true });
+            await page.waitForFunction(() => document.getElementById('new-modal').hidden, null, { timeout: 2000 });
+            // opened again while it fades: it stays
+            await open.click();
+            await dialog.waitFor();
+            await page.keyboard.press('Escape');
+            await open.click();
+            await page.waitForTimeout(500);
+            assert.equal(await page.evaluate(() => !document.getElementById('new-modal').hidden && !document.getElementById('new-modal').leaving), true, 'open');
+            assert.equal(await page.evaluate(() => document.querySelector('.window').inert), true, 'the page behind it inert again');
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(() => document.getElementById('new-modal').hidden, null, { timeout: 2000 });
+            // the Conversation view, from the side panel; on a phone the panel has a scrim, and a tap on it closes the panel
+            await (await sidePanel(page)).getByRole('tab', { name: 'Conversation' }).click();
+            if (vp.isMobile) {
+              await page.mouse.click(vp.viewport.width - 12, vp.viewport.height / 2);
+              await page.waitForFunction(() => !document.getElementById('side').classList.contains('is-open'), null, { timeout: 2000 });
+            }
+            // the + menu: closed, it's gone at once (one #add-panel, hidden), and a copy fades where it was
+            await page.locator('#plus').click();
+            await page.getByRole('menu').waitFor();
+            await page.locator('#plus').click();
+            const menu = await page.evaluate(() => ({ panels: document.querySelectorAll('#add-panel').length, hidden: document.getElementById('add-panel').hidden, fading: document.querySelectorAll('.add-panel.is-leaving[aria-hidden="true"]').length }));
+            assert.deepEqual(menu, { panels: 1, hidden: true, fading: 1 });
+            await page.waitForFunction(() => !document.querySelector('.is-leaving'), null, { timeout: 2000 });
+          });
+        });
+
         test('New exchange asks another Oby, and Traffic shows its answer', EACH, async (t) => {
           const question = `What is two plus two? (asked at ${vp.name} width)`;
           await run(t, alice.url, vp, async (page) => {
