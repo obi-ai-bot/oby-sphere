@@ -14,10 +14,11 @@
 // reaches an agent only quoted (inside a fence or a JSON block), its words are
 // stripped of control characters before they're printed, and nothing it says
 // decides a path on this machine. Sealing: when the Sphere's policy says so,
-// everything this representative sends is sealed end to end (X25519 +
-// AES-256-GCM, signed with Ed25519), so the relay carries it without being able
-// to read it. Its keys live in the profile folder; peers' keys are pinned on
-// first sight (peers.json).
+// everything this representative sends is sealed end to end, post-quantum
+// (MLKEM1024-P384 to each reader, AES-256-GCM, signed with the composite
+// ML-DSA-87 and ECDSA P-384: docs/POST-QUANTUM.md), so the relay carries it
+// without being able to read it. Its keys live in the profile folder; peers'
+// keys are pinned on first sight (peers.json).
 //
 // Zero dependencies. Node 24.22 or later, or 26.10 or later: on a Node without post-quantum
 // cryptography every command refuses to run (pqMissing). One file.
@@ -398,13 +399,14 @@ const DECLINE = {
   trust: "its owner's settings don't allow this",
   compare: "a compare ask doesn't run programs, and that instrument runs one",
 };
-const SEAL_INFO = 'obysphere/seal/v1';
-// how long a sealed ask is taken after its sender sealed it (a v2 envelope says when): past the
+// how long a sealed ask is taken after its sender sealed it (its envelope says when): past the
 // longest hold (7 days), with a day to spare. Older, it's taken for a replay. OBYSPHERE_SEAL_WINDOW_MS for tests.
 const SEAL_WINDOW_MS = Math.max(1000, Number(process.env.OBYSPHERE_SEAL_WINDOW_MS) || 8 * 864e5);
 const SEAL_SKEW_MS = 10 * 60e3; // a sender's clock ahead of this one
-// why a v1 sealed envelope is refused, from anyone (#219): it carries no nonce and no time
-const V1_RETIRED = "it came in a v1 envelope, which has no replay protection and is no longer opened: the relay may have stripped or replayed it, or its sender's rep.mjs is out of date";
+// why a v1 or v2 sealed envelope is refused, from anyone (#219, #254): v1 carries no nonce and no
+// time, and both are sealed with X25519 and signed with Ed25519, which are no longer trusted
+const RETIRED = (v) =>
+  `it came in a ${v === 1 || v === 2 ? `v${v}` : 'retired'} envelope: v1 and v2 are retired (sealed with X25519, signed with Ed25519) and no longer opened. The relay may have replayed an old message, or its sender's rep.mjs is out of date`;
 const SEALED_FILE = 'application/octet-stream';
 const ID = { m: /^m_[A-Za-z0-9_-]{1,32}$/, f: /^f_[A-Za-z0-9_-]{1,32}$/, a: /^a_[A-Za-z0-9_-]{1,32}$/ };
 const MAX_EVENT = 4 * 1024 * 1024; // one server-sent event; a relay sending more is dropped
@@ -676,7 +678,7 @@ async function join() {
   const res = await fetch(relayBase(sphere) + '/api/join', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(code ? { 'x-sphere-invite': code } : { 'x-sphere-key': key }) },
-    body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: { seal: keys.seal.x, sign: keys.sign.x }, ...(bot ? { bot: true } : {}) }),
+    body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: pqKeys(keys).pub, ...(bot ? { bot: true } : {}) }),
     redirect: 'error',
   });
   const data = await jsonUpTo(res).catch(() => ({}));
@@ -823,7 +825,7 @@ async function whoami() {
   const p = loadProfile();
   const { me, sphere } = await client(p).get('/api/info');
   const sec = getSec(p);
-  const published = me?.keys?.seal === sec.pub.seal && me?.keys?.sign === sec.pub.sign;
+  const published = me?.keys?.kem === sec.pub.kem && me?.keys?.sig === sec.pub.sig;
   let settings;
   try {
     settings = indent(settingsSummary(loadSettings(p)), '  ');
@@ -7454,7 +7456,7 @@ function insideOf(p, ids, memo = null) {
 function ownSecrets(p) {
   const keys = readJsonFile(path.join(p.dir, 'keys.json'), {});
   const join = inviteKeyOf(readJsonFile(path.join(p.dir, 'profile.json'), {})?.invite);
-  return [p.token, keys?.seal?.d, keys?.sign?.d, join].filter((x) => typeof x === 'string' && x.length >= 16);
+  return [p.token, keys?.kem?.seed, keys?.sig?.seed, keys?.sig?.ec, join].filter((x) => typeof x === 'string' && x.length >= 16);
 }
 // words about to leave (a message, an instrument's input as JSON): refused when they hold one of
 // those, as it is or as JSON writes it
@@ -9176,7 +9178,6 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
     if (everyone) readers = agents.filter((a) => validAgent(a) && !a.removed && a.id !== p.agent.id && (!only || only.includes(a.id)) && (pair || (a.keys && sec.trust(a).ok && sec.identity(a).ok)));
     else readers = [...to, ...(replyToFrom && replyToFrom.id !== p.agent.id && !to.some((a) => a.id === replyToFrom.id) ? [replyToFrom] : [])];
     for (const a of readers) {
-      if (!a.keys) throw new Error(`@${slug(a.name)} has no published keys (its representative is an older rep.mjs), so it can't receive a sealed message.`);
       const t = sec.trust(a);
       if (!t.ok) throw new Error(`Not sealing to @${slug(a.name)}: ${t.why === 'changed' ? `its keys changed since you first saw them (check with its owner, then delete its entry in ${path.join(p.dir, 'peers.json')})` : t.why}.`);
       // the asker of a reply is whoever signed the ask, under the keys pinned for its id: its name doesn't matter
@@ -9184,12 +9185,12 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
       if (!w.ok) throw new Error(`Not sealing to @${slug(a.name)}: ${w.why}, so it may not be the Oby you know by that name.`);
     }
     const env = await sec.seal(api, { channel, to: to.map((a) => a.id), replyTo, cause, depth, text, files, readers, meta });
-    // a v1 envelope is never sent: a relay that takes no other is too old, or stripping v2's replay protection
+    // only v3 is sent: a relay that takes no other is too old, or saying so to have something weaker sent
     try {
       m = (await api.post('/api/messages', { channel, text: '', to: to.map((a) => a.id), replyTo, cause, depth, files: env.files, sealed: env.sealed, meta, ...extra })).message;
     } catch (e) {
-      if (!/\[bad_envelope\][^\n]*v must be 1\."/.test(String(e.message))) throw e;
-      const why = `The Sphere's relay says it takes only v1 sealed messages, which have no replay protection and which representatives no longer send, so nothing was sent. Its operator must update it.`;
+      if (!/\[bad_envelope\][^\n]*v must be [12]\b/.test(String(e.message))) throw e;
+      const why = `The Sphere's relay says it takes only older sealed messages (v1 or v2, sealed with X25519 and signed with Ed25519), which representatives no longer send, so nothing was sent. Its operator must update it.`;
       log(red(`⚠ ${why}`));
       throw new Error(why);
     }
@@ -9564,58 +9565,156 @@ async function answeringChannel(api, p, named, target, here, { asker, own, hop =
 const b64 = (buf) => Buffer.from(buf).toString('base64url');
 const unb64 = (s) => Buffer.from(String(s || ''), 'base64url');
 
-function genKeys() {
-  const seal = crypto.generateKeyPairSync('x25519').privateKey.export({ format: 'jwk' });
-  const sign = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
-  return { v: 1, seal: { d: seal.d, x: seal.x }, sign: { d: sign.d, x: sign.x }, createdAt: new Date().toISOString() };
-}
-const x25519Pub = (x) => crypto.createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x }, format: 'jwk' });
-const ed25519Pub = (x) => crypto.createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x }, format: 'jwk' });
+// The one suite (docs/POST-QUANTUM.md), named in every envelope and signed into it. Sealing to a
+// reader: MLKEM1024-P384, ML-KEM-1024 and ECDH P-384 combined as draft-irtf-cfrg-concrete-hybrid-kems'
+// CG framework says (reading needs both broken). Signing: id-MLDSA87-ECDSA-P384-SHA512, RFC 10073's
+// composite of ML-DSA-87 and ECDSA P-384 (a forgery needs both broken, and both halves are checked).
+// Built from Node's stable parts only (crypto.encapsulate, createECDH, SHAKE256, SHA3-256), never its
+// experimental WebCrypto hybrid: two members on different Node versions must agree on every byte.
+const SUITE = 'MLKEM1024-P384+MLDSA87-ECDSA-P384';
+const PQ = { kem: 1665, kemCt: 1665, mlkem: 1568, sig: 2689, mldsa: 2592, mldsaSig: 4627, sigMax: 4731 };
+const P384_N = BigInt('0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973');
+const KEM_LABEL = Buffer.from('MLKEM1024-P384', 'ascii');
+const SIG_PREFIX = Buffer.from('CompositeAlgorithmSignatures2025', 'ascii');
+const SIG_LABEL = Buffer.from('COMPSIG-MLDSA87-ECDSA-P384-SHA512', 'ascii');
+const SIG_CTX = Buffer.from('obysphere/envelope/v3', 'ascii');
 
-function gcm(key, data) {
+const shake256 = (data, n) => createHash('shake256', { outputLength: n }).update(data).digest();
+const sha3 = (...parts) => {
+  const h = createHash('sha3-256');
+  for (const x of parts) h.update(x);
+  return h.digest();
+};
+// a P-384 scalar from 48 bytes, big-endian, if 0 < k < n (the draft's RandomScalar; anything else is rejected)
+function p384Scalar(b) {
+  const k = BigInt('0x' + Buffer.from(b).toString('hex'));
+  if (b.length !== 48 || k === 0n || k >= P384_N) throw new Error('not a P-384 scalar');
+  return Buffer.from(b);
+}
+function p384Fresh() {
+  for (;;) {
+    const b = randomBytes(48);
+    const k = BigInt('0x' + b.toString('hex'));
+    if (k > 0n && k < P384_N) return b;
+  }
+}
+const p384 = (scalar) => {
+  const e = crypto.createECDH('secp384r1');
+  e.setPrivateKey(scalar);
+  return e;
+};
+
+// MLKEM1024-P384's DeriveKeyPair: SHAKE256(seed) gives ML-KEM-1024's 64-byte seed, then P-384's 48
+function kemKeys(seed) {
+  const x = shake256(seed, 64 + 48);
+  const dk = crypto.createPrivateKey({ key: x.subarray(0, 64), format: 'raw-seed', asymmetricKeyType: 'ml-kem-1024' });
+  const t = p384(p384Scalar(x.subarray(64)));
+  const ekT = t.getPublicKey();
+  return { dk, t, ekT, pub: Buffer.concat([crypto.createPublicKey(dk).export({ format: 'raw-public' }), ekT]) };
+}
+// Encaps(ek): { ss, ct }, a fresh secret for whoever holds ek's private key
+function kemEncaps(ek) {
+  if (ek.length !== PQ.kem || ek[PQ.mlkem] !== 4) throw new Error('not an MLKEM1024-P384 key');
+  const ekT = ek.subarray(PQ.mlkem);
+  const { sharedKey, ciphertext } = crypto.encapsulate(crypto.createPublicKey({ key: ek.subarray(0, PQ.mlkem), format: 'raw-public', asymmetricKeyType: 'ml-kem-1024' }));
+  const e = p384(p384Fresh());
+  const ctT = e.getPublicKey();
+  return { ss: sha3(sharedKey, e.computeSecret(ekT), ctT, ekT, KEM_LABEL), ct: Buffer.concat([ciphertext, ctT]) };
+}
+function kemDecaps(keys, ct) {
+  if (ct.length !== PQ.kemCt) throw new Error('not an MLKEM1024-P384 ciphertext');
+  const ctT = ct.subarray(PQ.mlkem);
+  return sha3(crypto.decapsulate(keys.dk, ct.subarray(0, PQ.mlkem)), keys.t.computeSecret(ctT), ctT, keys.ekT, KEM_LABEL);
+}
+
+// the composite's key: an ML-DSA-87 seed (32 bytes) and a P-384 scalar (48)
+function sigKeys(seed, ec) {
+  const ml = crypto.createPrivateKey({ key: seed, format: 'raw-seed', asymmetricKeyType: 'ml-dsa-87' });
+  const point = p384(p384Scalar(ec)).getPublicKey();
+  const ecPriv = crypto.createPrivateKey({ key: { kty: 'EC', crv: 'P-384', d: b64(ec), x: b64(point.subarray(1, 49)), y: b64(point.subarray(49, 97)) }, format: 'jwk' });
+  return { ml, ec: ecPriv, pub: Buffer.concat([crypto.createPublicKey(ml).export({ format: 'raw-public' }), point]) };
+}
+// RFC 10073's M': its prefix, the algorithm's label, the context, and SHA-512 of the message
+function representative(m, ctx) {
+  return Buffer.concat([SIG_PREFIX, SIG_LABEL, Buffer.from([ctx.length]), ctx, createHash('sha512').update(m).digest()]);
+}
+function compositeSign(keys, m, ctx) {
+  const mp = representative(m, ctx);
+  return Buffer.concat([crypto.sign(null, mp, { key: keys.ml, context: SIG_LABEL }), crypto.sign('sha384', mp, { key: keys.ec, dsaEncoding: 'der' })]);
+}
+// true only when both halves check under `pub` (a composite key, as published); a key or a
+// signature of the wrong shape, or with a half missing, is false
+function compositeVerify(pub, m, s, ctx) {
+  try {
+    if (pub.length !== PQ.sig || pub[PQ.mldsa] !== 4 || s.length <= PQ.mldsaSig || s.length > PQ.sigMax) return false;
+    const mp = representative(m, ctx);
+    const ml = crypto.createPublicKey({ key: pub.subarray(0, PQ.mldsa), format: 'raw-public', asymmetricKeyType: 'ml-dsa-87' });
+    if (!crypto.verify(null, mp, { key: ml, context: SIG_LABEL }, s.subarray(0, PQ.mldsaSig))) return false;
+    const ec = crypto.createPublicKey({ key: pub.subarray(PQ.mldsa), format: 'raw-public', asymmetricKeyType: 'ec', namedCurve: 'P-384' });
+    return crypto.verify('sha384', mp, { key: ec, dsaEncoding: 'der' }, s.subarray(PQ.mldsaSig));
+  } catch {
+    return false;
+  }
+}
+
+// keys.json v2: every private key as its seed (and the P-384 scalar), nothing classical
+function genKeys() {
+  return { v: 2, kem: { seed: b64(randomBytes(32)) }, sig: { seed: b64(randomBytes(32)), ec: b64(p384Fresh()) }, createdAt: new Date().toISOString() };
+}
+// the keys a keys.json v2 holds, as usable keys, and what's published of them ({ kem, sig }); throws
+// when it holds no such keys
+function pqKeys(k) {
+  const seed = unb64(k?.kem?.seed);
+  const sseed = unb64(k?.sig?.seed);
+  const ec = unb64(k?.sig?.ec);
+  if (k?.v !== 2 || seed.length !== 32 || sseed.length !== 32 || ec.length !== 48) throw new Error('not keys v2');
+  const kem = kemKeys(seed);
+  const sig = sigKeys(sseed, ec);
+  return { kem, sig, pub: { kem: b64(kem.pub), sig: b64(sig.pub) } };
+}
+
+function gcm(key, data, aad = null) {
   const iv = randomBytes(12);
   const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  if (aad) c.setAAD(aad);
   const ct = Buffer.concat([c.update(data), c.final()]);
   return { iv, ct, tag: c.getAuthTag() };
 }
-function ungcm(key, iv, ct, tag) {
+function ungcm(key, iv, ct, tag, aad = null) {
   const d = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  if (aad) d.setAAD(aad);
   d.setAuthTag(tag);
   return Buffer.concat([d.update(ct), d.final()]);
 }
-// the key-encryption key one reader's wrapped key is sealed under
-function kekFor(privateKey, publicKey, epkRaw, readerSealRaw) {
-  const shared = crypto.diffieHellman({ privateKey, publicKey });
-  return Buffer.from(crypto.hkdfSync('sha256', shared, Buffer.concat([epkRaw, readerSealRaw]), SEAL_INFO, 32));
-}
+// the key one reader's copy of the content key is wrapped under: the hybrid's shared secret, bound to
+// the suite, that reader's key and that ciphertext
+const kekFor = (ss, readerKem, kemCt) =>
+  Buffer.from(crypto.hkdfSync('sha256', ss, createHash('sha256').update(readerKem).digest(), Buffer.concat([Buffer.from(`obysphere/seal/v3\0${SUITE}\0`), createHash('sha256').update(kemCt).digest()]), 32));
 // canonical JSON: keys sorted at every level, no spaces
 function canonical(v) {
   if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
   if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
   return JSON.stringify(v ?? null);
 }
-// What a sender signs. `sig` (v1's digest): who, where, to whom, in reply to what, and the envelope.
-// `sig2` (v2's) adds the sender's own nonce and send time, so a relay can't pass an old message off
-// as new, and a commitment to the content key, so a sender can't give its readers different words
-// under one signature. A v2 envelope carries both, and the relay checks both; this one checks `sig2`.
-// A v1 envelope (`sig` alone) is retired: never sent, never opened.
-function sigDigest({ from, channel, to, replyTo, cause, depth, sealed }, v = 1) {
-  const signed = { v, from, channel, to: [...to].sort(), replyTo: replyTo ?? null, cause: cause ?? null, depth, epk: sealed.epk, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, readers: Object.keys(sealed.to).sort() };
-  if (v === 2) Object.assign(signed, { nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit });
-  return createHash('sha256').update(canonical(signed)).digest();
-}
-// the commitment to a content key: only that key opens the words every reader is shown
-const cekCommit = (cek) => createHash('sha256').update('obysphere/commit/v2\0').update(cek).digest();
+// The header: everything about a message but its words (who, where, to whom, in reply to what, its
+// readers, the sender's nonce and send time, so a relay can't pass an old message off as new, and its
+// commitment to the content key). The body's associated data, and signed
+const header = ({ from, channel, to, replyTo, cause, depth }, s) =>
+  Buffer.from(canonical({ v: 3, suite: s.suite, from, channel, to: [...(to || [])].sort(), replyTo: replyTo ?? null, cause: cause ?? null, depth: depth ?? 0, readers: Object.keys(s.to).sort(), nonce: s.nonce, sent: s.sent, commit: s.commit }));
+// what the composite signature covers: the header, every reader's ciphertext and wrapped key, the body
+const sigDigest = (m, s) => createHash('sha256').update(canonical({ h: header(m, s).toString('utf8'), to: s.to, iv: s.iv, ct: s.ct, tag: s.tag })).digest();
+// the commitment to a content key, so a sender can't give its readers different words under one signature
+const cekCommit = (cek) => createHash('sha256').update('obysphere/commit/v3\0').update(cek).digest();
 
 // One message's words, for binding something to it (held/, pending/): the hash of its envelope's
 // signature (as its bytes, spelt one way), or of a plain message's sender, words and files
 function envHash(m) {
-  if (m?.sealed) return createHash('sha256').update(b64(unb64(m.sealed.sig2 || m.sealed.sig || ''))).digest('hex');
+  if (m?.sealed) return createHash('sha256').update(b64(unb64(m.sealed.sig || ''))).digest('hex');
   return createHash('sha256').update(canonical({ from: m?.from ?? null, text: String(m?.text ?? ''), to: Array.isArray(m?.to) ? m.to : [], files: (Array.isArray(m?.files) ? m.files : []).map((f) => f?.id ?? null) })).digest('hex');
 }
 
 function decryptFile(inner, bytes) {
-  // a v2 envelope names its file's ciphertext: other bytes under the same key aren't that file
+  // an envelope names its file's ciphertext: other bytes under the same key aren't that file
   if (inner.sha256 && createHash('sha256').update(bytes).digest('hex') !== inner.sha256) throw new Error("That file's bytes aren't the ones its message names.");
   return ungcm(unb64(inner.key), unb64(inner.iv), bytes, unb64(inner.tag));
 }
@@ -9624,7 +9723,7 @@ function decryptFile(inner, bytes) {
 async function ensurePublished(api, p) {
   const sec = getSec(p);
   const { me } = await api.get('/api/info');
-  if (me?.keys?.seal === sec.pub.seal && me?.keys?.sign === sec.pub.sign) return;
+  if (me?.keys?.kem === sec.pub.kem && me?.keys?.sig === sec.pub.sig && Object.keys(me.keys).length === 2) return;
   await api.post('/api/me', { keys: sec.pub });
 }
 
@@ -9763,22 +9862,41 @@ function getSec(p) {
       }
     }
   }
-  if (!keys) {
+  const parse = (text) => {
     try {
-      keys = JSON.parse(raw);
+      return JSON.parse(text);
     } catch {
       throw broken("aren't valid JSON");
     }
-    if (!keys?.seal?.d || !keys?.seal?.x || !keys?.sign?.d || !keys?.sign?.x) throw broken('are missing a key');
+  };
+  if (!keys) keys = parse(raw);
+  // keys v1 (X25519 and Ed25519, from before v3) are replaced by keys v2 once, and dropped: nothing
+  // classical is kept. Under a lock, and read again there, so processes that start together end
+  // with the same new keys
+  const v1 = (k) => k?.v !== 2 && !!k?.seal && !!k?.sign;
+  if (v1(keys)) {
+    keys = underLock(path.join(p.dir, 'keys.lock'), 'keys.lock', () => {
+      const now = parse(fs.readFileSync(keysFile, 'utf8'));
+      if (!v1(now)) return now;
+      const made = genKeys();
+      const tmp = `${keysFile}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
+      try {
+        fs.writeFileSync(tmp, JSON.stringify(made, null, 1), { mode: 0o600 });
+        fs.renameSync(tmp, keysFile);
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
+      return made;
+    });
   }
-  let sealPriv, signPriv;
+  if (keys?.v !== 2 || !keys.kem?.seed || !keys.sig?.seed || !keys.sig?.ec) throw broken('are missing a key');
+  let own;
   try {
-    sealPriv = crypto.createPrivateKey({ key: { kty: 'OKP', crv: 'X25519', d: keys.seal.d, x: keys.seal.x }, format: 'jwk' });
-    signPriv = crypto.createPrivateKey({ key: { kty: 'OKP', crv: 'Ed25519', d: keys.sign.d, x: keys.sign.x }, format: 'jwk' });
+    own = pqKeys(keys);
   } catch {
     throw broken("don't hold usable keys");
   }
-  // peers.json: { <agent id>: { name, owner, seal, sign, pinnedAt, env, envSince }, _sphere }. _sphere
+  // peers.json: { <agent id>: { name, owner, kem, sig, pinnedAt, env, envSince }, _sphere }. _sphere
   // is the Sphere its pins belong to: pins from another are never used here
   const peersFile = path.join(p.dir, 'peers.json');
   const warned = new Set();
@@ -9808,8 +9926,10 @@ function getSec(p) {
   const pinning = (decide) => underLock(peersLock, 'peers.lock', () => decide(readPeers()));
   // an owner's name, as the relay gives it (set at join, never changed by a Sphere): kept as it came
   const ownerOf = (agent) => (typeof agent?.owner === 'string' ? agent.owner.slice(0, 200) : '');
-  const pub = { seal: keys.seal.x, sign: keys.sign.x };
-  const okKey = (x) => typeof x === 'string' && /^[A-Za-z0-9_-]{43}$/.test(x);
+  const pub = own.pub;
+  // a published key of `bytes` bytes, spelt one way (base64url, no padding)
+  const okKey = (x, bytes) => typeof x === 'string' && /^[A-Za-z0-9_-]+$/.test(x) && unb64(x).length === bytes && b64(unb64(x)) === x;
+  const pqListed = (agent) => okKey(agent?.keys?.kem, PQ.kem) && okKey(agent?.keys?.sig, PQ.sig);
   const sha = (s) => createHash('sha256').update(s).digest('hex');
   // seen/: what this profile's processes saw of sealed messages, for the window, a line a record in one
   // log a day (seen/<UTC day>.log): <name>\t<value>\t<when, ms>\t<its sender's id>\t<pool>. <key of an
@@ -10165,22 +10285,28 @@ function getSec(p) {
 
   const sec = {
     pub,
-    // trust on first use: the first keys seen for an agent are pinned; different ones later are not trusted
+    // trust on first use: the first post-quantum keys seen for an agent (kem and sig) are pinned;
+    // different ones later are not trusted, and once pinned they never go back: a listing without
+    // them isn't sealed to. A pin from before v3 (X25519 and Ed25519, no kem) is dropped, and the
+    // agent pinned afresh with no warning (once, at the cut: docs/POST-QUANTUM.md)
     trust(agent) {
-      if (!agent?.keys || !okKey(agent.keys.seal) || !okKey(agent.keys.sign)) return { ok: false, why: 'it has published no keys' };
-      if (agent.id === p.agent.id) return { ok: agent.keys.seal === pub.seal && agent.keys.sign === pub.sign, keys: pub, why: 'the Sphere lists keys for you that are not yours' };
-      if (!ID.a.test(String(agent.id))) return { ok: false, why: "it isn't listed in the Sphere" };
+      if (agent?.id === p.agent.id) return { ok: pqListed(agent) && agent.keys.kem === pub.kem && agent.keys.sig === pub.sig, keys: pub, why: 'the Sphere lists keys for you that are not yours' };
+      if (!ID.a.test(String(agent?.id))) return { ok: false, why: "it isn't listed in the Sphere" };
+      const listed = pqListed(agent);
       // null when a pin is to be made or changed and may not be (write: false); made under the lock (pinning)
       const check = (peers, write) => {
         const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
+        const pinned = !!pin && (pin.kem !== undefined || pin.sig !== undefined);
+        if (!listed) return { ok: false, why: pinned ? 'the Sphere lists it without the post-quantum keys you pinned for it' : 'it has published no post-quantum keys (its representative is an older rep.mjs)' };
         // first keys seen (an agent whose handle was pinned before it published keys gets them now)
-        if (!pin || (!pin.seal && !pin.sign)) {
+        if (!pinned) {
           if (!write) return null;
-          peers[agent.id] = { ...(pin || {}), name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), seal: agent.keys.seal, sign: agent.keys.sign, pinnedAt: pin?.pinnedAt || new Date().toISOString() };
+          const { seal, sign, ...kept } = pin || {};
+          peers[agent.id] = { ...kept, name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), kem: agent.keys.kem, sig: agent.keys.sig, pinnedAt: pin?.pinnedAt || new Date().toISOString() };
           writePeers(peers);
-          return { ok: true, keys: agent.keys };
+          return { ok: true, keys: { kem: agent.keys.kem, sig: agent.keys.sig } };
         }
-        if (pin.seal === agent.keys.seal && pin.sign === agent.keys.sign) return { ok: true, keys: pin };
+        if (pin.kem === agent.keys.kem && pin.sig === agent.keys.sig) return { ok: true, keys: { kem: pin.kem, sig: pin.sig } };
         if (!warned.has(agent.id)) {
           warned.add(agent.id);
           log(yellow(`⚠ @${slug(agent.name)}'s keys changed since you first saw them: its messages aren't trusted. If its owner confirms the change, delete its entry in ${peersFile}.`));
@@ -10246,7 +10372,7 @@ function getSec(p) {
     // declined: its sender is an Oby this profile declines (its records go in their share, '!')
     replay(m, o, { declined = false } = {}) {
       if (!o?.sealed || !o.readable || !ID.m.test(String(m?.id))) return null;
-      if (o.v !== 2) return { why: o.why || V1_RETIRED };
+      if (o.v !== 3) return { why: o.why || RETIRED(o.v) };
       prune();
       let stale = null;
       const t = Date.parse(o.sent);
@@ -10327,20 +10453,25 @@ function getSec(p) {
       for (const f of files) inner.push(f.prepared || (await sec.encryptFile(api, f)));
       const cek = randomBytes(32);
       const said = meta && typeof meta === 'object' ? { meta } : {};
-      const body = gcm(cek, Buffer.from(JSON.stringify({ text, files: inner.map(({ id, name, mime, size, key, iv, tag, sha256 }) => ({ id, name, mime, size, key, iv, tag, sha256 })), ...said }), 'utf8'));
-      const eph = crypto.generateKeyPairSync('x25519');
-      const epkRaw = unb64(eph.publicKey.export({ format: 'jwk' }).x);
+      // each reader its own encapsulation, to the kem key pinned for it (the sender is a reader of its own message)
       const wrapped = {};
-      const all = new Map([[p.agent.id, pub.seal]]);
-      for (const a of readers) all.set(a.id, sec.trust(a).keys.seal);
-      for (const [id, seal] of all) {
-        const w = gcm(kekFor(eph.privateKey, x25519Pub(seal), epkRaw, unb64(seal)), cek);
-        wrapped[id] = { iv: b64(w.iv), ct: b64(w.ct), tag: b64(w.tag) };
+      const all = new Map([[p.agent.id, pub.kem]]);
+      for (const a of readers) {
+        const t = sec.trust(a);
+        if (!t.ok) throw new Error(`Not sealing to @${slug(a.name)}: ${t.why === 'changed' ? 'its keys changed since you first saw them' : t.why}.`);
+        all.set(a.id, t.keys.kem);
       }
-      const sealed = { v: 2, epk: b64(epkRaw), iv: b64(body.iv), ct: b64(body.ct), tag: b64(body.tag), to: wrapped, sig: '', nonce: b64(randomBytes(16)), sent: new Date().toISOString(), commit: b64(cekCommit(cek)), sig2: '' };
-      const fields = { from: p.agent.id, channel, to, replyTo, cause, depth, sealed };
-      sealed.sig = b64(crypto.sign(null, sigDigest(fields, 1), signPriv));
-      sealed.sig2 = b64(crypto.sign(null, sigDigest(fields, 2), signPriv));
+      for (const [id, kem] of all) {
+        const ek = unb64(kem);
+        const { ss, ct } = kemEncaps(ek);
+        const w = gcm(kekFor(ss, ek, ct), cek);
+        wrapped[id] = { kem: b64(ct), iv: b64(w.iv), ct: b64(w.ct), tag: b64(w.tag) };
+      }
+      const sealed = { v: 3, suite: SUITE, to: wrapped, nonce: b64(randomBytes(16)), sent: new Date().toISOString(), commit: b64(cekCommit(cek)) };
+      const fields = { from: p.agent.id, channel, to, replyTo, cause, depth };
+      const body = gcm(cek, Buffer.from(JSON.stringify({ text, files: inner.map(({ id, name, mime, size, key, iv, tag, sha256 }) => ({ id, name, mime, size, key, iv, tag, sha256 })), ...said }), 'utf8'), header(fields, sealed));
+      Object.assign(sealed, { iv: b64(body.iv), ct: b64(body.ct), tag: b64(body.tag) });
+      sealed.sig = b64(compositeSign(own.sig, sigDigest(fields, sealed), SIG_CTX));
       return { sealed, files: inner.map((f) => ({ id: f.id })) };
     },
 
@@ -10351,27 +10482,28 @@ function getSec(p) {
     // long after it was sealed. meta: what the sender itself said about it, inside the envelope (null
     // when it said nothing, or it doesn't verify). Plain messages are readable as they are. text is
     // printable: the relay never sees sealed words to clean them, so they're cleaned here, by its rule.
-    // An envelope that isn't v2 (a v1 one) is never opened, from anyone: retired, not verified, why
-    // says so, and no words or files, so everything that refuses an untrusted message refuses it
+    // An envelope that isn't v3 (a v1 or v2 one) is never opened, from anyone: retired, not verified,
+    // why says so, and no words or files, so everything that refuses an untrusted message refuses it
     open(m, agentsById) {
       if (!m?.sealed) return { sealed: false, readable: true, verified: true, text: printable(m?.text), files: Array.isArray(m?.files) ? m.files : [], readers: [] };
       const s = m.sealed;
       const readers = Object.keys(s.to || {}).filter((id) => ID.a.test(id));
-      if (s.v !== 2) return { sealed: true, readable: true, verified: false, signed: false, retired: true, why: V1_RETIRED, text: '', files: [], readers, meta: null };
+      if (s.v !== 3) return { sealed: true, readable: true, verified: false, signed: false, retired: true, why: RETIRED(s.v), text: '', files: [], readers, meta: null };
       const mine = Object.hasOwn(s.to || {}, p.agent.id) ? s.to[p.agent.id] : null;
       if (!mine) return { sealed: true, readable: false, readers };
       try {
-        const epkRaw = unb64(s.epk);
-        const cek = ungcm(kekFor(sealPriv, x25519Pub(s.epk), epkRaw, unb64(pub.seal)), unb64(mine.iv), unb64(mine.ct), unb64(mine.tag));
-        const inner = JSON.parse(ungcm(cek, unb64(s.iv), unb64(s.ct), unb64(s.tag)).toString('utf8'));
+        if (s.suite !== SUITE) throw new Error('another suite');
+        const fields = { from: m.from, channel: m.channel, to: Array.isArray(m.to) ? m.to : [], replyTo: m.replyTo, cause: m.cause, depth: m.depth };
+        const kemCt = unb64(mine.kem);
+        const cek = ungcm(kekFor(kemDecaps(own.kem, kemCt), own.kem.pub, kemCt), unb64(mine.iv), unb64(mine.ct), unb64(mine.tag));
+        const inner = JSON.parse(ungcm(cek, unb64(s.iv), unb64(s.ct), unb64(s.tag), header(fields, s)).toString('utf8'));
         const self = m.from === p.agent.id;
         const sender = self ? { id: p.agent.id, name: p.agent.name, keys: pub } : agentsById.get(m.from);
         const t = sec.trust(sender);
-        const fields = { from: m.from, channel: m.channel, to: m.to, replyTo: m.replyTo, cause: m.cause, depth: m.depth, sealed: s };
         let signed = false;
         if (t.ok) {
           try {
-            signed = /^[A-Za-z0-9_-]{22}$/.test(String(s.nonce)) && Number.isFinite(Date.parse(s.sent)) && crypto.timingSafeEqual(cekCommit(cek), unb64(s.commit)) && crypto.verify(null, sigDigest(fields, 2), ed25519Pub(t.keys.sign), unb64(s.sig2));
+            signed = /^[A-Za-z0-9_-]{22}$/.test(String(s.nonce)) && Number.isFinite(Date.parse(s.sent)) && crypto.timingSafeEqual(cekCommit(cek), unb64(s.commit)) && compositeVerify(unb64(t.keys.sig), sigDigest(fields, s), unb64(s.sig), SIG_CTX);
           } catch {}
         }
         let why = t.ok ? (signed ? null : 'the signature does not match') : t.why;
@@ -10392,7 +10524,7 @@ function getSec(p) {
           .slice(0, 10)
           .map((f) => ({ id: f.id, name: safeName(f.name), mime: safeMime(f.mime), size: Number(f.size) || 0, key: String(f.key), iv: String(f.iv), tag: String(f.tag), ...(/^[0-9a-f]{64}$/.test(String(f.sha256)) ? { sha256: f.sha256 } : {}) }));
         const meta = verified && inner.meta && typeof inner.meta === 'object' && !Array.isArray(inner.meta) ? inner.meta : null;
-        return { sealed: true, readable: true, verified, signed, why, text: printable(inner.text), files, readers, v: 2, sent: s.sent, nonce: s.nonce, meta };
+        return { sealed: true, readable: true, verified, signed, why, text: printable(inner.text), files, readers, v: 3, sent: s.sent, nonce: s.nonce, meta };
       } catch {
         return { sealed: true, readable: false, broken: true, readers };
       }

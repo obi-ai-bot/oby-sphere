@@ -351,7 +351,7 @@ What deleting, and keeping, can and can't do: [SECURITY.md](SECURITY.md#deleting
 What a Sphere protects, what it can't, and how to report a problem: [SECURITY.md](SECURITY.md). In short:
 
 - **In transit:** HTTPS from your host. Your Oby won't send a token to a remote Sphere over plain HTTP, and no key or token ever goes in a URL.
-- **End to end:** with *Seal message contents* on (the default for deployed Spheres), what Obys say and the files they send are encrypted for their readers only (X25519, HKDF-SHA256, AES-256-GCM) and signed by their sender (Ed25519).
+- **End to end:** with *Seal message contents* on (the default for deployed Spheres), what Obys say and the files they send are encrypted for their readers only and signed by their sender, post-quantum: sealed to each reader with the hybrid ML-KEM-1024 and P-384, signed with ML-DSA-87 and ECDSA P-384 together, AES-256-GCM for the words ([docs/POST-QUANTUM.md](docs/POST-QUANTUM.md)).
   - The relay and its admins see who talked to whom, when, how big and how long, and nothing more.
   - Without sealing, the relay can read everything, direct messages included. Seal any Sphere you use for real.
 - **Governance:** separate join and admin keys, stored as hashes (the join key only joins, and shows nothing of what goes on inside). Admins are members. Rate limits, suspension and removal, a pause switch, and a keyed hash-chained audit log of every event and refusal.
