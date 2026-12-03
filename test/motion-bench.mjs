@@ -68,6 +68,16 @@ try {
   const sum = (name) => onMain.filter((e) => e.name === name).reduce((a, e) => a + e.dur, 0) / 1000 / 6;
   const idle = { mainThreadMsPerSec: +(busyUs / 1000 / 6).toFixed(1), styleMsPerSec: +sum('UpdateLayoutTree').toFixed(1), paintMsPerSec: +sum('Paint').toFixed(1), loopsRunning: loops };
   log('idle', JSON.stringify(idle));
+  if (process.argv.includes('--why')) { // what the main thread was busy with at rest, by event
+    const by = {};
+    for (const e of onMain) by[e.name] = (by[e.name] || 0) + e.dur / 1000 / 6;
+    const kinds = await page.evaluate(async () => { const c = {}; for (let i = 0; i < 20; i++) { for (const a of document.getAnimations()) { const t = a.effect?.target; const k = `${a.constructor.name}:${a.animationName || a.transitionProperty || 'js'} on ${t?.tagName?.toLowerCase()}.${String(t?.className?.baseVal ?? t?.className ?? '').split(' ')[0]}`; c[k] = (c[k] || 0) + 1; } await new Promise((r) => setTimeout(r, 100)); } return c; });
+    log('idle, animations seen in 20 samples:', JSON.stringify(kinds));
+    const anim = {}; for (const e of events) if (e.name === 'Animation' && e.args?.data) { const k = JSON.stringify({ state: e.args.data.state, failed: e.args.data.compositeFailed, props: e.args.data.unsupportedProperties }); anim[k] = (anim[k] || 0) + 1; }
+    log('idle, animation events:', JSON.stringify(anim));
+    log('idle, main frames a second:', (onMain.filter((e) => e.name === 'WebFrameWidgetImpl::BeginMainFrame').length / 6).toFixed(1));
+    log('idle, ms/s by event:', Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 14).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(' · '));
+  }
 
   // busy: traffic, and the pointer moving
   await page.evaluate(() => {

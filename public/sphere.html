@@ -89,8 +89,7 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
    pointer is, glance about now and then, and blink on their own beat */
 .rock { flex: none; position: relative; display: inline-block; vertical-align: middle; }
 .rock > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.rock-eyes { will-change: transform; translate: var(--lx, 0) var(--ly, 0); transition: translate 260ms cubic-bezier(0.22, 0.61, 0.36, 1); transform-origin: 50% var(--ey, 50%); animation: rock-blink var(--beat, 6s) var(--at, 0s) infinite; }
-@keyframes rock-blink { 0%, 96.4%, 100% { scale: 1 1; } 98.2% { scale: 1 0.08; } }
+.rock-eyes { will-change: transform; transform: translate(var(--lx, 0), var(--ly, 0)); transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1); transform-origin: 50% var(--ey, 50%); }
 .rock-sway { transform-box: fill-box; transform-origin: 50% 100%; }
 .garden .rock-sway:is(.is-sprout, .is-flower) { animation: rock-sway 4.8s ease-in-out infinite; }
 @keyframes rock-sway { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3.5deg); } }
@@ -111,7 +110,7 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
   h1 { font-size: 25px; }
   .code-row, .form-row { flex-wrap: wrap; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } .garden .rock-sway, .rock-eyes { animation: none; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } .garden .rock-sway { animation: none; } }
 </style>
 </head>
 <body>
@@ -483,28 +482,108 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
   })();
   function rockEyes() {
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    let px = 0, py = 0, movedAt = -1e9, queued = false;
+    const K = 520, C = 2 * 0.85 * Math.sqrt(K); // the spring: its stiffness, and damping for a ratio of 0.85
+    const state = new WeakMap(); // a rock's eyes → where they look (x, y), how fast (vx, vy), where to (tx, ty), its box, its beat, whether its spring runs
+    const seen = new Set(); // the eyes in sight, kept by an IntersectionObserver (without one: all of them)
+    let px = 0, py = 0, movedAt = -1e9, queued = false, last = 0, readAt = -1e9, stale = true, timer = 0, io = null;
+    const of = (el) => { let s = state.get(el); if (!s) state.set(el, (s = { x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, box: null, beat: 0, at: 0, next: 0, spring: false })); return s; };
     const inView = (r) => r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth && r.width > 0;
     const put = (el, x, y) => { const lx = `${Math.round(x * 10) / 10}%`, ly = `${Math.round(y * 10) / 10}%`; if (el.style.getPropertyValue('--lx') !== lx) el.style.setProperty('--lx', lx); if (el.style.getPropertyValue('--ly') !== ly) el.style.setProperty('--ly', ly); };
-    const follow = () => {
-      queued = false;
-      for (const el of document.querySelectorAll('.rock-eyes')) {
-        const r = el.getBoundingClientRect();
-        if (!inView(r)) continue;
-        const dx = px - (r.left + r.width / 2), dy = py - (r.top + r.height * 0.45), d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / (r.width * 1.5 + 40));
-        put(el, (dx / d) * k * 4.5, (dy / d) * k * 3);
-      }
+    const live = () => (io ? [...seen] : [...document.querySelectorAll('.rock-eyes')]);
+    // where each one is, read for all of them at once and kept until the page scrolls, changes or is
+    // resized (or a quarter second passes): a frame reads, then writes, and never makes the page lay out twice
+    const read = (els, now) => {
+      if (!stale && now - readAt < 250) return;
+      for (const el of els) of(el).box = el.getBoundingClientRect();
+      stale = false;
+      readAt = now;
     };
-    addEventListener('pointermove', (e) => { px = e.clientX; py = e.clientY; movedAt = performance.now(); if (!queued) { queued = true; requestAnimationFrame(follow); } }, { passive: true });
+    // a frame: each eye aims at the pointer (or where it glanced) and moves by its spring, until all are still
+    const step = () => {
+      queued = false;
+      const now = performance.now(), els = live(), dt = Math.min(0.032, Math.max(0.008, (now - last) / 1000));
+      last = now;
+      read(els, now);
+      let moving = false;
+      for (const el of els) {
+        const s = of(el), r = s.box;
+        if (!r || !inView(r) || (!s.spring && now - movedAt >= 2500)) continue;
+        if (!s.spring) { s.spring = true; el.style.transition = 'none'; } // the spring moves it, frame by frame
+        if (now - movedAt < 2500) {
+          const dx = px - (r.left + r.width / 2), dy = py - (r.top + r.height * 0.45), d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / (r.width * 1.5 + 40));
+          s.tx = (dx / d) * k * 4.5;
+          s.ty = (dy / d) * k * 3;
+        }
+        s.vx += (-K * (s.x - s.tx) - C * s.vx) * dt;
+        s.vy += (-K * (s.y - s.ty) - C * s.vy) * dt;
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        const still = Math.abs(s.x - s.tx) + Math.abs(s.y - s.ty) < 0.05 && Math.abs(s.vx) + Math.abs(s.vy) < 1;
+        if (still) { s.x = s.tx; s.y = s.ty; s.vx = s.vy = 0; }
+        else moving = true;
+        put(el, s.x, s.y);
+        if (still) { s.spring = false; el.style.transition = ''; } // settled: its stylesheet's transition again
+      }
+      if (moving) go();
+    };
+    const go = () => { if (!queued) { queued = true; requestAnimationFrame(step); } };
+    addEventListener('pointermove', (e) => { px = e.clientX; py = e.clientY; movedAt = performance.now(); go(); }, { passive: true });
+    for (const k of ['scroll', 'resize']) addEventListener(k, () => { stale = true; }, { passive: true, capture: true });
+    // at rest (2.5s), one Oby at a time glances one way or another, or back to you: a transition, which
+    // the compositor runs, so a page at rest does next to nothing
     setInterval(() => {
       if (document.hidden || performance.now() - movedAt < 2500) return;
-      const all = [...document.querySelectorAll('.rock-eyes')].filter((el) => inView(el.getBoundingClientRect()));
+      const els = live();
+      read(els, performance.now());
+      const all = els.filter((el) => of(el).box && inView(of(el).box));
       if (!all.length) return;
-      const el = all[Math.floor(Math.random() * all.length)];
-      // a glance one way or another, or back to you
-      if (Math.random() < 0.35) put(el, 0, 0);
-      else put(el, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 4);
-    }, 700);
+      const el = all[Math.floor(Math.random() * all.length)], s = of(el);
+      if (s.spring) return;
+      if (Math.random() < 0.35) { s.tx = 0; s.ty = 0; }
+      else { s.tx = (Math.random() - 0.5) * 8; s.ty = (Math.random() - 0.5) * 4; }
+      s.x = s.tx; s.y = s.ty;
+      put(el, s.x, s.y); // its stylesheet's transition takes it there, on the compositor
+    }, 1400);
+    // blinks: each rock on its own beat (--beat, every 5 to 8 seconds, and --at, where in it), timed by
+    // the page's clock, so a rock drawn again keeps its rhythm. One timer for all, set to the next blink
+    // due (those due within a 400ms tick together); none for rocks out of sight or a hidden page
+    const beatOf = (el) => { const s = of(el); if (!s.beat) { const st = el.parentElement?.style; s.beat = parseFloat(st?.getPropertyValue('--beat')) || 6000; s.at = -parseFloat(st?.getPropertyValue('--at')) || 0; } return s; };
+    // a blink closes the eyes where they look (a transform, which the compositor runs; on an SVG it can't
+    // run translate or scale on their own)
+    const blink = (el, s) => { const at = `translate(${Math.round(s.x * 10) / 10}%, ${Math.round(s.y * 10) / 10}%)`; el.animate([{ transform: `${at} scale(1, 1)` }, { transform: `${at} scale(1, 0.08)`, offset: 0.5 }, { transform: `${at} scale(1, 1)` }], { duration: 180, easing: 'ease-in-out' }); };
+    // with many in sight, each beat is longer, so the page blinks about three times a second at most
+    const nextBlink = (s, t) => { const k = Math.max(1, seen.size / 18), beat = s.beat * k, at = s.at * k; let wait = 0.982 * beat - ((t + at) % beat); if (wait <= 0) wait += beat; return t + wait; };
+    const blinks = () => {
+      clearTimeout(timer);
+      if (document.hidden || !seen.size) return;
+      const now = performance.now();
+      let soon = Infinity;
+      for (const el of seen) { const s = beatOf(el); if (!s.next || s.next < now - 400) s.next = nextBlink(s, now); soon = Math.min(soon, s.next); }
+      // on the next 400ms tick: the blinks due by then start together, in one frame
+      timer = setTimeout(() => {
+        const t = performance.now();
+        for (const el of seen) { const s = beatOf(el); if (s.next <= t + 16) { blink(el, s); s.next = nextBlink(s, t + 200); } }
+        blinks();
+      }, Math.max(0, Math.ceil(soon / 400) * 400 - now));
+    };
+    // which eyes are in sight: every rock the page draws is watched as it arrives, and let go as it leaves
+    try {
+      io = new IntersectionObserver((list) => {
+        for (const e of list) { if (e.isIntersecting) seen.add(e.target); else seen.delete(e.target); }
+        stale = true;
+        blinks();
+      });
+      const each = (n, f) => { if (n.nodeType !== 1) return; if (n.matches('.rock-eyes')) f(n); else n.querySelectorAll('.rock-eyes').forEach(f); };
+      each(document.body, (el) => io.observe(el));
+      new MutationObserver((records) => {
+        for (const r of records) {
+          r.removedNodes.forEach((n) => each(n, (el) => { io.unobserve(el); seen.delete(el); }));
+          r.addedNodes.forEach((n) => each(n, (el) => io.observe(el)));
+        }
+        stale = true;
+      }).observe(document.body, { childList: true, subtree: true });
+      document.addEventListener('visibilitychange', blinks);
+    } catch { io = null; }
   }
   // the front door's rocks: fixed, a few of every kind. Never the members' own rocks, nor how many
   const GARDEN = [
