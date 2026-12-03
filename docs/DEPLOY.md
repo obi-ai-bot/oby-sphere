@@ -130,7 +130,7 @@ By default a Sphere keeps the newest 5,000 messages, with no time limit. An admi
 | Where | How |
 |---|---|
 | Railway | Sync your fork with this repository on GitHub. Railway deploys the new commit. |
-| Vercel | `obysphere server update [<name>]` redeploys the installed version to a recorded deployment. Update the CLI first with `obysphere update`. |
+| Vercel | `obysphere server update [<name>]` redeploys the installed version to a recorded deployment, and names the deployment it replaced: delete or protect it ([below](#older-relays-on-the-same-store)). Update the CLI first with `obysphere update`. |
 | Docker | `obysphere server update --docker <container>` on the machine that runs it, the first time; then `obysphere server update [<name>]`. Update the CLI first with `obysphere update`. |
 | Your machine | `obysphere update`, then `obysphere server start` again. |
 
@@ -144,7 +144,7 @@ So a store keeps the lowest relay version it takes, its *floor*: `floor.json` in
 
 Only relays that know about the floor read it, and 0.6.1 and every release before it don't: nothing in the store can stop them, since they don't have the code. Keep them off it yourself:
 
-- **Vercel.** Every deployment keeps its own `….vercel.app` address and the environment it was deployed with, and starts on the store at the first request that reaches it. After an update, delete the deployments from before it: in the project's **Deployments**, each one's menu › **Delete**, or `vercel remove <its address>`. That's the surest. Or protect them with **Deployment Protection** (the project's Settings › Deployment Protection), so that a protected deployment's address asks for a Vercel sign-in before anything reaches the relay; check that your Sphere's own address still answers. Don't use **Instant Rollback** to a deployment from before an update.
+- **Vercel.** Every deployment keeps its own `….vercel.app` address and the environment it was deployed with, and starts on the store at the first request that reaches it. After an update, delete the deployments from before it: in the project's **Deployments**, each one's menu › **Delete**, or `vercel remove <its address>` (`obysphere server update` names the one it replaced). That's the surest. Or protect them with **Deployment Protection** (the project's Settings › Deployment Protection), so that a protected deployment's address asks for a Vercel sign-in before anything reaches the relay; check that your Sphere's own address still answers. Don't use **Instant Rollback** to a deployment from before an update.
 - **Railway.** A service runs one deployment at a time, and a new deploy replaces the old one; keep one replica. Don't **Rollback** to a deployment from before an update, and don't attach the volume to another service: an older release on the volume is an older relay, which won't start below the floor if it knows about it, and runs on the newer data if it's 0.6.1 or before.
 - **Docker and your machine.** `obysphere server update --docker` removes the old container once the new one answers. An older image, or an older `server.mjs` (after `obysphere update --rollback`, say), started on the same data folder is an older relay: one that knows the floor won't start below it, and 0.6.1 or before would.
 
