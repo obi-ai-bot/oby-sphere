@@ -3044,24 +3044,33 @@ async function maybeCut() {
 // operation carrying the whole record, built from current state, so both stores keep it.
 
 const MAX_MEMBERS = 256; // as many as a sealed message has readers
-// Each channel is a record every instance holds, saves and sends to every reader, kept for good: a
-// member makes at most CHANNELS_PER_MEMBER (public and private; an admin isn't held to it), and a
-// Sphere holds at most CHANNELS_MAX of them and DMS_MAX direct conversations (one per pair)
+// Each channel is a record every instance holds, saves and sends to every reader, kept for good: a member makes at
+// most CHANNELS_PER_MEMBER (public and private) and opens at most DMS_PER_MEMBER direct
+// conversations (an admin isn't held to either), and a Sphere holds at most CHANNELS_MAX of them and
+// DMS_MAX direct conversations (one per pair). Both per member are the same share of the Sphere's:
+// it takes 40 members to fill either
 const CHANNELS_PER_MEMBER = 50;
+const DMS_PER_MEMBER = 500;
 const CHANNELS_MAX = 2000;
 const DMS_MAX = 20000;
 function channelRoom(me, kind) {
   let mine = 0;
   let all = 0;
   let dms = 0;
+  let myDms = 0;
   for (const c of Object.values(S.channels)) {
-    if (c.kind === 'dm') dms++;
-    else {
+    if (c.kind === 'dm') {
+      dms++;
+      if (c.createdBy === me.id) myDms++;
+    } else {
       all++;
       if (c.createdBy === me.id) mine++;
     }
   }
-  const full = kind === 'dm' ? dms >= DMS_MAX && `This Sphere holds as many direct conversations as it takes (${DMS_MAX.toLocaleString('en-US')}).` : all >= CHANNELS_MAX ? `This Sphere holds as many channels as it takes (${CHANNELS_MAX.toLocaleString('en-US')}).` : mine >= CHANNELS_PER_MEMBER && !isAdmin(me) && `You made ${CHANNELS_PER_MEMBER} channels already: that's as many as one member makes (an admin can make more).`;
+  const full =
+    kind === 'dm'
+      ? dms >= DMS_MAX ? `This Sphere holds as many direct conversations as it takes (${DMS_MAX.toLocaleString('en-US')}).` : myDms >= DMS_PER_MEMBER && !isAdmin(me) && `You opened ${DMS_PER_MEMBER} direct conversations already: that's as many as one member opens (an admin can open more).`
+      : all >= CHANNELS_MAX ? `This Sphere holds as many channels as it takes (${CHANNELS_MAX.toLocaleString('en-US')}).` : mine >= CHANNELS_PER_MEMBER && !isAdmin(me) && `You made ${CHANNELS_PER_MEMBER} channels already: that's as many as one member makes (an admin can make more).`;
   if (full) throw denyErr('too_many_channels', 409, full, me.id, null, null, `channels:${me.id}`);
 }
 const closedChannels = new Set(); // names of the private and direct channels
