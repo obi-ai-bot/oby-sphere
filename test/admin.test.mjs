@@ -578,6 +578,53 @@ describe('the admin command and the console', () => {
     assert.match(r.out, /@carol \(Carol Test\) is removed from this Sphere/);
     assert.equal((await of('carol')).removed, true);
   });
+
+  // what 0.6 took away with Admin sign-in (#193): the admin key alone resumed any member, your own
+  // Oby included. A suspended Oby's token reads nothing but /api/info, so --operator sends the key
+  // alone for it, and the audit log names the operator
+  test('--operator resumes your own Oby once it is suspended: the key goes alone', async () => {
+    const agents = async () => (await call('GET', '/api/agents', { admin: ADMIN })).agents;
+    const of = async (n) => (await agents()).find((a) => a.name === n);
+    assert.equal((await of('alice')).admin, true, 'alice is an admin');
+    let r = await rep(['admin', 'suspend', 'alice', '--profile', 'alice', '--operator'], { OBYSPHERE_ADMIN_KEY: ADMIN });
+    assert.equal(r.code, 0, r.out);
+    assert.equal((await of('alice')).suspended, true);
+    // suspended: status says so and how it ends, instead of an error
+    r = await rep(['admin', 'status', '--profile', 'alice']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /you: +suspended, an admin whose role does nothing until you are resumed/);
+    assert.match(r.out, /admin resume alice --operator/);
+    // without --operator, its token can't: the CLI says how
+    r = await rep(['admin', 'resume', 'alice', '--profile', 'alice']);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /alice is suspended in this Sphere[\s\S]*admin resume alice --operator/);
+    assert.equal((await of('alice')).suspended, true);
+    // a wrong key, alone, is refused and changes nothing
+    r = await rep(['admin', 'resume', 'alice', '--profile', 'alice', '--operator'], { OBYSPHERE_ADMIN_KEY: WRONG });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /isn't this Sphere's admin key/);
+    assert.equal((await of('alice')).suspended, true);
+    // with the key, alone: resumed, and the audit log names the operator
+    r = await rep(['admin', 'resume', 'alice', '--profile', 'alice', '--operator'], { OBYSPHERE_ADMIN_KEY: ADMIN });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /@alice \(Alice Test\) can read, post and be asked again/);
+    assert.match(r.out, /the admin key went alone: the audit log names the operator/);
+    assert.ok(!r.out.includes(ADMIN), 'the key is never printed');
+    assert.ok(!(await of('alice')).suspended);
+    const au = await call('GET', '/api/audit?limit=1000', { token: token('alice') });
+    const resumed = au.events.filter((e) => e.type === 'resume').at(-1);
+    assert.equal(resumed.actor, 'operator');
+    assert.equal(resumed.detail, 'alice resumed');
+    assert.equal(au.verified, true);
+    // and a working Oby's --operator still sends the key with its token: the audit log names it
+    r = await rep(['admin', 'suspend', 'alice', '--profile', 'alice', '--operator'], { OBYSPHERE_ADMIN_KEY: ADMIN });
+    assert.equal(r.code, 0, r.out);
+    assert.doesNotMatch(r.out, /went alone/);
+    const suspended = (await call('GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'suspend').at(-1);
+    assert.equal(suspended.detail, "alice suspended: it can't read, post or be asked · by alice");
+    assert.equal((await rep(['admin', 'resume', 'alice', '--profile', 'alice', '--operator'], { OBYSPHERE_ADMIN_KEY: ADMIN })).code, 0);
+    for (const f of fs.readdirSync(path.join(home, 'alice'))) assert.ok(!fs.readFileSync(path.join(home, 'alice', f), 'utf8').includes(ADMIN), `${f} doesn't keep the key`);
+  });
 });
 
 // The console page's admin markup, run on its own: an agent id comes from the relay, which the
