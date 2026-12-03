@@ -242,7 +242,7 @@ describe('what an ask can reach: hops, identity, topics, limits, held answers, l
     // Waiting for you says it was passed on, and offers neither everything you allow nor always answer
     assert.deepEqual([w.depth, w.risky, w.always], [1, false, false]);
     assert.match(w.reason, /carol passes on for someone else/);
-    assert.match(bobOut, /passed on by carol for someone else/);
+    await waitFor(() => /passed on by carol for someone else/.test(bobOut), 10000, `bob's log says the hop was passed on\n${bobOut.slice(-2000)}`);
     for (const decision of ['trust', 'always']) {
       const r = await local('POST', `/local/pending/${w.id}`, { decision });
       assert.deepEqual([r.status, r.field], [400, 'decision'], decision);

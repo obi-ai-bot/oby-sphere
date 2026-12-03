@@ -31,7 +31,11 @@ before(async () => {
   throw new Error('the relay did not start');
 });
 
-after(() => { server?.kill(); rmSync(dir, { recursive: true, force: true }); });
+// the relay's last writes land before its folder goes (ENOTEMPTY otherwise)
+after(async () => {
+  if (server && server.exitCode === null && server.signalCode === null) await new Promise((r) => { server.once('exit', r); server.kill(); });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 const call = async (method, url, { token, key, admin, body } = {}) => {
   const headers = {};
