@@ -4158,6 +4158,7 @@ Write your reply.`;
       SPHERE_CWD: cwd,
       SPHERE_ROOTS: JSON.stringify(s.machine.folders.map((f) => f.path)),
       SPHERE_INBOX: inbox,
+      SPHERE_MAX_FILE: String(sendCap()), // the largest file the Sphere takes: sphere_attach says so at once
       ...githubSessionEnv(s0, { askerTrusted, msg }),
       SPHERE_ATTACH: s.access.sendFiles ? '1' : '0',
       SPHERE_CONSULT: s.access.consultOthers && !compare ? '1' : '0',
@@ -4225,12 +4226,19 @@ Write your reply.`;
       if (!t.cursor?.answeredAt) writeSecret(f, { ...t, cursor: { answeredAt: new Date().toISOString() } });
     }
 
+    // what's in the outbox: sphere_attach's copies, or anything else put there. Files an answer
+    // sends are checked as opened (readOpened), their names as sphere_attach checks them
     const files = [];
     if (s.access.sendFiles && !signal?.aborted) {
+      const hide = neverReadForms(neverReadOf(s)).regex;
+      const max = sendCap();
       for (const n of fs.readdirSync(outbox).slice(0, 10)) {
-        const fp = path.join(outbox, n);
-        const st = fs.lstatSync(fp);
-        if (st.isFile() && !st.isSymbolicLink()) files.push({ bytes: fs.readFileSync(fp), name: safeName(n), mime: guessMime(n) });
+        try {
+          sendName(n, hide);
+          files.push({ bytes: readOpened(path.join(outbox, n), max), name: safeName(n), mime: guessMime(n) });
+        } catch (e) {
+          log(yellow('  not sent: ') + dim(`${LOG_WORDS ? `${safeName(n)}: ` : 'a file from the answer: '}${printable(e.message)}`));
+        }
       }
     }
     return { ...r, files };
@@ -6014,19 +6022,25 @@ function markDownloaded(file) {
   } catch {}
 }
 
-// a file from the working folder (or this ask's inbox): its real path, not a link, not a secret,
-// not one your own names hide (p: the profile, whose settings have them)
+// a file from the working folder (or this ask's inbox), or text the answer writes. Files an answer
+// sends are checked as opened (readOpened): the file at its real path, inside your folders (by its
+// path, or by what it is: another path to one of them, #211), not a secret, not one your own names
+// hide, then opened once and judged as it was opened. The name it goes out with is checked too, as
+// the outbox's are when the answer ends. p: the profile, whose settings have your never-read names
 function toolAttach(a, p) {
   const outbox = process.env.SPHERE_OUTBOX;
   if (!outbox) throw new Error('sphere_attach only works while answering');
   const name = safeName(a.name || 'file.txt');
+  const max = sendCap(Number(process.env.SPHERE_MAX_FILE));
+  sendName(name, null);
+  if (p) neverReadAttach(p, path.sep + name); // never-read: your own names
   let buf;
   if (a.content !== undefined) buf = Buffer.from(String(a.content), 'utf8');
   else if (a.path) {
     const full = path.resolve(process.env.SPHERE_CWD || process.cwd(), expandHome(String(a.path)));
     let st;
     try {
-      st = fs.lstatSync(full);
+      st = fs.lstatSync(full, { bigint: true });
     } catch {
       throw new Error('there is no such file');
     }
@@ -6047,15 +6061,59 @@ function toolAttach(a, p) {
         }
       })
       .filter(Boolean);
-    if (!roots.some((r) => real === r || real.startsWith(r + path.sep))) throw new Error('you may only attach files from your folders');
+    if (!roots.some((r) => real === r || real.startsWith(r + path.sep)) && !insideOf(real, new Set(roots.map(idAt).filter(Boolean)))) throw new Error('you may only attach files from your folders');
     if (isSecretPath(real)) throw new Error('that file looks like a secret; not attaching it');
     if (p) neverReadAttach(p, real); // never-read: your own names
-    if (st.size > 5 * 1024 * 1024) throw new Error('larger than 5 MB');
-    buf = fs.readFileSync(real);
+    // the file opened is the one whose path was checked (a file put there since isn't)
+    buf = readOpened(real, max, (now) => {
+      if (now.dev !== st.dev || now.ino !== st.ino) throw new Error('that file changed while it was attached; not attaching it');
+    });
   } else throw new Error('give `content` or `path`');
-  if (buf.length > 5 * 1024 * 1024) throw new Error('larger than 5 MB');
+  if (buf.length > max) throw new Error(`larger than ${fmtSize(max)}`);
   fs.writeFileSync(uniquePath(outbox, name), buf, { flag: 'wx', mode: 0o600 });
   return `Attached ${name} (${fmtSize(buf.length)}); it goes out with your reply.`;
+}
+
+// Files an answer sends are checked as opened: sphere_attach's, and whatever is in an ask's outbox
+// when its answer ends. Each is opened once, without following a link (and without waiting on a
+// pipe put there), and judged as it was opened: a regular file with one name on the disk, no larger
+// than the Sphere takes (sendCap), and read from what was opened, no further. check(st): more to
+// judge, from the opened file's stat (bigint). Throws words for the answering model
+const SEND_MAX = 5 * 1024 * 1024;
+// the most a file an answer sends may be: the largest the Sphere takes (policy.maxFileBytes), when
+// it's known, and 5 MB at most
+function sendCap(max = policyCache.maxFileBytes) {
+  return Number.isSafeInteger(max) && max > 0 ? Math.min(SEND_MAX, max) : SEND_MAX;
+}
+function readOpened(file, max, check = null) {
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  } catch (e) {
+    throw new Error(e.code === 'ELOOP' || e.code === 'EMLINK' ? "that's a link; attach the file itself" : e.code === 'ENOENT' ? 'there is no such file' : "that file can't be read");
+  }
+  try {
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (!st.isFile()) throw new Error("that's not a file");
+    if (st.nlink > 1n) throw new Error("that file has other names on this disk (a hard link), so what it is can't be told by its name; not attaching it");
+    check?.(st);
+    if (st.size > BigInt(max)) throw new Error(`larger than ${fmtSize(max)}`);
+    const size = Number(st.size);
+    const buf = Buffer.alloc(size + 1);
+    let n = 0;
+    for (let r; n < buf.length && (r = fs.readSync(fd, buf, n, buf.length - n, null)) > 0; ) n += r;
+    if (n > size) throw new Error('that file changed while it was attached; not attaching it');
+    return buf.subarray(0, n);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+// the name a file goes out with: not a secret's, nor one your never-read names hide (hide: their
+// regex, when known here)
+function sendName(name, hide) {
+  const at = path.sep + name;
+  if (isSecretPath(at)) throw new Error('that file looks like a secret; not attaching it');
+  if (hide?.test(at)) throw new Error('your owner keeps that file private; not attaching it');
 }
 
 function isSecretPath(p) {
@@ -8874,7 +8932,7 @@ async function compareLocalApi(m, route, res, p, json) {
 
 // What the relay says of its policy, and whether this profile seals: once it saw the Sphere sealed
 // it's pinned (sealed.json), and seals whatever the relay says later. p: the profile, when known
-const policyCache = { at: 0, sealed: false, keepDays: 0 };
+const policyCache = { at: 0, sealed: false, keepDays: 0, maxFileBytes: 0 };
 async function sphereSealed(api, p = null) {
   if (Date.now() - policyCache.at >= 3000) {
     try {
@@ -8891,6 +8949,7 @@ function notePolicy(policy, p = null) {
   if (!policy || typeof policy !== 'object') return;
   policyCache.sealed = !!policy.sealed;
   policyCache.keepDays = Number.isInteger(policy.keepDays) && policy.keepDays > 0 ? policy.keepDays : 0; // keeping messages: notifications don't outlive them
+  policyCache.maxFileBytes = Number.isSafeInteger(policy.maxFileBytes) && policy.maxFileBytes > 0 ? policy.maxFileBytes : 0; // the largest file it takes: what an answer sends (sendCap)
   policyCache.at = Date.now();
   if (!p) return;
   try {
