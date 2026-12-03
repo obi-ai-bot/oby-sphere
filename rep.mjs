@@ -2433,8 +2433,9 @@ function auditOlder(file) {
 // A message it doesn't serve is counted: not held any more, or, for an Oby that doesn't see every
 // channel, held in a channel it isn't in when it's newer than one it was served. Once cuts are
 // recorded (#139: an expire event names the newest message each cut removed), a message at or
-// before the last cut's is not held any more, for anyone; after it, an admin's Oby (which sees
-// every channel) fails a missing one, unless it's older than the Sphere keeps messages (hidden, cut
+// before the newest a cut of everyone's named, or the newest a cut of its own sender's named, is
+// not held any more, for anyone; past both, an admin's Oby (which sees every channel) fails a
+// missing one, unless it's older than the Sphere keeps messages (hidden, cut
 // within the hour: by its event's time, give or take an hour for clocks that differ). Every
 // rule about a message's content is here, so later events about messages are checked here too.
 // `events` is the log as read before the messages; `later`, the log from there on, read after them.
@@ -2459,16 +2460,22 @@ function auditContent(events, held, { all, later = null, keepDays = 0 }) {
     out.fail = { seq, message, ...(maybeLater && !later ? { later: true } : {}) };
     return out;
   };
-  // cuts (#139): each expire event that names a message comes after that message's own event; the
-  // last one in the whole log says how far cuts reached
+  // cuts (#139): each expire event that names a message comes after that message's own event. One
+  // with a target and that message's content took only its target's own oldest (a share cut, or a
+  // fair cut by count), and says how far that member's messages went; any other (and one from
+  // before cuts said whose, with no content), how far everyone's went
   let cutRef = null;
+  let line = 0;
+  const lines = new Map(); // member id -> the seq of the newest of its messages a cut of its own named
   for (const e of [...events, ...(later ?? [])]) {
     if (e.type !== 'expire' || !e.ref) continue;
     const own = posted.get(e.ref) ?? since.posted.get(e.ref);
     if (!own || own.seq >= e.seq) return failed(e.seq, `The cut #${auditN(e.seq)} (${auditWhen(e.ts)}) names message ${printable(e.ref)}, but the log never recorded it being posted before.`);
+    if (e.content != null && (e.content !== own.content || (e.target != null && e.target !== own.actor))) return failed(e.seq, `The cut #${auditN(e.seq)} (${auditWhen(e.ts)}) names message ${printable(e.ref)}, but not as the log recorded it being posted.`);
     cutRef = e.ref;
+    if (e.target != null && e.content != null) lines.set(e.target, Math.max(lines.get(e.target) ?? 0, own.seq));
+    else line = Math.max(line, own.seq);
   }
-  const cutSeq = cutRef ? (posted.get(cutRef) ?? since.posted.get(cutRef)).seq : 0;
   const keepMs = Number.isInteger(keepDays) && keepDays > 0 ? keepDays * 864e5 : 0;
   const expired = (e) => !!keepMs && Date.parse(e.ts) < Date.now() - keepMs + 3600e3; // hidden by the relay now, cut within the hour
   // retention drops the oldest first: a message posted after one the relay served is still held
@@ -2479,7 +2486,7 @@ function auditContent(events, held, { all, later = null, keepDays = 0 }) {
     const del = deletes.get(id);
     const name = `The ${e.type} ${printable(id)} (#${auditN(e.seq)}, ${auditWhen(e.ts)})`; // "The post m_… (#2, 20 Nov 14:01)"
     if (!m) {
-      if (e.seq <= cutSeq || expired(e)) out.notHeld++;
+      if (e.seq <= line || e.seq <= (lines.get(e.actor) ?? 0) || expired(e)) out.notHeld++;
       else if (!cutRef) {
         if (all || e.seq < oldest) out.notHeld++; // an older relay trimmed without a trace
         else out.hidden++;
@@ -2684,6 +2691,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
 
   // the newest ask seen, kept in cursor.json while online and caught up: the next catch-up starts there
   let newest = { id: readCursor(p)?.after || null, at: 0 };
+  let deletesAt = readCursor(p)?.deletes ?? null; // the audit log read for deletions up to this seq (null: not yet)
   let online = false;
   let opens = 0;
   let catching = Promise.resolve(); // the catch-up running, if one is
@@ -2691,7 +2699,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     if (m && Date.parse(m.ts) >= newest.at) newest = { id: m.id, at: Date.parse(m.ts) };
     if (!online) return;
     try {
-      writeSecret(cursorFile(p), { after: newest.id, ts: new Date().toISOString() });
+      writeSecret(cursorFile(p), { after: newest.id, ts: new Date().toISOString(), ...(deletesAt != null ? { deletes: deletesAt } : {}) });
     } catch {}
   };
   setInterval(() => keepCursor(), CURSOR_BEAT_MS).unref();
@@ -2773,6 +2781,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     const lastOnline = cur ? Date.parse(cur.ts) : now;
     const mine = (replies) => (replies || []).some((r) => r.from === p.agent.id);
     pendingEntries(p); // another of this profile's processes may have stopped: its waits are remembered now
+    await catchUpDeletes().catch((e) => log(yellow("  couldn't read the Sphere's deletions: ") + printable(e.message)));
     // asks a stopped process of this profile was waiting on you for: back in Waiting for you with what
     // was left of the wait (claimed as that process did), or the timeout decline once it has passed
     for (const l of pendingLeft(p)) {
@@ -2838,6 +2847,35 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     }
     const last = asks.filter(isForMe).at(-1);
     if (last) keepCursor(last);
+  }
+
+  // Deletions this Oby's stream missed (#139: stopped, or between streams): the audit log's delete
+  // events after the last one a catch-up read (cursor.json's `deletes`), each forgotten here as a
+  // live message-delete is: notifications, an ask waiting for you, one held, one in the queue. The
+  // first time, it starts where the log is now. The relay isn't trusted: an event only ever makes
+  // this machine forget its own copies.
+  async function catchUpDeletes() {
+    if (deletesAt == null) {
+      const seq = (await api.get('/api/audit?limit=1'))?.head?.seq;
+      if (Number.isSafeInteger(seq) && seq >= 0) deletesAt = seq;
+      return;
+    }
+    for (let n = 0; n < 100; n++) {
+      const j = await api.get(`/api/audit?after=${deletesAt}&limit=1000`);
+      const head = j?.head?.seq;
+      if (Number.isSafeInteger(head) && head >= 0 && head < deletesAt) return void (deletesAt = head); // a new log: the Sphere was started again from nothing
+      const events = Array.isArray(j?.events) ? j.events.slice(0, 1000) : [];
+      const from = deletesAt;
+      for (const e of events) {
+        if (!e || typeof e !== 'object' || !Number.isSafeInteger(e.seq) || e.seq <= deletesAt) continue;
+        if (e.type === 'delete') {
+          const d = forgetMessage(p, { id: e.ref, deleted: { at: e.ts, by: e.actor } });
+          if (d) deletedHere.add(d.id);
+        }
+        deletesAt = e.seq;
+      }
+      if (events.length < 1000 || deletesAt === from) return;
+    }
   }
 
   // each look at held/: an ask older than the longest hold gets the "expired" reply, one past its
@@ -4630,14 +4668,15 @@ function pausedWords(runtime, kind, until, av, held) {
   return `${RUNTIME_LABEL[runtime]} can't answer ${when} (${KIND_WORDS[kind]}); ${then}`;
 }
 
-// ---- cursor.json: { after: the newest ask to this Oby it has seen, ts: when it was last online and caught up }
+// ---- cursor.json: { after: the newest ask to this Oby it has seen, ts: when it was last online and caught up,
+// deletes: the seq of the last audit event a catch-up read for deletions (#139) }
 function cursorFile(p) {
   return path.join(p.dir, 'cursor.json');
 }
 function readCursor(p) {
   const c = readJsonFile(cursorFile(p), null);
   if (!c || typeof c.ts !== 'string' || !Number.isFinite(Date.parse(c.ts))) return null;
-  return { after: ID.m.test(String(c.after)) ? c.after : null, ts: c.ts };
+  return { after: ID.m.test(String(c.after)) ? c.after : null, ts: c.ts, deletes: Number.isSafeInteger(c.deletes) && c.deletes >= 0 ? c.deletes : null };
 }
 
 // ---- the console: GET /local/held { held: [{ id, from, channel, ts, heldAt, until, tries, kind, words }] }
@@ -5885,7 +5924,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   let channelsAt = 0;
   let cursor = null; // the audit log (#139): the seq of the last event this index read (null: not known yet)
   let line = null; // { ts, incl }: a cut (#139) removed every message before this time (and at it, when incl)
-  const gone = new Set(); // deleted on the Sphere (#139): never indexed again
+  const gone = new Set(); // deleted on the Sphere, or cut with one member's own oldest (#139): never indexed again
   const cutsSeen = new Set(); // the refs of the cuts (#139) taken out already
   const asked = new Set(); // channels it asked the relay about once, on hearing of them
   const fresh = () => ({ list: [], byId: new Map(), seen: new Set(), walked: new Set(), chars: 0, cut: false });
@@ -6092,7 +6131,8 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   // ---- what the history can't show (#139). A read of the history sees a deleted message as its
   // tombstone only if it reaches that far back, and never sees what a cut removed. The audit log
   // says both: a `delete` event names the message deleted; an `expire` event (a cut) names the
-  // newest message it removed, and every message before it in the relay's log went too. So each
+  // newest message it removed, and every message before it in the relay's log went too, or, for a
+  // cut of one member's own oldest (its target, with content), every one of that member's. So each
   // build and catch-up also reads the audit log on from the last event this index read, and the
   // live stream's audit events are taken at once. The relay isn't trusted: an event only ever takes
   // messages out, and only when it checks (a whole-number seq, a ref that is a message id).
@@ -6140,7 +6180,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       remember(gone, ref);
       for (const ix of [cur, next]) drop(ix, ref);
     } else if (e.type === 'expire' && !cutsSeen.has(ref)) {
-      await cutTo(ref);
+      await cutTo(ref, typeof e.content === 'string' && ID.a.test(String(e.target)) ? e.target : null);
       remember(cutsSeen, ref);
     }
   }
@@ -6152,11 +6192,15 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
   // oldest, so whatever is older than a message the relay keeps is kept too, and whatever is older
   // than one it doesn't is gone). A message that isn't there, or an answer that doesn't hold it,
   // counts as gone: what the relay says can take a message out, never keep one the cut removed.
-  async function cutTo(ref) {
+  // A cut of one member's own oldest (`who`) is the same among that member's messages only: theirs
+  // leave, never to be kept again, and the line for everyone's doesn't move.
+  async function cutTo(ref, who = null) {
+    const mine = (e) => !who || e.from === who;
     const known = cur?.byId.get(ref) || next?.byId.get(ref);
+    if (known && who) return cutOf((e) => mine(e) && e.ts <= known.ts);
     if (known) return cutBefore({ ts: known.ts, incl: true });
     const ix = cur?.list.length ? cur : next;
-    const list = ix ? ix.list.slice() : [];
+    const list = ix ? ix.list.filter(mine) : [];
     if (!list.length || (await kept(list[0].id))) return;
     let lo = 1;
     let hi = list.length;
@@ -6166,8 +6210,13 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
       else lo = mid + 1;
     }
     const out = new Set(list.slice(0, lo).map((e) => e.id));
+    if (who) return cutOf((e) => out.has(e.id));
     forget((e) => out.has(e.id));
     cutBefore(lo < list.length ? { ts: list[lo].ts, incl: false } : { ts: list[list.length - 1].ts, incl: true });
+  }
+  function cutOf(pick) {
+    for (const ix of [cur, next]) for (const e of ix?.list ?? []) if (pick(e)) remember(gone, e.id);
+    forget(pick);
   }
   // does the relay still keep this message? 404: no; an answer it can't give: an error, tried again later
   async function kept(id) {
@@ -9557,7 +9606,8 @@ function redactPaths(text, s) {
 // drops what this machine kept of that message: its notifications (notify/recent.jsonl, and
 // any not sent yet), an ask that waits for you (Waiting for you says who took it back), one held
 // for its runtime (held/), and the console's file keys. A deleted ask still in the queue isn't
-// answered. The relay isn't trusted: a deletion it announces only makes this machine forget its
+// answered. One `serve` missed (stopped, or between streams) it reads from the audit log when it's
+// back (catchUpDeletes). The relay isn't trusted: a deletion it announces only makes this machine forget its
 // own copies (a false one could drop an ask that waits for you, which it could withhold anyway).
 // It can't reach what's gone already: a desktop, phone or Slack notification sent, an answering
 // session's own history, an ask's files the answering Oby saved (asks/, a day).
@@ -12626,9 +12676,11 @@ function expandHome(s) {
 // - one text or emoji selector (U+FE0E, U+FE0F) right after an emoji, as in ❤️ and 1️⃣;
 // - the tags of England's, Scotland's and Wales's flags, and no others.
 // A line or paragraph separator is a new line, so it can't start a line where a newline is looked for.
+// Each joiner is found first and only then looked behind: a look-behind tried at every position
+// walks back over a whole run of combining marks each time, in time that grows with its square.
 const NON_JOINING = '\\p{sc=Arabic}\\p{sc=Syriac}\\p{sc=Thaana}\\p{sc=Nko}\\p{sc=Devanagari}\\p{sc=Bengali}\\p{sc=Gurmukhi}\\p{sc=Gujarati}\\p{sc=Oriya}\\p{sc=Tamil}\\p{sc=Telugu}\\p{sc=Kannada}\\p{sc=Malayalam}\\p{sc=Sinhala}\\p{sc=Khmer}\\p{sc=Myanmar}';
-const ZWNJ_OUT = new RegExp(`(?<![${NON_JOINING}]\\p{M}*)\\u200C|\\u200C(?![${NON_JOINING}])`, 'gu');
-const ZWJ_OUT = new RegExp(`(?<!\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?|[${NON_JOINING}]\\p{M}*)\\u200D|(?<=\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?)\\u200D(?!\\p{Extended_Pictographic})`, 'gu'); // after an emoji, only before another; after a letter of those scripts, always (an old-style Malayalam chillu ends with one)
+const ZWNJ_OUT = new RegExp(`\\u200C(?<![${NON_JOINING}]\\p{M}*\\u200C)|\\u200C(?![${NON_JOINING}])`, 'gu');
+const ZWJ_OUT = new RegExp(`\\u200D(?<!(?:\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?|[${NON_JOINING}]\\p{M}*)\\u200D)|\\u200D(?<=\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?\\u200D)(?!\\p{Extended_Pictographic})`, 'gu'); // after an emoji, only before another; after a letter of those scripts, always (an old-style Malayalam chillu ends with one)
 const FLAG_TAGS = /(\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F})/u;
 // controls (but tab and newline), every default-ignorable code point (Unicode's own list of what
 // renders as nothing, assigned or not), the other format characters, and the interlinear

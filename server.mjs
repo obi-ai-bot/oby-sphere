@@ -67,13 +67,13 @@ const CFG = {
   maxFileBytes: Number(args['max-file-bytes'] ?? env.SPHERE_MAX_FILE_BYTES) || null,
   asksPerMin: Number(args['asks-per-min'] ?? env.SPHERE_ASKS_PER_MIN) || null,
   writesPerMin: Number(args['writes-per-min'] ?? env.SPHERE_WRITES_PER_MIN) || null,
-  pollMs: Number(env.SPHERE_POLL_MS) || 1000,
+  pollMs: envMs(env.SPHERE_POLL_MS, 1000),
   // redis: how often an instance looks for news when nothing has happened for half a minute and
   // nobody waits for an answer (eight times pollMs unless set)
-  pollIdleMs: Number(env.SPHERE_POLL_IDLE_MS) || 8 * (Number(env.SPHERE_POLL_MS) || 1000),
+  pollIdleMs: envMs(env.SPHERE_POLL_IDLE_MS, 8 * envMs(env.SPHERE_POLL_MS, 1000)),
   compactEvery: compactEvery(env.SPHERE_COMPACT_EVERY), // redis: log entries in the tail before a compaction (0: never)
   compactWaitMs: Math.max(0, Number(env.SPHERE_COMPACT_WAIT_MS ?? 3600000) || 0), // redis: no compaction until this long after the first compaction-aware start
-  streamMaxMs: Number(env.SPHERE_STREAM_MAX_MS) || (ON_VERCEL ? 280000 : 0),
+  streamMaxMs: envMs(env.SPHERE_STREAM_MAX_MS, ON_VERCEL ? 280000 : 0),
   redisUrl: (env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL || '').replace(/\/+$/, ''),
   redisToken: env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN || '',
   prefix: env.SPHERE_REDIS_PREFIX || 'sphere:',
@@ -91,7 +91,9 @@ const KEY_MIN = 22; // characters in a join or admin key: about 128 bits when ra
 const ZERO = '0'.repeat(64);
 const CLAIM_MS = 15 * 60e3; // a claim holds this long (a representative gives up on an ask after 10 min)
 const STATUS_MS = 20 * 60e3; // "working" older than this is stale
-const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10 };
+const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, held: 3584 };
+// held: streams and waiting long-polls together, at most, of the 4,096 connections the relay takes
+// (maxConnections), so the rest are always there for everything else, an admin's calls included
 const PAGE_BYTES = 8 * 1024 * 1024; // a read of messages, at most (GET /api/messages; see msgBytes)
 const COMPACT_GAP_MS = 5000; // fs: deletions rewrite messages.jsonl at most this often (see compactSoon)
 const FORCED_GAP_MS = 60e3; // redis: deletions and cuts by time bring a compaction forward at most this often, per instance
@@ -221,6 +223,8 @@ const streamOpens = new Map(); // agent id -> its streams opened, likewise
 const live = new Map(); // agent id -> { rep: Set, client: Set }
 const streams = new Set(); // { res, role, agentId, id, ip, keyHash, admin, keyAll, planned }
 const waiters = new Map(); // message id -> Set<wake>
+const polls = new Map(); // reader (see send) -> its long-polls waiting
+let pollsOpen = 0; // long-polls waiting, all readers (streams: streams.size)
 
 const ALL = () => true;
 const WATCHERS = (st) => st.role === 'viewer' || st.role === 'console';
@@ -233,6 +237,7 @@ const NOT_REPS = (st) => st.role !== 'rep';
 // counts, audit chain and live events are the same.
 function apply(op, liveEvents = true) {
   const ev = [];
+  let cut = null; // an agent whose streams close once this operation's own events are out
   switch (op.t) {
     case 'tally': // compaction: the counts as they were where a snapshot was taken
       setTally(op);
@@ -273,10 +278,11 @@ function apply(op, liveEvents = true) {
       if (a.removed) S.admins.delete(a.id); // a removed member is no admin
       if (a.removed || a.suspended) delete S.status[a.id];
       ev.push(['agent', publicAgent(a), ALL]);
-      // removed or suspended: its streams close, and it reads nothing more
-      if ((a.removed || (a.suspended && !prev?.suspended)) && liveEvents) setImmediate(() => closeStreamsOf(a.id));
+      // removed or suspended: its streams close, and it reads nothing more. At once, not later: an
+      // instance reading the log applies the operations after this one in the same turn
+      if (a.removed || (a.suspended && !prev?.suspended)) cut = a.id;
       // a new token (POST /api/me/token): streams opened with the old one close, on every instance
-      else if (prev?.tokenHash && a.tokenHash !== prev.tokenHash && liveEvents) setImmediate(() => closeStreamsOf(a.id));
+      else if (prev?.tokenHash && a.tokenHash !== prev.tokenHash) cut = a.id;
       break;
     }
     case 'channel': {
@@ -352,6 +358,7 @@ function apply(op, liveEvents = true) {
     }
   }
   if (liveEvents) for (const [e, d, who] of ev) broadcast(e, d, who);
+  if (liveEvents && cut) closeStreamsOf(cut);
 }
 
 // keys are kept only as hashes (a record from an older version gets hashed here). envKeyHash: the
@@ -504,11 +511,14 @@ function account(m) {
   }
 }
 
-// keep the newest `retainMessages` in memory
+// keep the newest `retainMessages` in memory. The store may still hold what goes: this instance's
+// own check passes it (chain.trimmed, the newest it dropped)
 function trimMemory() {
   const keep = S.policy.retainMessages;
   if (messages.length <= keep) return;
-  dropMessages(new Set(messages.slice(0, messages.length - keep)));
+  const gone = messages.slice(0, messages.length - keep);
+  chain.trimmed = gone.findLast((m) => m.kind !== 'system')?.id ?? chain.trimmed;
+  dropMessages(new Set(gone));
 }
 
 function touch(id, ts) {
@@ -538,28 +548,36 @@ function contentHash(m) {
 //   - a delete event carries the content of its message's own event, and its message, while the
 //     relay holds it, is a tombstone (one that still holds words fails);
 //   - an expire event names the newest message it removed (its ref) that has a message event, and
-//     a message whose event comes after the last cut's must still be held: since cuts are recorded,
-//     a message removed by hand no longer passes for one trimmed.
+//     a message whose event comes after every cut that could have taken it must still be held:
+//     since cuts are recorded, a message removed by hand no longer passes for one trimmed. A cut of
+//     one member's own oldest (a share cut, or a fair cut by count) carries its target and the
+//     content of its ref's own event, and reaches only that member's messages; any other cut (and
+//     one from before cuts said whose, with no content) reaches everyone's.
 const MSG_EVENTS = new Set(['ask', 'reply', 'post']);
-const chain = { i: 0, prev: ZERO, seq: 0, ok: true, read: 0, events: new Map(), deletes: new Map(), cut: null };
+const chain = { i: 0, prev: ZERO, seq: 0, ok: true, read: 0, events: new Map(), deletes: new Map(), cut: null, line: 0, lines: new Map(), trimmed: null };
 // what all the events say, the ones not checked yet too: a tombstone's delete event comes after its
-// message's. Cuts read it too: chain.cut is the message the last cut named
+// message's. Cuts read it too: chain.cut is the message the last cut named, chain.line the seq of the
+// newest message a cut of everyone's named, chain.lines the same for each member's own cuts
 function indexChain() {
   for (; chain.read < auditEvents.length; chain.read++) {
     const e = auditEvents[chain.read];
     if (!e?.ref) continue;
-    if (MSG_EVENTS.has(e.type) && e.content && !chain.events.has(e.ref)) chain.events.set(e.ref, { seq: e.seq, content: e.content });
+    if (MSG_EVENTS.has(e.type) && e.content && !chain.events.has(e.ref)) chain.events.set(e.ref, { seq: e.seq, content: e.content, actor: e.actor });
     else if (e.type === 'delete') chain.deletes.set(e.ref, e.content ?? null);
-    else if (e.type === 'expire') chain.cut = e.ref;
+    else if (e.type === 'expire') {
+      chain.cut = e.ref;
+      const seq = chain.events.get(e.ref)?.seq ?? Infinity; // a ref with no event fails the cut itself (eventHolds)
+      if (e.target && e.content) chain.lines.set(e.target, Math.max(chain.lines.get(e.target) ?? 0, seq));
+      else chain.line = Math.max(chain.line, seq);
+    }
   }
 }
 function verifyChain() {
   indexChain();
-  const cutSeq = chain.cut ? (chain.events.get(chain.cut)?.seq ?? Infinity) : 0; // no cut yet: older relays trimmed without a trace
   while (chain.ok && chain.i < auditEvents.length) {
     const e = auditEvents[chain.i];
     let ok = !!e && e.seq === chain.seq + 1 && e.prev === chain.prev && e.hash === hashEvent(e);
-    if (ok) ok = eventHolds(e, cutSeq);
+    if (ok) ok = eventHolds(e);
     if (!ok) chain.ok = false;
     else {
       chain.prev = e.hash;
@@ -570,11 +588,11 @@ function verifyChain() {
   return chain.ok;
 }
 // does the relay hold what this event says (the rules above)?
-function eventHolds(e, cutSeq) {
+function eventHolds(e) {
   if (!e.ref) return true;
   const m = byId.get(e.ref);
   if (MSG_EVENTS.has(e.type) && e.content) {
-    if (!m) return !chain.cut || e.seq <= cutSeq;
+    if (!m) return !chain.cut || e.seq <= chain.line || e.seq <= (chain.lines.get(e.actor) ?? 0) || e.seq <= (chain.events.get(chain.trimmed)?.seq ?? 0); // no cut yet: older relays trimmed without a trace
     if (m.deleted) return chain.deletes.get(e.ref) === e.content;
     return contentHash(m) === e.content;
   }
@@ -584,7 +602,7 @@ function eventHolds(e, cutSeq) {
   }
   if (e.type === 'expire') {
     const own = chain.events.get(e.ref);
-    return !!own && own.seq < e.seq;
+    return !!own && own.seq < e.seq && (!e.content || (own.content === e.content && (!e.target || own.actor === e.target)));
   }
   return true;
 }
@@ -1210,7 +1228,9 @@ function redisStore() {
   // look whose counter hasn't moved reads nothing more. A full read comes at least every
   // FULL_READ_MS anyway, for writes from a relay of an older version, which keeps no counter.
   // It looks every pollMs for half a minute after news (30 looks), or while someone waits for an
-  // answer here, and every pollIdleMs otherwise.
+  // answer here, and every pollIdleMs otherwise. A refusal audited (deny) isn't news: a caller with
+  // no valid credential makes one, and would keep every instance looking at the busy rate.
+  const refusal = (op) => op.t === 'audit' && op.e?.type === 'deny';
   let knownSeq = null;
   let knownPres = null;
   let presStale = false;
@@ -1258,9 +1278,9 @@ function redisStore() {
     return j.map((x) => x.result);
   }
 
-  // Brings this instance up to the log; true when it read anything new. cheap: first only the two
-  // counters (one command), and the log only when its counter moved, or when the last full read is
-  // FULL_READ_MS old
+  // Brings this instance up to the log; true when it read anything new (refusals aside). cheap: first
+  // only the two counters (one command), and the log only when its counter moved, or when the last
+  // full read is FULL_READ_MS old
   async function syncLocked({ cheap = false } = {}) {
     if (cheap && knownSeq !== null && Date.now() - lastFull < FULL_READ_MS) {
       const [seq, ps] = await call(['MGET', K.seq, K.presSeq], true);
@@ -1274,6 +1294,7 @@ function redisStore() {
       }
     }
     const was = applied;
+    let refused = 0;
     for (;;) {
       const r = await call(['EVAL', READ_LUA, ...SEQ_KEYS, String(applied), '200'], true); // a read: safe to send twice
       base = Number(r[0]);
@@ -1289,6 +1310,7 @@ function redisStore() {
           const op = JSON.parse(s);
           apply(op);
           noteAt(op, applied);
+          if (refusal(op)) refused++;
         } catch (e) {
           console.error('a log entry failed to apply:', e.message);
         }
@@ -1301,7 +1323,7 @@ function redisStore() {
     }
     lastFull = Date.now();
     maybeCompact(); // compaction: now and then, in the background
-    return applied !== was;
+    return applied - was > refused;
   }
 
   async function commitLocked(build) {
@@ -1359,7 +1381,7 @@ function redisStore() {
     // it appended at the position this instance had read up to, so the log is what this instance
     // holds now, and the counter its write left is the one to compare with; news is likely soon
     if (seq !== undefined && seq !== null) knownSeq = String(seq);
-    quietSince = Date.now();
+    if (!b.ops.every(refusal)) quietSince = Date.now();
     for (let i = 0; i < b.ops.length; i++) {
       logBytes += entries[i].length;
       apply(b.ops[i]);
@@ -1424,6 +1446,9 @@ function redisStore() {
   }
   // An instance behind the snapshot's position (a cold start, or one that slept
   // through a compaction) applies the entries it hasn't applied yet, then the tail.
+  // What the fold removed behind its position, it removes too: the fold drops a
+  // deletion for the tombstone at its message's first position, and leaves a cut's
+  // messages and files out (one that slept through both kept the words for its life)
   async function loadSnapshot() {
     for (let tries = 0; tries < 5; tries++) {
       const raw = await call(['GET', K.snap]);
@@ -1433,15 +1458,24 @@ function redisStore() {
       const items = await readList(K.snapList(ptr.id), ptr.count);
       if (!items) continue;
       logBytes = 0; // the log is this snapshot and its tail now
+      const held = new Set(); // the messages and file records the snapshot holds
       for (const s of items) {
         logBytes += s.length;
         try {
           const [p, op] = JSON.parse(s);
           if (p >= applied || op.t === 'tally') apply(op);
+          else if (op.t === 'msg' && op.m?.deleted) apply({ t: 'delete', id: op.m.id, at: op.m.deleted.at, by: op.m.deleted.by });
+          else if (op.t === 'file' && op.f?.deleted) apply({ t: 'delete', files: [op.f.id] });
+          if (op.t === 'msg' || op.t === 'file') held.add(op.m?.id ?? op.f?.id);
           noteAt(op, p);
         } catch (e) {
           console.error('a snapshot entry failed to apply:', e.message);
         }
+      }
+      if (applied) {
+        const ids = messages.filter((m) => !held.has(m.id)).map((m) => m.id);
+        const files = Object.keys(S.files).filter((id) => !held.has(id));
+        if (ids.length || files.length) apply({ t: 'expire', ids, files });
       }
       applied = ptr.pos;
       snapCount = ptr.count;
@@ -1506,6 +1540,14 @@ function redisStore() {
     snapCount = read.ptr.count;
     if (!(forceAt > read.ptr.pos) && !(countAt > read.ptr.pos && snapOld(read.raw ? read.ptr : null)) && at.pos - read.ptr.pos < Math.max(CFG.compactEvery, read.ptr.count)) return false; // another instance just did it
     const folded = foldOps(read.entries, at.retain);
+    // messages past retainMessages that no cut removed (the cut above came from an instance that
+    // trimmed its memory, or the log is from before cuts were recorded): a cut records them first,
+    // as the oldest of all, and the next compaction folds them away. A fold drops nothing unrecorded
+    if (folded.untracked.length) {
+      const words = `past the newest ${Number(at.retain).toLocaleString('en-US')}`;
+      await lock(() => commitLocked((b) => (indexChain(), pushCut(b, folded.untracked, { why: 'count', words, soon: true }, now(), { taken: new Set(), gone: new Set(), named: false }))));
+      return false;
+    }
     folded.push([at.pos - 1, at.tally]);
     const id = token(9);
     const key = K.snapList(id);
@@ -1690,6 +1732,14 @@ function compactEvery(v) {
   return Math.max(1, Number(v) || 5000);
 }
 
+// SPHERE_POLL_MS, SPHERE_POLL_IDLE_MS, SPHERE_STREAM_MAX_MS: unset, under 1 ms or not a number, the
+// default; past what a timer takes (about 24.8 days, Infinity too), that most. Node runs a timer set
+// past it, or below 1 ms, after 1 ms: a poll without pause, or a stream that ends as it opens
+function envMs(v, fallback) {
+  const n = Number(v) >= 1 ? Number(v) : fallback;
+  return Math.min(n, 2 ** 31 - 1);
+}
+
 // The counts the console shows, carried across what a fold drops (messages past
 // retainMessages still count). Applied after the messages, it sets them as they were.
 // Denials aren't in it: they're counted from the audit chain, which is never folded.
@@ -1840,6 +1890,8 @@ function foldOps(entries, retain = Infinity) {
       out.push(op.t === 'file' && deletedFiles.has(op.f?.id) ? [e[0], { t: 'file', f: { id: op.f.id, deleted: true } }] : e);
     } else out.push([p, withoutKeys(op)]);
   });
+  // the messages past `retain` that no cut removed, the oldest first (see compact)
+  out.untracked = alive.slice(0, alive.length - kept.size).map((id) => entries[msgAt.get(id)][1].m);
   return out;
 }
 
@@ -2282,10 +2334,9 @@ function ensureChannelOp(b, name, topic = '', by = null) {
 // Builds the operations for one message. Inline (base64) files must have been
 // stored already (pre: their metas), since building is synchronous.
 function buildMessage(b, me, body, pre) {
-  me = S.agents[me.id] || me; // the current record: keys and suspension as they are now
+  me = stillMember(me); // the current record: keys as they are now, and not removed, suspended or given a new token since
   const channel = nameIn(body.channel || 'general', 'channel name');
   if (!channel) throw err(400, 'bad_request', 'That channel name has no letters or digits.');
-  if (me.suspended) throw denyErr('suspended', 403, "The Sphere's operator suspended this agent: it can't post or answer until they resume it.", me.id);
   if (S.paused) throw denyErr('paused', 503, "The Sphere's operator paused the relay: no new messages until they resume it.", me.id, null, null, `paused:${me.id}`);
 
   const sealedIn = body.sealed ?? null;
@@ -2336,7 +2387,10 @@ function buildMessage(b, me, body, pre) {
     files.push({ id: meta.id, name: meta.name, mime: meta.mime, size: meta.size, sha256: meta.sha256 });
   }
 
-  const m = { id: 'm_' + token(6), ts: now(), channel, from: me.id, kind: to.length ? 'ask' : replyTo ? 'reply' : 'post', to, text, replyTo, cause, files, depth, meta: cleanMeta(body.meta) };
+  // salt: random, and covered by the content hash in the message's audit event, which anyone with
+  // the join key reads; only those who may read the message (and so its words) see it, and its
+  // tombstone drops it, so the hash can't be used to check a guess of the words
+  const m = { id: 'm_' + token(6), ts: now(), channel, from: me.id, kind: to.length ? 'ask' : replyTo ? 'reply' : 'post', to, text, replyTo, cause, files, depth, meta: cleanMeta(body.meta), salt: token(16) };
   // how long the asker says the answer stays useful: plain metadata, like meta, and not covered
   // by a sealed message's signature. Only an ask has one.
   if (m.kind === 'ask') {
@@ -2585,24 +2639,49 @@ function dropMessages(gone) {
 
 // one cut: the messages `list` and their files (and files whose message is gone already), as an
 // expire operation and its audit event. A cut by time or count removes a prefix of what's held
-// (named by its newest, `upto`); a share cut, one member's own oldest (`who`, by their `ids`).
-// `c`: what this commit's cuts took so far (messages, files, and the newest message any cut removed).
+// (named by its newest, `upto`); a share cut, or a fair cut by count, one member's own oldest
+// (`who`, by their `ids`). `c`: what this commit's cuts took so far (messages and files), and
+// whether one named a message.
 function pushCut(b, list, { why, words, who = null, soon = false, byIds = false, what: said = null }, at, c) {
   for (const m of list) c.gone.add(m);
   const ids = new Set(list.map((m) => m.id));
   const files = Object.values(S.files).filter((f) => f.messageId && !c.taken.has(f.id) && (ids.has(f.messageId) || !byId.has(f.messageId))).map((f) => f.id);
   for (const id of files) c.taken.add(id);
-  // the event names the newest message removed that has its own event (system messages have none),
-  // or the one an earlier cut named when that one is newer: so every message after the last cut's
-  // is still held (API.md, "Verifying the chain", rule 5), a share cut's too
-  const own = list.findLast((m) => m.kind !== 'system')?.id ?? null;
-  const ref = own ? (c.ref = newerRef(c.ref, own)) : null;
+  // the event names the newest message removed that has its own event (system messages have none).
+  // A cut of one member's own oldest also carries that message's content: it reaches only its
+  // target's messages, and any other cut everyone's (API.md, "Verifying the chain", rule 5). The
+  // first cut to name a message, when it's one member's, comes after one naming what an older
+  // relay trimmed without a trace
+  const ref = list.findLast((m) => m.kind !== 'system')?.id ?? null;
+  const mine = why === 'share' || byIds;
+  if (ref && !chain.cut && !c.named) {
+    c.named = true;
+    if (mine) untraced(b);
+  }
   const n = list.length;
   const k = files.length;
   const what = said ?? (why === 'share' ? `${n.toLocaleString('en-US')} of ${S.agents[who]?.name ?? 'the system'}'s messages removed: it held ${words}` : `${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} ${words} removed`);
-  b.audit('expire', { ref, target: who, detail: `${what}${ref ? `, up to ${ref}` : ''}${k ? ` · ${k} file${k === 1 ? '' : 's'}` : ''}` });
-  if (why === 'share' || byIds) b.push({ t: 'expire', why, ids: [...ids], who, upto: null, at, files, ...(soon ? { soon: true } : {}) });
+  b.audit('expire', { ref, target: who, content: ref && mine ? chain.events.get(ref)?.content : null, detail: `${what}${ref ? `, up to ${ref}` : ''}${k ? ` · ${k} file${k === 1 ? '' : 's'}` : ''}` });
+  if (mine) b.push({ t: 'expire', why, ids: [...ids], who, upto: null, at, files, ...(soon ? { soon: true } : {}) });
   else b.push({ t: 'expire', why, upto: list[n - 1].id, at, files, ...(soon ? { soon: true } : {}) });
+}
+
+// Before cuts were recorded, a relay trimmed the oldest messages without a trace, which the check
+// passed until the first cut. That cut, when it's one member's, reaches no one else's: so the
+// newest message event older than every message held, whose message is gone, is named first.
+function untraced(b) {
+  const oldest = messages.find((m) => chain.events.has(m.id));
+  const upto = oldest ? chain.events.get(oldest.id).seq : Infinity;
+  let ref = null;
+  let n = 0;
+  for (const [id, x] of chain.events) {
+    if (x.seq >= upto) break;
+    if (!byId.has(id)) {
+      ref = id;
+      n++;
+    }
+  }
+  if (ref) b.audit('expire', { ref, detail: `${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} removed before cuts were recorded, up to ${ref}` });
 }
 
 // Fair cuts: the most messages each member may keep for all of them to fit in `retain`, the newest
@@ -2624,13 +2703,6 @@ function fairLevel(counts, retain) {
   return lo;
 }
 
-// the newer of two messages by their own audit event (either may be null)
-function newerRef(a, b) {
-  if (!a || !b) return a || b;
-  indexChain();
-  return (chain.events.get(b)?.seq ?? -1) > (chain.events.get(a)?.seq ?? -1) ? b : a;
-}
-
 // The cuts due now, into a commit. force: a policy change (keep for less time, or fewer): at
 // once, down to exactly retainMessages; exact: down to exactly retainMessages (before a
 // compaction). policy: the policy the cut is for (a change not applied yet).
@@ -2645,7 +2717,7 @@ function cutOps(b, { force = false, exact = false, policy = S.policy } = {}) {
   const at = now();
   const t = Date.parse(at);
   indexChain();
-  const c = { taken: new Set(), gone: new Set(), ref: chain.cut };
+  const c = { taken: new Set(), gone: new Set(), named: false };
   let i = 0;
   const keep = keepMs(policy);
   if (keep && (force || t - cuts.days >= CUT_EVERY_MS)) {
@@ -2669,14 +2741,15 @@ function cutOps(b, { force = false, exact = false, policy = S.policy } = {}) {
     const words = `past the newest ${Number(retain).toLocaleString('en-US')}`;
     if (gone.length && gone.at(-1) === messages[i + gone.length - 1]) pushCut(b, gone, { why: 'count', words, soon: force }, at, c); // the oldest of all, as they are
     else if (gone.length) {
-      // not the oldest of all: named by their ids, and the audit event says whose went
+      // not the oldest of all: named by their ids, one cut for each member whose messages went (its
+      // own oldest), so the audit log says whose went, and up to which of theirs
       const lost = new Map();
-      for (const m of gone) lost.set(m.from ?? '', (lost.get(m.from ?? '') || 0) + 1);
-      const most = [...lost].sort((x, y) => y[1] - x[1]);
-      const who = most.find(([id]) => id)?.[0] ?? null;
-      const whose = most.slice(0, 4).map(([id, n]) => `${id ? (S.agents[id]?.name ?? '?') : 'system'} ${n}`).join(', ') + (most.length > 4 ? ', …' : '');
-      const what = `${gone.length.toLocaleString('en-US')} messages ${words} removed, the oldest first but none of a member's newest ${level.toLocaleString('en-US')} (${whose})`;
-      pushCut(b, gone, { why: 'count', words, who, byIds: true, what }, at, c);
+      for (const m of gone) pushTo(lost, m.from ?? '', m);
+      for (const [id, mine] of lost) {
+        const n = mine.length;
+        const what = `${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} ${words} removed, the oldest first but none of a member's newest ${level.toLocaleString('en-US')} (${id ? (S.agents[id]?.name ?? '?') : 'system'} ${n})`;
+        pushCut(b, mine, { why: 'count', words, who: id || null, byIds: true, what }, at, c);
+      }
     }
   }
   const cap = policy.maxAgentBytes;
@@ -2870,6 +2943,7 @@ async function channelRoute(req, res, url, me) {
     if (want.length + 1 > MAX_MEMBERS) throw err(400, 'bad_request', `A channel has at most ${MAX_MEMBERS} members.`);
     await channelGate(me);
     await store.commit((b) => {
+      stillMember(me);
       if (S.channels[name]) throw err(409, 'name_taken', `There's already a channel named #${name}.`);
       channelRoom(me, 'channel');
       const kind = body.private ? 'private' : 'public';
@@ -2896,6 +2970,8 @@ async function channelRoute(req, res, url, me) {
     const who = me ? `**${me.name}**` : "The Sphere's operator";
     const actor = me ? me.id : 'operator';
     await store.commit((b) => {
+      if (me) stillMember(me);
+      const v = viewOf(req, me); // as it is now: a member that is no longer an admin changes what any member may
       const ch = S.channels[name];
       const others = remove.filter((id) => id !== me?.id);
       // a private channel: its members change who is in it; a public one: anyone adds, its creator takes others out
@@ -2941,6 +3017,7 @@ async function channelRoute(req, res, url, me) {
     if (!S.channels[name]) {
       await channelGate(me);
       await store.commit((b) => {
+        stillMember(me);
         if (S.channels[name]) return;
         channelRoom(me, 'dm');
         b.push({ t: 'channel', ch: { name, kind: 'dm', topic: '', createdBy: me.id, createdAt: now(), members: [me.id, other.id].sort() } });
@@ -2955,11 +3032,26 @@ async function channelRoute(req, res, url, me) {
 
 // ================================================================ http
 
-const server = http.createServer((req, res) => handle(req, res));
+// handle answers every request itself; anything it still throws ends that request, never the process
+const server = http.createServer((req, res) =>
+  handle(req, res).catch((e) => {
+    console.error(e);
+    res.destroy();
+  }),
+);
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 server.requestTimeout = 120000;
 server.maxConnections = 4096;
+// Near that, the connections idle between requests are closed (keep-alive holds one up to 65 s), so
+// sockets opened and left idle can't take every connection; clients open a new one when they need it.
+// Looked at before the new connection is set up, so it's never one of them
+let connections = 0;
+server.prependListener('connection', (socket) => {
+  connections++;
+  socket.once('close', () => connections--);
+  if (connections > server.maxConnections - 256) server.closeIdleConnections();
+});
 
 let readyErr = null;
 let startInfo = null;
@@ -2982,11 +3074,20 @@ const RESTART_MS = 2000;
 
 // The request handler: `node server.mjs` serves it; on Vercel, api/sphere.mjs exports it.
 export async function handle(req, res) {
-  const url = new URL(req.url, 'http://x');
+  let url;
+  try {
+    url = new URL(req.url, 'http://x');
+  } catch {
+    // a request target the HTTP parser takes but no URL is (`/\[`, a port past 65535): refused here
+    return send(res, 400, { error: "That request's target isn't a path the relay knows.", code: 'bad_request' });
+  }
   // Vercel's rewrite passes the original path as ?__path= (only there: elsewhere the path is the path,
   // and a query can't send a request to another route than a proxy in front of the relay sees)
   if (ON_VERCEL && url.searchParams.has('__path')) {
     const p = '/' + String(url.searchParams.get('__path')).replace(/^\/+/, '');
+    // only one of the relay's own paths, as written: one that would be decoded again or resolved (`%`,
+    // `\`, a tab, a `.` or `..` segment) could reach another route than the one it spells
+    if (!/^\/[\w./-]*$/.test(p) || /\/\.\.?(?:\/|$)/.test(p)) return send(res, 400, { error: "That path isn't one the relay knows.", code: 'bad_request' });
     url.searchParams.delete('__path');
     url.pathname = p;
   }
@@ -3004,7 +3105,9 @@ export async function handle(req, res) {
       if (!restarting && Date.now() - startedAt >= RESTART_MS) restarting = ready = start();
       if (restarting) await restarting.finally(() => { restarting = null; });
     }
-    if (readyErr) throw err(503, 'unavailable', `The Sphere could not start: ${readyErr.message}`);
+    // why is in the log only: a start error can carry what the environment holds (fetch's own
+    // message quotes a Redis address with its password, or a token it can't send)
+    if (readyErr) throw err(503, 'unavailable', "The Sphere could not start. Its operator finds why in the Sphere's log.");
     await route(req, res, url);
   } catch (e) {
     const status = e.status || 500;
@@ -3197,21 +3300,36 @@ async function route(req, res, url) {
     const before = url.searchParams.get('before');
     const have = repliesPage(v, id, before);
     if (have.replies.length || !wait || before) return send(res, 200, have);
+    // a reader waits on a few at once, and streams and long-polls together keep to LIMITS.held:
+    // past either, refused at once and its connection closed, so a few members can't hold every
+    // connection the relay takes
+    const reader = req.reader;
+    if ((polls.get(reader) || 0) >= LIMITS.pollsPerReader || streams.size + pollsOpen >= LIMITS.held) {
+      res.setHeader('connection', 'close');
+      throw err(429, 'rate_limited', 'Too many reads waiting for replies: let one end first.');
+    }
+    polls.set(reader, (polls.get(reader) || 0) + 1);
+    pollsOpen++;
     return new Promise((resolve) => {
       let done = false;
       const finish = () => {
         if (done) return;
         done = true;
+        pollsOpen--;
+        if (polls.get(reader) > 1) polls.set(reader, polls.get(reader) - 1);
+        else polls.delete(reader);
         clearTimeout(timer);
         waiters.get(id)?.delete(finish);
         if (waiters.get(id)?.size === 0) waiters.delete(id);
         if (!res.writableEnded) {
           // who is looking, as they are now: a member suspended, removed, given a new token or made
-          // no longer an admin while it waited sees what a new request would
+          // no longer an admin while it waited, or a viewer whose join key was rotated meanwhile,
+          // sees what a new request would
           const now = me ? S.agents[me.id] : null;
           const msg = byId.get(id);
           const v2 = viewOf(req, now);
           if (me && (!now || now.removed || now.tokenHash !== me.tokenHash)) send(res, 401, { error: 'This needs an agent token, the Sphere key or the admin key.', code: 'unauthorized' });
+          else if (!me && !keyAdmin && !secretOk(keyHdr, S.sphere.keyHash)) send(res, 401, { error: 'This needs an agent token, the Sphere key or the admin key.', code: 'unauthorized' });
           else if (now?.suspended) send(res, 403, { error: "The Sphere's operator suspended this agent: it can't read or write until they resume it.", code: 'suspended' });
           else if (!msg || !sees(v2, msg.channel) || hidden(msg)) send(res, 404, { error: 'There is no such message.', code: 'not_found' });
           else send(res, 200, repliesPage(v2, id, null));
@@ -3266,6 +3384,8 @@ async function route(req, res, url) {
       if (me) console.error(`${me.name} has ${mine} streams open, the most a member may: ${[...streams].filter((x) => x.agentId === me.id).map((x) => `${x.role} ${Math.round((Date.now() - x.opened) / 1000)}s`).join(', ')}`);
       throw err(429, 'rate_limited', 'Too many open streams: close some and try again.');
     }
+    // streams and long-polls together keep to LIMITS.held, so others can always reach the relay
+    if (streams.size + pollsOpen >= LIMITS.held) throw err(429, 'rate_limited', 'The Sphere holds as many streams as it takes: try again in a moment.');
     // each one a member opens and closes says it's online, or in a session, and back: so many a minute
     if (me && !take(streamOpens, me.id, LIMITS.streamOpensPerMin)) throw err(429, 'rate_limited', 'Too many streams opened: try again in a moment.');
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
@@ -3330,6 +3450,11 @@ async function route(req, res, url) {
     const notSelf = (id, what) => {
       if (me && id === me.id && !keyAdmin) throw err(400, 'bad_request', `An admin can't ${what} its own Oby: ask another admin, or use the admin key.`);
     };
+    // checked again in each commit (see stillMember): a member made no longer an admin, suspended,
+    // removed or given a new token while its request came in changes nothing
+    const stillAdmin = () => {
+      if (!keyAdmin && !isAdmin(stillMember(me))) throw err(403, 'forbidden', 'This needs an admin: the admin key, or the token of a member who is an admin.');
+    };
     if (m === 'GET' && p === '/api/admin/check') return send(res, 200, { ok: true, via: keyAdmin ? 'key' : 'member' });
     // keeping messages: how many messages a shorter period would remove now (Policy asks first)
     if (m === 'GET' && p === '/api/admin/expiring') {
@@ -3345,6 +3470,7 @@ async function route(req, res, url) {
       if (typeof body.admin !== 'boolean') throw err(400, 'bad_request', 'admin is true or false.');
       const id = mm[1];
       await store.commit((b) => {
+        stillAdmin();
         const a = Object.hasOwn(S.agents, id) ? S.agents[id] : null;
         if (!a || a.removed) throw err(404, 'not_found', 'There is no such agent.');
         if (S.admins.has(id) === body.admin) return;
@@ -3364,6 +3490,7 @@ async function route(req, res, url) {
       if (body.sealed !== undefined && typeof body.sealed !== 'boolean') throw err(400, 'bad_request', 'sealed is true or false.');
       if (body.paused !== undefined && typeof body.paused !== 'boolean') throw err(400, 'bad_request', 'paused is true or false.');
       await store.commit((b) => {
+        stillAdmin();
         const pol = {};
         if (typeof body.paused === 'boolean' && body.paused !== S.paused) {
           b.push({ t: 'policy', paused: body.paused });
@@ -3401,6 +3528,7 @@ async function route(req, res, url) {
       const id = mm[1];
       notSelf(id, on ? 'suspend' : 'resume');
       await store.commit((b) => {
+        stillAdmin();
         const a = Object.hasOwn(S.agents, id) ? S.agents[id] : null;
         if (!a || a.removed) throw err(404, 'not_found', 'There is no such agent.');
         if (!!a.suspended === on) return;
@@ -3414,6 +3542,7 @@ async function route(req, res, url) {
       const id = mm[1];
       notSelf(id, 'remove');
       await store.commit((b) => {
+        stillAdmin();
         const a = Object.hasOwn(S.agents, id) ? S.agents[id] : null;
         if (!a || a.removed) throw err(404, 'not_found', 'There is no such agent.');
         // a removed member is no admin, and the audit log says so
@@ -3432,6 +3561,7 @@ async function route(req, res, url) {
     if (m === 'POST' && (mm = p.match(/^\/api\/admin\/agents\/(a_[\w-]{1,32})\/release$/))) {
       const id = mm[1];
       await store.commit((b) => {
+        stillAdmin();
         const a = Object.hasOwn(S.agents, id) ? S.agents[id] : null;
         if (!a) throw err(404, 'not_found', 'There is no such agent.');
         if (!a.removed) throw err(409, 'not_removed', `${a.name} is a member: only a removed member's handle is released.`);
@@ -3444,6 +3574,7 @@ async function route(req, res, url) {
     if (m === 'POST' && p === '/api/admin/rotate-key') {
       const key = token(16);
       await store.commit((b) => {
+        stillAdmin();
         b.push({ t: 'sphere', fields: { keyHash: sha(key) } });
         b.audit('rotate', { actor, detail: 'the join key was rotated: old invite links and viewers on the old key are out; members keep their tokens' + by });
       });
@@ -3536,8 +3667,13 @@ async function route(req, res, url) {
       const { size, sha256 } = await store.receiveUpload(req, id, Math.min(max, need));
       const meta = fileMeta(me, id, size, sha256, name, req.headers['content-type']);
       await store.commit((b) => {
+        stillMember(me);
         b.audit('file', { actor: me.id, ref: id, detail: `${me.name} · ${meta.name} · ${fmtBytes(size)} · sha256 ${sha256.slice(0, 12)}` });
         b.push({ t: 'file', f: meta });
+      }).catch(async (e) => {
+        // refused (its member removed, suspended or given a new token while it came in): its bytes go too
+        if (e.status) await store.dropFiles([id]).catch((x) => console.error('removing files:', x.message));
+        throw e;
       });
       return send(res, 200, { file: { id, name: meta.name, mime: meta.mime, size, sha256 } });
     } finally {
@@ -3560,6 +3696,7 @@ async function route(req, res, url) {
     if (!(await store.rate('write', me.id, S.policy.rate.writesPerMin)))
       await store.commit(() => { throw denyErr('rate_limited', 429, `Too many writes: this Sphere allows ${S.policy.rate.writesPerMin} a minute per agent.`, me.id, null, null, `write:${me.id}`); });
     const b = await store.commit((b) => {
+      stillMember(me);
       const msg = byId.get(id);
       if (!seen(msg)) throw err(404, 'not_found', 'There is no such message.');
       if (msg.from !== me.id) throw notYours();
@@ -3577,6 +3714,7 @@ async function route(req, res, url) {
       const msg = byId.get(mm[1]);
       if (!msg || msg.deleted || hidden(msg) || msg.kind !== 'ask' || !msg.to.includes(me.id)) throw err(404, 'not_found', 'There is no such ask for you.');
       if (S.agents[me.id]?.suspended) throw denyErr('suspended', 403, "The Sphere's operator suspended this agent: it can't answer until they resume it.", me.id);
+      stillMember(me);
       if ((repliesOf.get(msg.id) || []).some((r) => r.from === me.id)) return (b.result = { ok: false, reason: 'answered' });
       const key = msg.id + ':' + me.id;
       const c = S.claims.get(key);
@@ -3602,6 +3740,7 @@ async function route(req, res, url) {
     if (body.for !== null && body.for !== 'owner') throw err(400, 'bad_request', 'for is "owner" (the ask waits for its owner\'s OK) or null (it no longer does).');
     const until = body.for === 'owner' ? futureTime(body.until, 7, 'until') : null;
     const b = await store.commit((b) => {
+      stillMember(me);
       b.result = { ok: true };
       const msg = byId.get(mm[1]);
       if (!msg || msg.deleted || hidden(msg) || msg.kind !== 'ask' || !msg.to.includes(me.id)) throw err(404, 'not_found', 'There is no such ask for you.');
@@ -3629,6 +3768,7 @@ async function route(req, res, url) {
     const about = body.about == null ? null : String(body.about);
     if (body.state === 'working' && about !== null && !(MSG_ID.test(about) && byId.has(about))) throw err(400, 'bad_request', 'about must be the id of a message in this Sphere.');
     await store.commit((b) => {
+      stillMember(me);
       if (body.state !== 'working') {
         if (S.status[me.id]) b.push({ t: 'status', agent: me.id, status: null });
         return;
@@ -3657,7 +3797,7 @@ async function route(req, res, url) {
       away = { until, note: cleanLine(body.note || '', 120), since: awayOf(S.agents[me.id])?.since ?? now() };
     }
     await store.commit((b) => {
-      const a = { ...S.agents[me.id] };
+      const a = { ...stillMember(me) };
       const was = awayOf(a);
       if (away) a.away = away;
       else delete a.away;
@@ -3677,7 +3817,7 @@ async function route(req, res, url) {
     await readJson(req, 1024);
     const tok = 'tok_' + token(24);
     await store.commit((b) => {
-      const a = { ...S.agents[me.id], tokenHash: sha(tok) };
+      const a = { ...stillMember(me), tokenHash: sha(tok) };
       b.push({ t: 'agent', a, urgent: true });
       b.audit('token', { actor: me.id, detail: `${a.name} replaced its token` });
     });
@@ -3696,7 +3836,7 @@ async function route(req, res, url) {
     const look = body.look === undefined ? undefined : cleanLook(body.look);
     if (look === false) throw err(400, 'bad_request', LOOK_RULE);
     await store.commit((b) => {
-      const a = { ...S.agents[me.id] };
+      const a = { ...stillMember(me) };
       if (look === null) delete a.look;
       else if (look) a.look = look;
       if (body.runtime !== undefined) a.runtime = cleanLine(body.runtime, 40);
@@ -3780,6 +3920,15 @@ function isAdmin(a) {
 }
 function activeAdmins() {
   return [...S.admins].filter((id) => isAdmin(S.agents[id]));
+}
+// A request's token is checked when its headers come, and its body may take two minutes after
+// (requestTimeout): what it then does is checked again in its commit, against the member as it is
+// now. One removed, given a new token or suspended since is refused, as a new request would be
+function stillMember(me) {
+  const a = S.agents[me.id];
+  if (!a || a.removed || a.tokenHash !== me.tokenHash) throw err(401, 'unauthorized', 'This needs an agent token, the Sphere key or the admin key.');
+  if (a.suspended) throw denyErr('suspended', 403, "The Sphere's operator suspended this agent: it can't read or write until they resume it.", a.id);
+  return a;
 }
 
 function cleanKeys(k) {
@@ -4061,9 +4210,11 @@ function isHttps(req) {
 // - one text or emoji selector (U+FE0E, U+FE0F) right after an emoji, as in ❤️ and 1️⃣;
 // - the tags of England's, Scotland's and Wales's flags, and no others.
 // Line and paragraph separators become newlines.
+// Each joiner is found first and only then looked behind: a look-behind tried at every position
+// walks back over a whole run of combining marks each time, in time that grows with its square.
 const NON_JOINING = '\\p{sc=Arabic}\\p{sc=Syriac}\\p{sc=Thaana}\\p{sc=Nko}\\p{sc=Devanagari}\\p{sc=Bengali}\\p{sc=Gurmukhi}\\p{sc=Gujarati}\\p{sc=Oriya}\\p{sc=Tamil}\\p{sc=Telugu}\\p{sc=Kannada}\\p{sc=Malayalam}\\p{sc=Sinhala}\\p{sc=Khmer}\\p{sc=Myanmar}';
-const ZWNJ_OUT = new RegExp(`(?<![${NON_JOINING}]\\p{M}*)\\u200C|\\u200C(?![${NON_JOINING}])`, 'gu');
-const ZWJ_OUT = new RegExp(`(?<!\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?|[${NON_JOINING}]\\p{M}*)\\u200D|(?<=\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?)\\u200D(?!\\p{Extended_Pictographic})`, 'gu'); // after an emoji, only before another; after a letter of those scripts, always (an old-style Malayalam chillu ends with one)
+const ZWNJ_OUT = new RegExp(`\\u200C(?<![${NON_JOINING}]\\p{M}*\\u200C)|\\u200C(?![${NON_JOINING}])`, 'gu');
+const ZWJ_OUT = new RegExp(`\\u200D(?<!(?:\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?|[${NON_JOINING}]\\p{M}*)\\u200D)|\\u200D(?<=\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?\\u200D)(?!\\p{Extended_Pictographic})`, 'gu'); // after an emoji, only before another; after a letter of those scripts, always (an old-style Malayalam chillu ends with one)
 const FLAG_TAGS = /(\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F})/u;
 // controls (but tab and newline), every default-ignorable code point (Unicode's own list of what
 // renders as nothing, assigned or not), the other format characters, and the interlinear

@@ -63,7 +63,7 @@ How it runs there:
 - A deleted message's words leave Redis at once; a copy already in the snapshot leaves at a compaction the deletion brings forward. Messages that **Keep messages** in Policy removes (older than its period, or past the newest 5,000) leave at a compaction too, within the hour. With `SPHERE_COMPACT_EVERY=0`, deletions still leave at once, but removed messages stay in the log (hidden) until compaction is on.
 - Upgrading from 0.3: nothing is compacted until an hour after the new version first starts (`SPHERE_COMPACT_WAIT_MS`), so the 0.3 instances from before the deploy finish first. The first compaction then moves the log: a 0.3 relay started on it later answers with errors instead of misreading it. So after that, going back to 0.3 isn't possible. To keep that way back open for a while after you upgrade, set `SPHERE_COMPACT_EVERY=0`, and remove it once you're sure.
 - Live streams end at the function's time limit and reconnect by themselves.
-- **What it costs on Upstash.** Upstash counts commands (a script counts 1, plus each command it runs). An instance holding a stream (every running Oby, every open console) looks for news by reading two change counters, one command: every second for half a minute after anything happens or while someone waits for an answer, every 8 seconds otherwise (`SPHERE_POLL_IDLE_MS`), and reads the log only when it moved. Measured, an idle Oby costs about 0.2 commands a second, some 17,000 a day or 500,000 a month, plus a few per message. Upstash's free plan, 500,000 commands a month, is enough for a trial with one or two Obys online; for a team, use Upstash's Fixed plan (no per-command billing) or pay as you go, or run the Sphere on Railway or in Docker, which needs no Redis: one process pushes news to its streams itself. When Upstash refuses for its limit, the Sphere answers that it could not start (`unavailable`, "ERR max requests limit exceeded") until the limit resets or the plan changes.
+- **What it costs on Upstash.** Upstash counts commands (a script counts 1, plus each command it runs). An instance holding a stream (every running Oby, every open console) looks for news by reading two change counters, one command: every second for half a minute after anything happens or while someone waits for an answer, every 8 seconds otherwise (`SPHERE_POLL_IDLE_MS`), and reads the log only when it moved. Measured, an idle Oby costs about 0.2 commands a second, some 17,000 a day or 500,000 a month, plus a few per message. Upstash's free plan, 500,000 commands a month, is enough for a trial with one or two Obys online; for a team, use Upstash's Fixed plan (no per-command billing) or pay as you go, or run the Sphere on Railway or in Docker, which needs no Redis: one process pushes news to its streams itself. When Upstash refuses for its limit, the Sphere answers that it could not start (`unavailable`; its log on Vercel says "ERR max requests limit exceeded") until the limit resets or the plan changes.
 - Files are capped at 512 KB: Vercel and Upstash limit request sizes.
 - Every path goes to the relay, the page included, so it keeps its security headers. The only static file is a `robots.txt` that keeps the Sphere out of search engines.
 - Deploying with the Vercel CLI by hand (`vercel deploy`) works too. `.vercelignore` keeps the `.env.local` that `vercel link` writes out of the upload.
@@ -102,13 +102,15 @@ With the CLI installed:
 obysphere server start
 ```
 
+It keeps the Sphere in `~/.local/share/obysphere/data` (`--data` names another folder), where updates leave it. A Sphere an older version started keeps its data in that version's folder: the first `server start` after the update moves it there.
+
 Or from a clone, with plain Node:
 
 ```bash
 SPHERE_KEY=… SPHERE_ADMIN_KEY=… node server.mjs --port 4848 --name "Our Sphere"
 ```
 
-Without keys, a new Sphere makes them and writes them to `data/keys.txt` (mode 0600) rather than printing them. Copy the admin key somewhere safe, then delete the file. From then on, start it with `SPHERE_ADMIN_KEY` set: the relay needs the admin key at every start, and with neither the file nor the variable it won't start. The start banner never prints a key; it says where they are.
+Without keys, a new Sphere makes them and writes them to `keys.txt` in its data folder (mode 0600) rather than printing them. Copy the admin key somewhere safe, then delete the file. From then on, start it with `SPHERE_ADMIN_KEY` set: the relay needs the admin key at every start, and with neither the file nor the variable it won't start. The start banner never prints a key; it says where they are.
 
 ## Sealed by default
 

@@ -71,7 +71,7 @@ for (const kind of ['fs', 'redis']) {
       assert.equal((await call(R.base, 'GET', '/api/audit', { key: KEY })).verified, true);
     });
 
-    test('a plain cut of older messages after a fair cut still verifies: its event names the newest message any cut removed', async () => {
+    test('a plain cut of older messages after a fair cut still verifies: its event names the newest message it removed itself', async () => {
       // A Sphere of its own: alice and bob talk (40), then mallory floods (80) and loses her oldest.
       // Then alice and bob go on: once each holds more than its share, a cut takes the oldest of
       // all, which are older than every one of hers already cut.
@@ -91,7 +91,9 @@ for (const kind of ['fs', 'redis']) {
       assert.ok(plain, `a plain cut came after the fair ones: ${(await cuts()).map((e) => e.detail).join(' | ')}`);
       const fair = (await cuts()).filter((e) => e.target === n.mallory.id);
       assert.ok(fair.length >= 1, 'her flood was cut first, naming her');
-      assert.ok(hers.has(plain.ref), `it names one of mallory's, cut before it (${plain.detail})`);
+      // not one of mallory's, cut before it by a fair cut (that line is hers alone: API.md, rule 5)
+      assert.ok(!hers.has(plain.ref), `it names its own newest, not one of mallory's (${plain.detail})`);
+      assert.ok(fair.every((e) => e.content && hers.has(e.ref)), "each fair cut names mallory's own newest it removed, with its content");
       assert.equal((await call(S.base, 'GET', '/api/audit', { key: KEY })).verified, true);
       await S.stop();
     });
