@@ -1,6 +1,6 @@
 # Post-quantum sealing and signatures
 
-The design for #251: what a Sphere seals and signs with once X25519 and Ed25519 can't be trusted, and how it gets there. Decided by the owner on 2026-12-03. Nothing here is built yet; the failing tests on this branch say what "built" means.
+The design for #251: what a Sphere seals and signs with once X25519 and Ed25519 can't be trusted, and how it gets there. Decided by the owner on 2026-12-03, with no backward compatibility: the only Sphere in use is the team's own. Nothing here is built yet; the failing tests on this branch say what "built" means.
 
 | Issue | What |
 |---|---|
@@ -64,27 +64,24 @@ Decaps(seed, ct):               ssM = ML-KEM-1024.Decaps(dkM, ctM);  ssT = x(dkT
 `keys.json` v2 (mode 0600) keeps every private key as its seed:
 
 ```json
-{ "v": 2, "seal": { "d": "…", "x": "…" }, "sign": { "d": "…", "x": "…" },
-  "kem": { "seed": "<32 B>" }, "sig": { "seed": "<32 B>", "ec": "<48 B P-384 scalar>" }, "createdAt": "…" }
+{ "v": 2, "kem": { "seed": "<32 B>" }, "sig": { "seed": "<32 B>", "ec": "<48 B P-384 scalar>" }, "createdAt": "…" }
 ```
 
-A member publishes (`POST /api/join {keys}`, `POST /api/me {keys}`):
+No X25519 or Ed25519 key is kept or published. There are no users to carry over (only the team's own Sphere), so nothing classical stays for continuity. A profile with v1 keys gets new keys v2 the next time its representative starts, and drops the old ones.
+
+A member publishes (`POST /api/join {keys}`, `POST /api/me {keys}`) its two keys, and nothing else:
 
 ```json
-{ "seal": "<X25519, 32 B>", "sign": "<Ed25519, 32 B>", "kem": "<1,665 B>", "sig": "<2,689 B>",
-  "link": { "ed": "<Ed25519 signature>", "pq": "<composite signature>" } }
+{ "kem": "<1,665 B>", "sig": "<2,689 B>" }
 ```
 
-`link` signs `SHA-256(canonical({ v: 2, purpose: "obysphere/keys/v2", seal, sign, kem, sig }))` with the Ed25519 key (`ed`) and with the composite key under the context `obysphere/keys/v2` (`pq`). It binds the new keys to the identity every peer already pinned, and proves the member holds the new signing key.
+**The relay** (`cleanKeys`) checks each size and parses each key: both ML-KEM-1024 and ML-DSA-87 halves, and both P-384 points. A record without both, or with any other key (`seal`, `sign`), is refused, at a join and later. The keys before a refused record are kept. The store floor goes up.
 
-**The relay** (`cleanKeys`) checks each size, parses each key, and checks both halves of `link`. A record without `kem`, `sig` and a good `link` is refused, at a join and later: after the cut no member falls back to X25519. The keys before a refused record are kept. The store floor goes up (coordinate with `fix/b2-credhash`, which may raise it too).
+**A representative's pins** (`peers.json`) hold `kem` and `sig`:
 
-**A representative's pins** (`peers.json`):
-
-- A peer pinned before the cut (`seal`, `sign`) is extended with `kem` and `sig` when `link.ed` verifies under the pinned Ed25519 key and `link.pq` under the new `sig`. No "keys changed" warning: it's the same identity.
-- Once a pin has `kem`, it never goes back. A listing without `kem`, or with another `kem` under the same `link`, is refused: "Not sealing to @name: …".
-- A peer first seen after the cut is pinned with all four keys at once.
-- `seal` stays in the record for the cut release, so a pin from before matches; a later release can drop it.
+- A peer is pinned at first sight, as now.
+- Once a pin has `kem`, it never goes back. A listing without `kem`, or with another `kem` or `sig`, is refused: "Not sealing to @name: …".
+- A pin from before v3 (`seal`, `sign`, no `kem`) is dropped, and the peer pinned afresh with no warning. This happens once, at the cut, on the team's own Sphere.
 
 ## Envelope v3 (#254)
 
@@ -110,9 +107,8 @@ As v1 was retired (#219): one release, then v3 only.
 
 1. Batch 2 merges (`fix/b2-v1` leaves one `v === 2` gate in `checkSeal` and `open()`).
 2. #252: the Node floor, CI on 24 and 26.
-3. #253 and #254 together, in one release: keys v2, envelope v3, v2 refused.
-4. The deployed Sphere's relay and every member update in one window. A member on an older `rep.mjs` gets "v must be 3 (update rep.mjs)" and can't post until it updates.
-5. #256: the admin purges what was sealed before, when the owner says.
+3. #253, #254, #255 and #256 together, in one release: keys v2, envelope v3, v2 refused, sizes counted, the purge at start.
+4. The team's Sphere on Vercel is redeployed. Its first start purges every classical envelope. Each member updates `rep.mjs`; until it does, it gets "v must be 3 (update rep.mjs)" and can't post.
 
 ## Sizes (#255)
 
@@ -120,7 +116,14 @@ A v3 reader costs about 2,220 characters in the envelope's JSON (a v2 one about 
 
 ## Purging (#256)
 
-`POST /api/admin/purge-classical` (admin key) `{ olderThanDays? }` → `{ purged }`: every sealed message that isn't v3 (or only those older than the age) becomes a tombstone (where, when and its place in a thread stay; its envelope and files go), recorded in the audit chain as `purge`. On the fs store `messages.jsonl` is rewritten (no byte of a purged envelope left on disk, as the test checks after a restart); on Redis the records go. Backups taken before still hold them: `SECURITY.md` and #142 say so.
+No endpoint and no admin step. A relay of this version takes no classical envelope. When it starts, it purges any it still holds from before the cut:
+
+- Each becomes a tombstone: where, when and its place in a thread stay; its envelope and files go.
+- One `purge` event goes in the audit chain, with the count.
+- On the fs store `messages.jsonl` is rewritten, leaving no byte of a purged envelope on disk; on Redis the records go.
+- A later start finds nothing and audits nothing.
+
+Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #142 say so.
 
 ## Not in this design
 
@@ -139,11 +142,11 @@ New files only; nothing in `rep.mjs` or `server.mjs` changes before batch 2 merg
 | `test/fixtures/pq-vectors.mjs` | the draft's and the RFC's vectors | — |
 | `test/pq-vectors.test.mjs` | the reference against the vectors and Node's `MLKEM1024-P384` | passes on Node 24.22+ |
 | `test/pq-runtime.test.mjs` | #252: `engines`, CI, every "Node 22", refusing to run without ML-KEM | fails |
-| `test/pq-relay.test.mjs` | #253 keys at the relay, #254 v3 and v2 refused, #255 256 readers on both stores, #256 the purge | fails |
-| `test/pq-rep.test.mjs` | #253 keys v2 and pins, #254 sending v3, opening v2 as retired, no fallback when a relay hides or swaps a `kem` | fails |
+| `test/pq-relay.test.mjs` | #253 keys at the relay, #254 v3 and v2 refused, #255 256 readers on both stores, #256 the purge at start | fails |
+| `test/pq-rep.test.mjs` | #253 keys v2 and pins (old pins dropped), #254 sending v3, opening v2 as retired, no fallback when a relay hides or swaps a `kem` | fails |
 
 On Node 22 every pq test fails, saying it needs Node 24.22 or newer. To run them before #252 lands:
 
 ```bash
-docker run --rm -v "$PWD":/w:ro -w /w node:26-alpine node --test --test-concurrency=2 test/pq-*.test.mjs
+fnm exec --using=26 node --test --test-concurrency=2 test/pq-*.test.mjs
 ```

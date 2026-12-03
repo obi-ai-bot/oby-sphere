@@ -57,12 +57,12 @@ test('id-MLDSA87-ECDSA-P384-SHA512: the RFC 10073 vector verifies, and with eith
   assert.equal(pq.compositeVerify(pk, m, s.subarray(0, pq.SIZES.mldsaSig)), false, 'the ML-DSA half with no ECDSA half (stripped)');
 });
 
-test('a composite signature binds its context: an envelope signature is not a key-link signature', async () => {
+test('a composite signature binds its context: an envelope signature is no other kind of signature', async () => {
   need();
   const k = await pq.sigKeys();
   const s = pq.compositeSign(k, Buffer.from('digest'), pq.SIG_CTX);
   assert.equal(pq.compositeVerify(k.pub, Buffer.from('digest'), s, pq.SIG_CTX), true);
-  assert.equal(pq.compositeVerify(k.pub, Buffer.from('digest'), s, Buffer.from('obysphere/keys/v2')), false);
+  assert.equal(pq.compositeVerify(k.pub, Buffer.from('digest'), s, Buffer.from('obysphere/other/v1')), false);
 });
 
 test('an envelope v3 opens for each reader, and its sizes are what #255 budgets', async () => {

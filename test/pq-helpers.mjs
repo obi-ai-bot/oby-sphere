@@ -135,19 +135,11 @@ export function compositeVerify(pub, m, s, ctx) {
 
 // ---------------------------------------------------------------- members' keys v2 (#253)
 
-// what a member publishes: its v1 keys (seal, sign) as before, its post-quantum keys, and `link`:
-// both new keys and both old ones, signed by its Ed25519 key (which peers pinned) and by the new
-// composite key, so a peer extends its pin rather than warning
-export const linkDigest = ({ seal, sign, kem, sig }) => crypto.createHash('sha256').update(canonical({ v: 2, purpose: 'obysphere/keys/v2', seal, sign, kem, sig })).digest();
+// what a member publishes: its two post-quantum keys, nothing classical
 export async function memberKeys() {
-  const seal = crypto.generateKeyPairSync('x25519');
-  const sign = crypto.generateKeyPairSync('ed25519');
   const kem = await kemKeys();
   const sig = await sigKeys();
-  const pub = { seal: seal.publicKey.export({ format: 'jwk' }).x, sign: sign.publicKey.export({ format: 'jwk' }).x, kem: b64(kem.pub), sig: b64(sig.pub) };
-  const d = linkDigest(pub);
-  pub.link = { ed: b64(crypto.sign(null, d, sign.privateKey)), pq: b64(compositeSign(sig, d, Buffer.from('obysphere/keys/v2'))) };
-  return { seal, sign, kem, sig, pub };
+  return { kem, sig, pub: { kem: b64(kem.pub), sig: b64(sig.pub) } };
 }
 
 // ---------------------------------------------------------------- envelope v3 (#254)

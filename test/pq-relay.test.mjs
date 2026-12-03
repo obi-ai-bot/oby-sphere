@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, ADMIN, relay, call, audit, tempDir } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, until } from './relay-hardening-helpers.mjs';
 import { envelope as envelopeV2 } from './sealing-hostile-helpers.mjs';
 import * as pq from './pq-helpers.mjs';
 
@@ -43,41 +43,42 @@ describe("members' keys v2 (#253)", () => {
   });
   after(() => [...procs].forEach((p) => p.kill()));
 
-  test('a member joined with keys v2 is listed with its post-quantum keys and their link, as it published them', async () => {
+  test('a member joined with keys v2 is listed with its two post-quantum keys, and nothing classical', async () => {
     const m = await join(R.base, ['alice', 'bob']);
     const a = await listed(R.base, m.bob.token, m.alice.id);
-    for (const k of ['seal', 'sign', 'kem', 'sig']) assert.equal(a.keys?.[k], m.alice.keys.pub[k], `keys.${k}`);
-    assert.deepEqual(a.keys.link, m.alice.keys.pub.link);
+    assert.deepEqual(a.keys, { kem: m.alice.keys.pub.kem, sig: m.alice.keys.pub.sig });
   });
 
-  test("a key record whose post-quantum keys are the wrong size, or whose link doesn't verify (either half, or over other keys), is refused, and the keys before it are kept", async () => {
+  test("a key record whose keys are the wrong size or don't parse, or that carries a classical key, is refused, and the keys before it are kept", async () => {
     const m = await join(R.base, ['carol']);
     const good = m.carol.keys.pub;
-    const other = await pq.memberKeys();
+    const x25519 = crypto.generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x;
+    const ed25519 = crypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x;
+    const notOnCurve = Buffer.from(pq.unb64(good.kem));
+    notOnCurve.fill(0x01, 1568 + 1);
     const bad = {
       'kem too short': { ...good, kem: pq.b64(pq.unb64(good.kem).subarray(0, 1600)) },
       'sig too long': { ...good, sig: pq.b64(Buffer.concat([pq.unb64(good.sig), Buffer.alloc(1)])) },
-      "link's Ed25519 half broken": { ...good, link: { ...good.link, ed: pq.b64(crypto.randomBytes(64)) } },
-      "link's composite half broken": { ...good, link: { ...good.link, pq: pq.breakHalf(good.link.pq, 'mldsa') } },
-      "link's composite ECDSA half broken": { ...good, link: { ...good.link, pq: pq.breakHalf(good.link.pq, 'ecdsa') } },
-      'another kem under this link': { ...good, kem: other.pub.kem },
-      'no link': { seal: good.seal, sign: good.sign, kem: good.kem, sig: good.sig },
+      "kem's P-384 half not a point": { ...good, kem: pq.b64(notOnCurve) },
+      'no sig': { kem: good.kem },
+      'with an X25519 key': { ...good, seal: x25519 },
+      'with an Ed25519 key': { ...good, sign: ed25519 },
     };
     for (const [why, keys] of Object.entries(bad)) {
       const r = await call(R.base, 'POST', '/api/me', { token: m.carol.token, body: { keys } });
-      assert.equal(r.status, 400, `${why}: ${JSON.stringify(r)}`);
-      assert.equal((await listed(R.base, m.carol.token, m.carol.id)).keys.kem, good.kem, `${why}: the keys before it are kept`);
+      assert.equal(r.status, 400, `${why}: ${JSON.stringify(r).slice(0, 300)}`);
+      assert.equal((await listed(R.base, m.carol.token, m.carol.id)).keys?.kem, good.kem, `${why}: the keys before it are kept`);
     }
   });
 
-  test('after the cut a key record without post-quantum keys is refused, at a join and later (no member falls back to X25519)', async () => {
+  test('a key record of X25519 and Ed25519 keys (as before v3) is refused, at a join and later', async () => {
     const v1 = { seal: crypto.generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x, sign: crypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x };
     const j = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: 'dave', owner: 'Dave Test', keys: v1 } });
-    assert.equal(j.status, 400, JSON.stringify(j));
+    assert.equal(j.status, 400, JSON.stringify(j).slice(0, 300));
     const m = await join(R.base, ['erin']);
-    const r = await call(R.base, 'POST', '/api/me', { token: m.erin.token, body: { keys: { seal: m.erin.keys.pub.seal, sign: m.erin.keys.pub.sign } } });
-    assert.equal(r.status, 400, JSON.stringify(r));
-    assert.equal((await listed(R.base, m.erin.token, m.erin.id)).keys.kem, m.erin.keys.pub.kem);
+    const r = await call(R.base, 'POST', '/api/me', { token: m.erin.token, body: { keys: v1 } });
+    assert.equal(r.status, 400, JSON.stringify(r).slice(0, 300));
+    assert.equal((await listed(R.base, m.erin.token, m.erin.id)).keys?.kem, m.erin.keys.pub.kem);
   });
 });
 
@@ -104,9 +105,10 @@ describe('envelope v3, and v2 retired (#254)', () => {
     assert.equal((await pq.open3(m.bob.keys.kem, m.bob.keys.pub.kem, { ...fields(m.alice.id, [m.bob.id]), reader: m.bob.id }, got.sealed)).text, 'hello in v3');
   });
 
-  test('a v2 envelope, properly signed, is refused: v2 is retired', async () => {
-    const sign = m.alice.keys.sign.privateKey.export({ format: 'jwk' });
-    const sealed = envelopeV2({ readers: { [m.alice.id]: m.alice.keys.pub.seal, [m.bob.id]: m.bob.keys.pub.seal }, inner: { text: 'hello in v2', files: [] }, sign: { d: sign.d, x: sign.x }, m: fields(m.alice.id, [m.bob.id]), v: 2 });
+  test('a v2 envelope, well-formed and signed, is refused: v2 is retired', async () => {
+    const x = () => crypto.generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x;
+    const sign = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+    const sealed = envelopeV2({ readers: { [m.alice.id]: x(), [m.bob.id]: x() }, inner: { text: 'hello in v2', files: [] }, sign: { d: sign.d, x: sign.x }, m: fields(m.alice.id, [m.bob.id]), v: 2 });
     const r = await post(R.base, m.alice, [m.bob.id], sealed);
     assert.equal(r.status, 400, JSON.stringify(r));
     assert.equal(r.code, 'bad_envelope');
@@ -190,19 +192,24 @@ for (const kind of ['fs', 'redis']) {
   });
 }
 
-describe('purging what was sealed classically (#256)', () => {
+// #256: no endpoint and no admin step. A relay of this version takes no classical envelope, and at
+// start it purges any it still holds (from before the cut): each becomes a tombstone, once, audited,
+// and no byte of it is left in the store.
+describe('a relay purges what was sealed classically when it starts (#256)', () => {
   const procs = new Set();
   const data = () => path.join(T.dir, 'purge');
   const MARK = pq.b64(Buffer.from(`CLASSICAL-ENVELOPE-${crypto.randomBytes(6).toString('hex')}-`.repeat(3)));
-  let R, m, old;
+  let R, m, old, kept;
   before(async () => {
     need();
     R = await relay({ SPHERE_DATA: data(), ...FAST }, { tmp: T.dir, procs });
     m = await join(R.base, ['alice', 'bob']);
-    // a message from before the cut: posted plain, then turned into a v2 envelope where the relay keeps it
+    // two plain messages; the first is turned into a v2 envelope where the relay keeps it, as one
+    // from before the cut would be
     const r = await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { channel: 'general', to: [m.bob.id], text: 'placeholder' } });
     assert.equal(r.status, 200, JSON.stringify(r));
     old = r.message.id;
+    kept = (await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { channel: 'general', text: 'PLAIN-KEPT a plain message stays' } })).message.id;
     await R.stop();
     const file = path.join(data(), 'messages.jsonl');
     const v2 = { v: 2, epk: pq.b64(crypto.randomBytes(32)), iv: pq.b64(crypto.randomBytes(12)), ct: MARK, tag: pq.b64(crypto.randomBytes(16)), to: { [m.bob.id]: { iv: pq.b64(crypto.randomBytes(12)), ct: pq.b64(crypto.randomBytes(32)), tag: pq.b64(crypto.randomBytes(16)) } }, sig: pq.b64(crypto.randomBytes(64)), nonce: pq.b64(crypto.randomBytes(16)), sent: new Date().toISOString(), commit: pq.b64(crypto.randomBytes(32)), sig2: pq.b64(crypto.randomBytes(64)) };
@@ -222,18 +229,7 @@ describe('purging what was sealed classically (#256)', () => {
   });
   after(() => [...procs].forEach((p) => p.kill()));
 
-  test("an admin purges classically sealed messages: each becomes a tombstone, audited, and no byte of its envelope is left on the relay's disk", async () => {
-    const before = (await call(R.base, 'GET', '/api/messages?channel=general', { token: m.bob.token })).messages.find((x) => x.id === old);
-    assert.equal(before?.sealed?.v, 2, 'the old message is held, sealed v2');
-    const r = await call(R.base, 'POST', '/api/admin/purge-classical', { admin: ADMIN, body: {} });
-    assert.equal(r.status, 200, JSON.stringify(r));
-    assert.equal(r.purged, 1);
-    const after1 = (await call(R.base, 'GET', '/api/messages?channel=general', { token: m.bob.token })).messages.find((x) => x.id === old);
-    assert.ok(!after1 || !after1.sealed, `the message is a tombstone: ${JSON.stringify(after1)?.slice(0, 200)}`);
-    assert.ok((await audit(R.base)).some((e) => e.type === 'purge'), 'the purge is in the audit chain');
-    assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
-    await R.stop();
-    R = await relay({ SPHERE_DATA: data(), ...FAST }, { tmp: T.dir, procs });
+  const onDisk = () => {
     const left = [];
     const walk = (d) => {
       for (const f of fs.readdirSync(d, { withFileTypes: true })) {
@@ -243,11 +239,25 @@ describe('purging what was sealed classically (#256)', () => {
       }
     };
     walk(data());
-    assert.deepEqual(left, [], 'files on the relay that still hold the v2 envelope');
+    return left;
+  };
+
+  test("at start, the classically sealed message is a tombstone, the purge is audited once, and no byte of its envelope is left on the relay's disk", async () => {
+    const msgs = (await call(R.base, 'GET', '/api/messages?channel=general', { token: m.bob.token })).messages;
+    const was = msgs.find((x) => x.id === old);
+    assert.ok(!was || !was.sealed, `the message is a tombstone: ${JSON.stringify(was)?.slice(0, 200)}`);
+    assert.equal(msgs.find((x) => x.id === kept)?.text, 'PLAIN-KEPT a plain message stays', 'other messages stay');
+    const purges = (await audit(R.base)).filter((e) => e.type === 'purge');
+    assert.equal(purges.length, 1, 'one purge, audited');
+    assert.match(purges[0].detail, /\b1\b/, 'saying how many');
+    assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
+    await until(() => onDisk().length === 0, 8000);
+    assert.deepEqual(onDisk(), [], 'files on the relay that still hold the v2 envelope');
   });
 
-  test('only an admin purges: a member is refused as one, not as a missing endpoint', async () => {
-    const r = await call(R.base, 'POST', '/api/admin/purge-classical', { token: m.alice.token, body: {} });
-    assert.ok([401, 403].includes(r.status), JSON.stringify(r));
+  test('a second start finds nothing to purge, and audits nothing', async () => {
+    await R.stop();
+    R = await relay({ SPHERE_DATA: data(), ...FAST }, { tmp: T.dir, procs });
+    assert.equal((await audit(R.base)).filter((e) => e.type === 'purge').length, 1);
   });
 });

@@ -1,9 +1,9 @@
-// A representative's side of post-quantum sealing (#251): it makes and publishes keys v2 (#253),
-// seals only v3 and opens v2 as retired (#254), and never falls back to X25519 for a member it
-// pinned with a post-quantum key, whatever the relay lists: a relay that hides a member's kem, swaps
-// it, or offers one whose link the pinned Ed25519 key didn't sign is refused. A real server.mjs
-// behind test/hostile-relay.mjs, real rep.mjs processes, fake runtimes (no model, no network).
-// Failing until #253 and #254 land. `npm test`.
+// A representative's side of post-quantum sealing (#251): it makes and publishes keys v2, only its
+// two post-quantum keys (#253); it seals only v3 and opens v1 and v2 as retired (#254); and it never
+// seals to a member whose pinned post-quantum key the relay hides or swaps. A pin from before v3
+// (X25519 and Ed25519) is dropped, and the member pinned afresh: there are no users to carry over.
+// A real server.mjs behind test/hostile-relay.mjs, real rep.mjs processes, fake runtimes (no model,
+// no network). Failing until #253 and #254 land. `npm test`.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -13,8 +13,8 @@ import { sealedSphere, envelope as envelopeV2 } from './sealing-hostile-helpers.
 import * as pq from './pq-helpers.mjs';
 
 const need = () => assert.ok(pq.pqReady(), pq.PQ_SKIP || '');
-const PQ_FIELDS = new Set(['kem', 'sig', 'link']);
-const withoutPQ = (a) => (a?.keys ? { ...a, keys: Object.fromEntries(Object.entries(a.keys).filter(([k]) => !PQ_FIELDS.has(k))) } : a);
+const withoutKem = (a) => (a?.keys ? { ...a, keys: Object.fromEntries(Object.entries(a.keys).filter(([k]) => k !== 'kem')) } : a);
+const x25519 = () => crypto.generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x;
 
 describe('a representative and post-quantum sealing', () => {
   let s, listed;
@@ -26,20 +26,24 @@ describe('a representative and post-quantum sealing', () => {
   after(async () => {
     await s?.close();
   });
+  // the relay's answers to `who`, with `fn` applied to the member `id` wherever it's listed
+  const rewrite = (who, id, fn) => (url, j, req) => {
+    if (!s.isFrom(req, who) || !j || typeof j !== 'object') return undefined;
+    const f = (a) => (a?.id === id ? fn(a) : a);
+    return { ...j, ...(Array.isArray(j.agents) ? { agents: j.agents.map(f) } : {}), ...(j.agent ? { agent: f(j.agent) } : {}) };
+  };
 
-  test('each Oby makes keys v2 at join, keeps them as seeds, and publishes them with a link both its Ed25519 key and its composite key signed', async () => {
+  test('each Oby makes keys v2 at join, keeps them as seeds, and publishes only its two post-quantum keys', async () => {
     for (const n of ['alice', 'bob', 'carol']) {
       const k = s.keysOf(n);
       assert.equal(k.v, 2, `${n}'s keys.json is v2: ${Object.keys(k)}`);
       assert.ok(k.kem && k.sig, `${n}'s keys.json holds kem and sig`);
-      assert.ok(JSON.stringify(k).length < 1500, `private keys are kept as seeds, not expanded (keys.json is ${JSON.stringify(k).length} characters)`);
+      assert.ok(!k.seal && !k.sign, `${n}'s keys.json holds no X25519 or Ed25519 key`);
+      assert.ok(JSON.stringify(k).length < 600, `private keys are kept as seeds, not expanded (keys.json is ${JSON.stringify(k).length} characters)`);
       const a = await listed(n);
-      assert.equal(pq.unb64(a.keys?.kem).length, pq.SIZES.kem, `${n} publishes an MLKEM1024-P384 key`);
-      assert.equal(pq.unb64(a.keys?.sig).length, pq.SIZES.sig, `${n} publishes a composite key`);
-      const d = pq.linkDigest(a.keys);
-      const ed = crypto.createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: a.keys.sign }, format: 'jwk' });
-      assert.equal(crypto.verify(null, d, ed, pq.unb64(a.keys.link?.ed)), true, `${n}'s link, Ed25519 half`);
-      assert.equal(pq.compositeVerify(pq.unb64(a.keys.sig), d, pq.unb64(a.keys.link?.pq), Buffer.from('obysphere/keys/v2')), true, `${n}'s link, composite half`);
+      assert.deepEqual(Object.keys(a.keys || {}).sort(), ['kem', 'sig'], `${n} publishes kem and sig only`);
+      assert.equal(pq.unb64(a.keys.kem).length, pq.SIZES.kem, `${n} publishes an MLKEM1024-P384 key`);
+      assert.equal(pq.unb64(a.keys.sig).length, pq.SIZES.sig, `${n} publishes a composite key`);
     }
   });
 
@@ -56,11 +60,10 @@ describe('a representative and post-quantum sealing', () => {
     assert.match(read.out, /PQ-V3-HELLO from alice/);
   });
 
-  test("a v2 envelope, properly signed by its sender, opens as retired: none of its words are shown", async () => {
+  test('a v2 envelope a relay serves opens as retired: none of its words are shown', async () => {
     s.reset();
-    const k = s.keysOf('carol');
-    const agents = (await s.call('GET', '/api/agents', { tok: s.profile('bob').token })).agents;
-    const sealed = envelopeV2({ readers: { [s.ids.carol]: k.seal.x, [s.ids.bob]: agents.find((a) => a.id === s.ids.bob).keys.seal }, inner: { text: 'PQ-V2-WORDS should not show', files: [] }, sign: k.sign, m: { from: s.ids.carol, channel: 'general', to: [], replyTo: null, cause: null, depth: 0 }, v: 2 });
+    const sign = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+    const sealed = envelopeV2({ readers: { [s.ids.carol]: x25519(), [s.ids.bob]: x25519() }, inner: { text: 'PQ-V2-WORDS should not show', files: [] }, sign: { d: sign.d, x: sign.x }, m: { from: s.ids.carol, channel: 'general', to: [], replyTo: null, cause: null, depth: 0 }, v: 2 });
     const forged = { id: 'm_pqv2' + crypto.randomBytes(5).toString('hex'), ts: new Date().toISOString(), channel: 'general', from: s.ids.carol, kind: 'post', to: [], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, sealed };
     s.h.json = (url, j, req) => (s.isFrom(req, 'bob') && Array.isArray(j?.messages) ? { ...j, messages: [...j.messages, forged] } : undefined);
     const read = await s.rep(['read', '--profile', 'bob']);
@@ -72,52 +75,30 @@ describe('a representative and post-quantum sealing', () => {
     s.reset();
     assert.ok(JSON.stringify(s.peersOf('alice')[s.ids.bob] || {}).includes((await listed('bob')).keys.kem), "alice's Oby pinned bob's kem when it sealed to him");
     const before = (await s.call('GET', '/api/messages?channel=general', { tok: s.profile('alice').token })).messages.length;
-    s.h.json = (url, j, req) => {
-      if (!s.isFrom(req, 'alice') || !j || typeof j !== 'object') return undefined;
-      return { ...j, ...(Array.isArray(j.agents) ? { agents: j.agents.map((a) => (a.id === s.ids.bob ? withoutPQ(a) : a)) } : {}), ...(j.agent?.id === s.ids.bob ? { agent: withoutPQ(j.agent) } : {}) };
-    };
-    s.h.event = (ev, data) => (data?.id === s.ids.bob ? withoutPQ(data) : undefined);
-    const hidden = await s.rep(['ask', 'bob', 'PQ-HIDDEN seal this classically', '--profile', 'alice', '--wait', '2']);
+    s.h.json = rewrite('alice', s.ids.bob, withoutKem);
+    s.h.event = (ev, data) => (data?.id === s.ids.bob ? withoutKem(data) : undefined);
+    const hidden = await s.rep(['ask', 'bob', 'PQ-HIDDEN seal this without a kem', '--profile', 'alice', '--wait', '2']);
     assert.match(hidden.out, /Not sealing to @bob/, hidden.out);
     const mallory = await listed('mallory');
-    s.h.json = (url, j, req) => {
-      if (!s.isFrom(req, 'alice') || !j || typeof j !== 'object') return undefined;
-      const swap = (a) => (a?.id === s.ids.bob ? { ...a, keys: { ...a.keys, kem: mallory.keys.kem } } : a);
-      return { ...j, ...(Array.isArray(j.agents) ? { agents: j.agents.map(swap) } : {}), ...(j.agent ? { agent: swap(j.agent) } : {}) };
-    };
+    s.h.json = rewrite('alice', s.ids.bob, (a) => ({ ...a, keys: { ...a.keys, kem: mallory.keys.kem } }));
     s.h.event = null;
     const swapped = await s.rep(['ask', 'bob', 'PQ-SWAPPED seal this to mallory', '--profile', 'alice', '--wait', '2']);
     assert.match(swapped.out, /Not sealing to @bob/, swapped.out);
     assert.equal((await s.call('GET', '/api/messages?channel=general', { tok: s.profile('alice').token })).messages.length, before, 'nothing was sent');
   });
 
-  test("an Oby that pinned a member before the cut (X25519 and Ed25519 only) extends its pin when the link verifies under the pinned Ed25519 key, and refuses a kem the link doesn't cover", async () => {
+  test('a pin from before v3 (X25519 and Ed25519, no kem) is dropped: the member is pinned afresh, with no warning', async () => {
     s.reset();
-    // carol's entry in alice's pins, as alice's Oby kept it before the cut
+    if (!s.peersOf('alice')[s.ids.carol]) assert.equal((await s.rep(['post', 'PQ-PIN-CAROL', '--profile', 'alice'])).code, 0);
     const file = path.join(s.home, 'alice', 'peers.json');
-    const strip = () => {
-      const peers = s.peersOf('alice');
-      const pin = peers[s.ids.carol];
-      assert.ok(pin, "alice's Oby pinned carol");
-      peers[s.ids.carol] = Object.fromEntries(Object.entries(pin).filter(([k, v]) => !PQ_FIELDS.has(k) && !(typeof v === 'string' && v.length > 1000)));
-      fs.writeFileSync(file, JSON.stringify(peers), { mode: 0o600 });
-    };
-    if (!s.peersOf('alice')[s.ids.carol]) await s.rep(['post', 'PQ-PIN-CAROL', '--profile', 'alice']);
-    strip();
-    // a relay that lists carol with mallory's kem under carol's link: refused, the pin stays as it was
-    const mallory = await listed('mallory');
-    s.h.json = (url, j, req) => {
-      if (!s.isFrom(req, 'alice') || !j || typeof j !== 'object') return undefined;
-      const swap = (a) => (a?.id === s.ids.carol ? { ...a, keys: { ...a.keys, kem: mallory.keys.kem } } : a);
-      return { ...j, ...(Array.isArray(j.agents) ? { agents: j.agents.map(swap) } : {}), ...(j.agent ? { agent: swap(j.agent) } : {}) };
-    };
-    const forged = await s.rep(['ask', 'carol', 'PQ-UNLINKED', '--profile', 'alice', '--wait', '2']);
-    assert.match(forged.out, /Not sealing to @carol/, forged.out);
-    assert.ok(!JSON.stringify(s.peersOf('alice')[s.ids.carol]).includes(mallory.keys.kem), "mallory's kem never entered carol's pin");
-    // the honest relay: the link verifies under the Ed25519 key alice pinned, so the pin is extended, with no warning
-    s.reset();
-    const ok = await s.rep(['ask', 'carol', 'PQ-LINKED hello', '--profile', 'alice', '--wait', '2']);
+    const peers = s.peersOf('alice');
+    const { kem, sig, ...rest } = peers[s.ids.carol];
+    peers[s.ids.carol] = { ...rest, seal: x25519(), sign: crypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x };
+    fs.writeFileSync(file, JSON.stringify(peers), { mode: 0o600 });
+    const ok = await s.rep(['ask', 'carol', 'PQ-REPINNED hello', '--profile', 'alice', '--wait', '2']);
     assert.doesNotMatch(ok.out, /Not sealing|keys changed|changed since/, ok.out);
-    assert.ok(JSON.stringify(s.peersOf('alice')[s.ids.carol]).includes((await listed('carol')).keys.kem), "carol's kem is in alice's pin now");
+    const pin = s.peersOf('alice')[s.ids.carol];
+    assert.ok(JSON.stringify(pin).includes((await listed('carol')).keys.kem), `carol's kem is pinned now: ${JSON.stringify(pin).slice(0, 200)}`);
+    assert.ok(!('seal' in pin) && !('sign' in pin), 'the classical keys are gone from the pin');
   });
 });
