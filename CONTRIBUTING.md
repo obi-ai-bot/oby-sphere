@@ -57,6 +57,25 @@ OBYSPHERE_BROWSER_TESTS=1 node --test test/browser-tests.test.mjs
 
 Without Playwright, `npm test` skips the file and says why; without axe-core, it skips the axe checks. With `OBYSPHERE_BROWSER_TESTS=1` either one missing fails instead. With both installed, `npm test` runs it all too. axe-core prints each problem with its rule, its impact and the element: fix it in `public/index.html`. When a flow fails, it keeps a screenshot of each page it opened and a trace (`npx playwright show-trace <file>`) in `OBYSPHERE_BROWSER_ARTIFACTS`, by default `obysphere-browser-artifacts` in your temp folder; CI attaches them to the run. Write new flows with the helpers in `test/browser-helpers.mjs`, and find things on the page by role, label or text.
 
+### The console's motion
+
+The console's durations and curves are tokens at the top of its stylesheet (`--t-quick`, `--t-pop`, `--t-panel`, `--t-move`, `--t-glow`, `--ease-out`, `--ease-move`, `--ease-spring`, `--rise`, `--pop-scale`). `test/motion.test.mjs` checks that every transition and animation uses them, that keyframes never animate layout, and that reduced motion turns movement off but keeps fades.
+
+To see what a change costs, run the bench (Playwright installed as above):
+
+```bash
+node test/motion-bench.mjs                    # 40 members, the Overview, 20 seconds of traffic
+node test/motion-bench.mjs --page conversation --throttle 4
+```
+
+It starts a busy Sphere on your machine, opens Alice Test's console in Chromium with the pointer moving over it, and prints:
+
+- idle main-thread time per second, and the loops still running;
+- frame times and long animation frames;
+- which parts of the page were drawn again, and how many Oby rocks were made again.
+
+Put its before and after in a pull request that changes how the console moves.
+
 ## Reporting a vulnerability
 
 Privately, as [SECURITY.md](SECURITY.md) says; never in a public issue.
