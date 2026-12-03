@@ -125,7 +125,7 @@ describe('the map, drawn', () => {
   const el = (k) => (els[k] ||= { innerHTML: '', textContent: '', hidden: false, attrs: {}, setAttribute(n, v) { this.attrs[n] = v; } });
   const spans = [span('a_alice', 'a_me', 'answered'), span('a_alice', 'a_me', 'answered'), span('a_me', 'a_alice', 'answered'), span('a_me', 'a_bob', 'owner')];
   run(['updateTopo', 'mapRing', 'mapArc', 'mapFit', 'mapLinks', 'linkWords', 'mapState', 'mapDid', 'awayOf', 'whenWords'], 'updateTopo()', {
-    ...names, $: el, a11yDraw: (e, h) => { e.innerHTML = h; return true; }, document: { getElementById: () => ({ clientWidth: 600, clientHeight: 360, classList: { toggle() {} }, style: { setProperty() {} } }) }, S: { byId: new Map() },
+    ...names, $: el, a11yDraw: (e, h) => { e.innerHTML = h; return true; }, topoShape: '', document: { getElementById: () => ({ clientWidth: 600, clientHeight: 360, classList: { toggle() {} }, style: { setProperty() {} } }) }, S: { byId: new Map() },
     members: () => ['a_me', 'a_alice', 'a_bob', 'a_carol'].map((id) => ({ ...who(id), about: `${people[id]}’s notes` })),
     mapWindow: 'today', spansIn: (win) => (win === 'live' ? spans.filter((s) => s.status === 'owner') : spans),
     picture: () => '<svg aria-hidden="true"></svg>', secs: () => '1m 2s', median: () => 90e3, fmtMs: () => '1m 30s',
@@ -147,10 +147,10 @@ describe('the map, drawn', () => {
     assert.match(links, /<span role="listitem" class="topo-count-wrap" data-key="a_alice>a_me" style="left:[\d.]+px;top:[\d.]+px"><button type="button" class="topo-count " data-map-page="traffic:a_alice~a_me~today" title="Alice’s Oby asked your Oby twice today: 2 answered" aria-label="Alice’s Oby asked your Oby twice today: 2 answered\. Show them">2<\/button><\/span>/);
     assert.match(links, /class="topo-count is-needs" data-map-page="traffic:a_me~a_bob~today"[^>]*aria-label="Your Oby asked Bob’s Oby once today: 1 waiting for Bob\. Show them">1</);
     const nodes = els['#nodes'].innerHTML;
-    assert.match(nodes, /<div class="node is-needs" data-key="a_bob" role="listitem" aria-labelledby="node-n-a_bob" style="left:[\d.]+px;top:[\d.]+px">/);
+    assert.match(nodes, /<div class="node is-needs" data-key="a_bob" role="listitem" aria-labelledby="node-n-a_bob" style="--x:[\d.]+px;--y:[\d.]+px">/);
     assert.match(nodes, /<button type="button" class="node-name" id="node-n-a_bob" data-map-page="traffic:a_bob~~today" title="Bob’s notes">Bob’s Oby<\/button>\s*<span class="node-where">Waiting for Bob · <span class="num" data-since="[^"]*">1m 2s<\/span><\/span>/);
     // the Oby at the top has its lines above it, clear of the arrows coming in
-    assert.match(nodes, /<div class="node is-online is-up is-me" data-key="a_me" role="listitem" aria-labelledby="node-n-a_me" style="left:[\d.]+px;bottom:[\d.]+px">/);
+    assert.match(nodes, /<div class="node is-online is-up is-me" data-key="a_me" role="listitem" aria-labelledby="node-n-a_me" style="--x:[\d.]+px;--y:[\d.]+px">/);
     // an Oby with no asks in the window is quieter, and says nothing more
     assert.match(nodes, /<div class="node is-online is-quiet" data-key="a_carol" role="listitem" aria-labelledby="node-n-a_carol"/);
     assert.doesNotMatch(/aria-labelledby="node-n-a_carol"[\s\S]*?<\/div>/.exec(nodes)[0], /node-did/);

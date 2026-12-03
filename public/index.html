@@ -413,7 +413,7 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
    someone, or went wrong); the numbers and names are buttons that open those asks in Traffic */
 .topo { position: relative; height: 360px; }
 .topo svg.edges { position: absolute; inset: 0; width: 100%; height: 100%; }
-.topo .link { fill: none; stroke: rgb(var(--fg) / 0.3); transition: stroke var(--fade); }
+.topo .link { fill: none; stroke: rgb(var(--fg) / 0.3); transition: stroke var(--fade), opacity var(--t-panel) var(--ease-out); }
 .topo .link.is-busy { stroke: rgb(var(--fg) / 0.6); stroke-dasharray: 3 5; animation: flow 0.9s linear infinite; }
 .topo .link.is-needs { stroke: var(--needs); }
 .topo-head path { fill: rgb(var(--fg) / 0.3); }
@@ -429,7 +429,18 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .topo-key { position: absolute; left: 14px; right: 14px; bottom: 8px; margin: 0; color: var(--muted); font-size: 11px; line-height: 14px; }
 .topo-key .key-needs { color: var(--needs); }
 .panel-head .ctl-seg.is-sm [role="radio"] { min-height: 24px; padding: 0 9px; font-size: 12px; }
-.node { position: absolute; width: 150px; margin-left: -75px; display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; cursor: default; }
+.node { position: absolute; left: 0; top: 0; translate: var(--x, 0) var(--y, 0); width: 150px; margin-left: -75px; display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; cursor: default; transition: translate var(--t-move) var(--ease-move), transform var(--t-move) var(--ease-move), opacity var(--t-panel) var(--ease-out), scale var(--t-spring) var(--ease-spring); }
+/* lines above its rock: anchored by its bottom */
+.node.is-up { transform: translateY(-100%); }
+/* an Oby arriving on the map fades and grows in (from 91%; with reduced motion, from where it is); one leaving fades out (leave()) */
+@starting-style { #nodes[data-arrive] > .node { opacity: 0; scale: calc(1 - (1 - var(--pop-scale)) * 3); } }
+/* the ring changing: the rocks glide, and the arrows and counts, already drawn for where they're going, step aside meanwhile */
+.topo :is(.edges, .topo-links) { transition: opacity var(--t-quick) var(--ease-out); }
+.topo.is-moving :is(.edges, .topo-links) { opacity: 0; }
+#topo-links[data-arrive] > .topo-count-wrap { transition: opacity var(--t-panel) var(--ease-out); }
+@starting-style { #edges[data-arrive] .link, #topo-links[data-arrive] > .topo-count-wrap { opacity: 0; } }
+/* out of sight (scrolled away), the map's loops wait */
+.topo.is-away, .topo.is-away * { animation-play-state: paused !important; }
 .node .pic { position: relative; border-radius: 50%; }
 .node.is-working .pic::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; box-shadow: 0 0 0 1.5px rgb(var(--fg) / 0.6); animation: ring 1.6s ease-in-out infinite; }
 @keyframes ring { 0%, 100% { opacity: 0.15; transform: scale(0.96); } 50% { opacity: 1; transform: scale(1.04); } }
@@ -443,7 +454,7 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .node.is-needs .node-where { color: var(--needs); }
 .topo.is-crowded .node-name, .topo.is-crowded .node-where, .topo.is-crowded .node-did { max-width: var(--name-w, 150px); }
 .topo.is-crowded .node:not(:hover, :focus-within) :is(.node-where, .node-did) { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-.topo.is-crowded .node.is-quiet:not(.is-me, :hover, :focus-within) .node-name { opacity: 0; }
+.topo.is-crowded .node:is(.is-quiet, .is-hushed):not(.is-me, :hover, :focus-within) .node-name { opacity: 0; }
 .topo.is-crowded .node.is-me .node-name { max-width: 150px; } /* Your Oby, whole */
 .topo.is-crowded .node:is(:hover, :focus-within) { z-index: 3; }
 .topo.is-crowded .node:is(:hover, :focus-within) :is(.node-name, .node-where, .node-did) { max-width: 150px; padding: 0 4px; border-radius: 4px; background: var(--bg); }
@@ -2810,7 +2821,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     return `Answered ${done.length} of ${to.length}${ms ? ` · ${fmtMs(ms)}` : ''}`;
   }
 
-  let topoPos = new Map();
+  let topoPos = new Map(), topoShape = '', topoMoving = 0;
   // n points evenly along an ellipse, the first at the top (two: left and right). Even by length,
   // not by angle: by angle, a flat ellipse packs its sides, and neighbours there end up too close
   // for an arrow between them.
@@ -2857,12 +2868,19 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   }
   function buildTopo() {
     const t = $('#topo');
-    t.innerHTML = `<svg class="edges" id="edges" aria-hidden="true"></svg><div id="topo-links" class="topo-links" role="list"></div><div id="nodes" role="list" aria-label="Obys"></div><p class="topo-empty" id="topo-empty" hidden></p><p class="topo-key" id="topo-key"></p>`;
+    t.innerHTML = `<svg class="edges" id="edges" aria-hidden="true" data-leave></svg><div id="topo-links" class="topo-links" role="list" data-leave></div><div id="nodes" role="list" aria-label="Obys" data-leave></div><p class="topo-empty" id="topo-empty" hidden></p><p class="topo-key" id="topo-key"></p>`;
     t.addEventListener('click', (e) => {
       const b = e.target.closest('[data-map-page]');
       if (b) setPage(b.dataset.mapPage);
     });
+    topoShape = '';
     updateTopo();
+    // drawn as it is when you open the page; from the next frame on, an Oby or an arrow that arrives fades in
+    requestAnimationFrame(() => t.querySelectorAll('[data-leave]').forEach((x) => x.setAttribute('data-arrive', '')));
+    // its size changes with the window and the side panel: drawn again, at most once a frame
+    try { new ResizeObserver(() => topoSoon()).observe(t); } catch {}
+    // out of sight, its loops (the working ring, the busy arrows' dashes, the shimmer) wait
+    try { new IntersectionObserver(([e]) => t.classList.toggle('is-away', !e.isIntersecting)).observe(t); } catch {}
   }
   // where the window's choice lives: the panel's head
   function mapHead() {
@@ -2888,6 +2906,15 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     // the window keeps its name for then too
     const { rock, crowded, nameW } = mapFit(ring);
     topoR = rock / 2 + 4;
+    // the ring changed (an Oby joined or left, the map's size changed): the rocks glide to their new
+    // places, and the arrows and their counts, drawn where the rocks are going, fade out and back in
+    const shape = `${n}:${Math.round(w)}:${Math.round(h)}`;
+    if (topoShape && shape !== topoShape && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      t.classList.add('is-moving');
+      clearTimeout(topoMoving);
+      topoMoving = setTimeout(() => t.classList.remove('is-moving'), motionMs('--t-move'));
+    }
+    topoShape = shape;
     t.classList.toggle('is-crowded', crowded);
     t.style.setProperty('--name-w', `${nameW}px`);
     const win = mapWindow;
@@ -2911,6 +2938,22 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     a11yDraw(box, arcs
       .map((a) => { const words = linkWords(a.l, win); return `<span role="listitem" class="topo-count-wrap" data-key="${esc(a.l.from)}>${esc(a.l.to)}" style="left:${a.mid.x.toFixed(1)}px;top:${a.mid.y.toFixed(1)}px"><button type="button" class="topo-count ${a.cls}" data-map-page="traffic:${esc(a.l.from)}~${esc(a.l.to)}~${esc(win)}" title="${esc(words)}" aria-label="${esc(words)}. Show them">${a.l.n}</button></span>`; })
       .join(''));
+    // a crowded ring: a name that would lie over one already placed waits for hover or focus (Your
+    // Oby's goes first, then those waiting on someone or working, then the rest), and so does one under an
+    // arrow's count; a quiet one is already
+    const hushed = new Set();
+    if (crowded) {
+      const rank = (a) => (isMe(a) ? 0 : ['needs', 'working'].includes(mapState(a, open).st) ? 1 : 2);
+      const boxes = arcs.map((x) => ({ l: x.mid.x - 14, r: x.mid.x + 14, t: x.mid.y - 11, b: x.mid.y + 11 })); // the arrows' counts first: they stay
+      for (const a of [...list].sort((x, y) => rank(x) - rank(y))) {
+        if (!isMe(a) && win !== 'live' && n > 1 && !mapDid(a, spans, win)) continue;
+        const p = topoPos.get(a.id), wd = Math.min(isMe(a) ? 150 : nameW, (isMe(a) ? obyOf(a) : label(a)).length * 6.6 + 8);
+        const top = n > 2 && p.y < cy - 1 ? p.y - rock / 2 - 22 : p.y + rock / 2 + 4;
+        const box = { l: p.x - wd / 2, r: p.x + wd / 2, t: top, b: top + 18 };
+        if (!isMe(a) && boxes.some((o) => box.l < o.r && box.r > o.l && box.t < o.b && box.b > o.t)) hushed.add(a.id);
+        else boxes.push(box);
+      }
+    }
     a11yDraw($('#nodes'), list
       .map((a) => {
         const p = topoPos.get(a.id);
@@ -2919,9 +2962,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         const quiet = win !== 'live' && n > 1 && !did;
         const since = st.since ? ` · <span class="num" data-since="${esc(st.since)}">${secs(st.since)}</span>` : '';
         const up = n > 2 && p.y < cy - 1;
-        const at = up ? `bottom:${(h - p.y - rock / 2).toFixed(1)}px` : `top:${(p.y - rock / 2).toFixed(1)}px`;
+        // where it is: translate (a new place is a glide, on the compositor), its rock's top (or its bottom, when its lines go above it)
+        const at = `--x:${p.x.toFixed(1)}px;--y:${(up ? p.y + rock / 2 : p.y - rock / 2).toFixed(1)}px`;
         // named by its Oby's name (a button that opens its asks), with what it's about as its description
-        return `<div class="node is-${st.st}${quiet ? ' is-quiet' : ''}${up ? ' is-up' : ''}${isMe(a) ? ' is-me' : ''}" data-key="${esc(a.id)}" role="listitem" aria-labelledby="node-n-${esc(a.id)}" style="left:${p.x.toFixed(1)}px;${at}">
+        return `<div class="node is-${st.st}${quiet ? ' is-quiet' : ''}${hushed.has(a.id) ? ' is-hushed' : ''}${up ? ' is-up' : ''}${isMe(a) ? ' is-me' : ''}" data-key="${esc(a.id)}" role="listitem" aria-labelledby="node-n-${esc(a.id)}" style="${at}">
           <span class="pic">${picture(a, rock)}</span>
           <button type="button" class="node-name" id="node-n-${esc(a.id)}" data-map-page="traffic:${esc(a.id)}~~${esc(win)}" title="${esc(a.about || '')}"${crowded && !isMe(a) ? ` aria-label="${esc(obyOf(a))}"` : ''}>${esc(crowded && !isMe(a) ? label(a) : obyOf(a))}</button>
           <span class="node-where${st.st === 'working' ? ' sheen' : ''}">${esc(st.words)}${since}</span>
@@ -2949,12 +2993,14 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const to = toId ? topoPos.get(toId) : null;
     if (!from || !to || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const mid = mapArc(from, to, topoR).C; // along the arrow as it's drawn
-    const at = (k) => ({ left: `${(1 - k) ** 2 * from.x + 2 * (1 - k) * k * mid.x + k * k * to.x}px`, top: `${(1 - k) ** 2 * from.y + 2 * (1 - k) * k * mid.y + k * k * to.y}px` });
+    // a transform (the compositor moves it; left and top would lay the page out every frame): 16 points
+    // along the curve, quick at first and slowing as it arrives, and fading out at the end
+    const at = (k) => `translate(${((1 - k) ** 2 * from.x + 2 * (1 - k) * k * mid.x + k * k * to.x).toFixed(1)}px, ${((1 - k) ** 2 * from.y + 2 * (1 - k) * k * mid.y + k * k * to.y).toFixed(1)}px)`;
     const dot = document.createElement('div');
     dot.className = 'packet' + (m.kind === 'reply' ? ' is-reply' : '');
     t.append(dot);
-    const anim = dot.animate([0, 0.25, 0.5, 0.75, 1].map(at), { duration: 900, easing: 'cubic-bezier(0.22, 0.61, 0.36, 1)' });
-    anim.onfinish = () => dot.remove();
+    const frames = Array.from({ length: 17 }, (_, i) => ({ transform: at(1 - (1 - i / 16) ** 3), opacity: i === 16 ? 0 : 1 }));
+    dot.animate(frames, { duration: 900, easing: 'linear' }).finished.then(() => dot.remove(), () => dot.remove());
   }
 
   const TYPE_WORDS = { join: 'join', online: 'online', offline: 'offline', away: 'away', session: 'session', ask: 'ask', claim: 'claim', run: 'run', reply: 'reply', post: 'post', delete: 'delete', expire: 'expire', file: 'file', deny: 'deny', suspend: 'suspend', resume: 'resume', remove: 'remove', release: 'release', policy: 'policy', rotate: 'rotate', pause: 'pause', unpause: 'unpause', role: 'role', invite: 'invite' };
@@ -8840,6 +8886,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // over. An Oby rock that is the same rock (data-rock) isn't touched at all: its eyes keep looking
   // where they look, and its lit stone isn't drawn again. Nodes move with moveBefore where the
   // browser has it (focus and animations survive the move), else insertBefore.
+  // a motion token's duration in ms, as the stylesheet has it now (reduced motion's too)
+  const motionMs = (k) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(k)) || 0;
   const PATCH = document.createElement('template'), PATCH_SVG = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   const PATCH_KEYS = ['id', 'data-key', 'data-page', 'data-map-page', 'data-ch', 'data-live', 'data-member', 'data-pending', 'data-held'];
   function patch(el, html) {
@@ -8853,9 +8901,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   const otherRock = (a, b) => a.nodeType === 1 && a.classList.contains('rock') && a.getAttribute('data-rock') !== b.getAttribute?.('data-rock');
   function patchKids(to, from) {
     const keyed = new Map();
-    for (const c of to.children) { const k = patchKey(c); if (k) keyed.set(k, keyed.has(k) ? null : c); } // a key twice: matched by place instead
+    for (const c of to.children) { const k = !c.leaving && patchKey(c); if (k) keyed.set(k, keyed.has(k) ? null : c); } // a key twice: matched by place instead
     let at = to.firstChild;
     for (const n of [...from.childNodes]) {
+      while (at?.leaving) at = at.nextSibling;
       const k = patchKey(n);
       let m = k ? keyed.get(k) : at && !patchKey(at) && at.nodeName === n.nodeName ? at : null;
       if (m && (m.nodeName !== n.nodeName || otherRock(m, n))) m = null;
@@ -8865,7 +8914,14 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       else at = at.nextSibling;
       patchNode(m, n);
     }
-    while (at) { const next = at.nextSibling; at.remove(); at = next; }
+    // what's left goes; in a part marked data-leave, a keyed one fades out first (an Oby leaving the map)
+    while (at) { const next = at.nextSibling; if (!at.leaving) { if (to.hasAttribute?.('data-leave') && patchKey(at)) leave(at); else at.remove(); } at = next; }
+  }
+  function leave(el) {
+    el.leaving = true;
+    el.inert = true;
+    el.setAttribute('aria-hidden', 'true');
+    el.animate([{ opacity: getComputedStyle(el).opacity }, { opacity: 0 }], { duration: motionMs('--t-pop'), easing: 'ease-out', fill: 'forwards' }).finished.then(() => el.remove(), () => el.remove());
   }
   function patchNode(a, b) {
     if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
