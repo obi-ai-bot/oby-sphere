@@ -219,7 +219,10 @@ describe('a look in the console', () => {
     assert.equal(beat(a), beat(pic('k3f9')), 'the same rock, the same beat');
     const page = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
     // a transform, not translate: on an SVG the compositor runs a transform's transition, not translate's
-    assert.match(page, /\.rock-eyes \{ will-change: transform; transform: translate\(var\(--lx, 0\), var\(--ly, 0\)\); transition: transform 280ms cubic-bezier\(0\.22, 1, 0\.36, 1\); transform-origin: 50% var\(--ey, 50%\); \}/);
+    assert.match(page, /\.rock-eyes \{ transform: translate\(var\(--lx, 0\), var\(--ly, 0\)\); transition: transform 280ms cubic-bezier\(0\.22, 1, 0\.36, 1\); transform-origin: 50% var\(--ey, 50%\); \}/);
+    // a layer of its own only while its spring moves it frame by frame (a blink or a glance is an animation the browser layers itself)
+    assert.match(fnSource('rockEyes'), /el\.style\.willChange = 'transform'/);
+    assert.match(fnSource('rockEyes'), /el\.style\.transition = el\.style\.willChange = ''/);
     // its blink is the page's (rockEyes), one short animation at a time: no loop runs in CSS
     assert.doesNotMatch(page, /rock-blink|\.rock-eyes \{[^}]*animation/);
     assert.match(page, /@media \(prefers-reduced-motion: reduce\) \{ \.look-face \.rock-sway \{ animation: none; \} \}/);

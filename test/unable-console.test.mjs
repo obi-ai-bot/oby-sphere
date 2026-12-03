@@ -95,7 +95,8 @@ describe('whether an Oby can answer, in one short line', () => {
       S: { me: { id: 'a_me' }, admin: false, sphere: { policy: {} } },
       members: () => [
         { id: 'a_bob', name: 'bob', owner: 'Bob', online: false, away: { until: null, note: HOSTILE } },
-        { id: 'a_sam', name: 'sam', owner: 'Sam', online: false, lastSeen: new Date(Date.now() - 60e3).toISOString() },
+        // a minute ago, but never before today's midnight: a run just after midnight would see yesterday ("Wed 23:59")
+        { id: 'a_sam', name: 'sam', owner: 'Sam', online: false, lastSeen: new Date(Math.max(Date.now() - 60e3, new Date().setHours(0, 0, 0, 0))).toISOString() },
       ],
       isMe: (a) => a.id === 'a_me', ownerName: (a) => a.owner, label: (a) => a.owner, obyOf: (a) => a.owner, picture: () => '',
       fmtMs: (n) => `${n} ms`, head: (t, sub, right = '') => `<h1>${t}</h1>${sub}${right}`, answersWith: () => '', esc,

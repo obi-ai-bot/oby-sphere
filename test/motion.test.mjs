@@ -136,3 +136,13 @@ describe('a change between light and dark', () => {
     assert.match(SCRIPT, /\n  rockEyes\(\);\n  retheme\(\);\n/, 'started with the page');
   });
 });
+
+describe('the map, drawn again', () => {
+  test('one ResizeObserver and one IntersectionObserver watch it: a map drawn again is watched instead of the old one', () => {
+    const b = fnSource('buildTopo');
+    assert.match(b, /topoSeen\.resize \|\|= new ResizeObserver/);
+    assert.match(b, /topoSeen\.sight \|\|= new IntersectionObserver/);
+    assert.match(b, /for \(const o of \[topoSeen\.resize, topoSeen\.sight\]\) \{ o\.disconnect\(\); o\.observe\(t\); \}/);
+    assert.doesNotMatch(b, /new ResizeObserver\([^)]*\)\)\.observe|new IntersectionObserver\([^)]*\)\)\.observe/, 'none made and left behind');
+  });
+});
