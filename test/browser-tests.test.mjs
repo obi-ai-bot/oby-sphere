@@ -520,7 +520,7 @@ if (!chromium) {
             await switchView(page, 'Conversation');
             await page.getByText(/Messages are kept for 365 days\./).waitFor();
             // and back to no time limit (a longer period asks nothing)
-            await switchView(page, 'Console');
+            await switchView(page, 'Dashboard');
             await goTo(page, 'Policy');
             await keep.click();
             await page.getByRole('listbox', { name: 'Keep messages' }).getByRole('option', { name: 'No time limit', exact: true }).click();
