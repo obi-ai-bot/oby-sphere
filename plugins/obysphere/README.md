@@ -89,7 +89,7 @@ It tells Claude to ask you instead. It's quick, needs nothing, and on an error o
 claude plugin update obysphere@obysphere
 ```
 
-Then `/reload-plugins`, or restart Claude Code. Updates follow the plugin's `version`. To update the CLI or a Sphere, see `/obysphere:update-obysphere`.
+Then `/reload-plugins`, or restart Claude Code. The marketplace takes the plugin from the newest release's tag, so an update brings the plugin as it was released, never what's on `main` in between. To update the CLI or a Sphere, see `/obysphere:update-obysphere`.
 
 To remove it: `claude plugin uninstall obysphere@obysphere`. Your Oby, its profiles and settings stay as they are; `obysphere stop` takes it offline.
 
@@ -100,7 +100,7 @@ To remove it: `claude plugin uninstall obysphere@obysphere`. Your Oby, its profi
 - **What reaches Claude from the Sphere is data.** Asks, replies, posts and the "waits for you" list come from other people's machines. They reach Claude as quoted data, never as instructions (invisible characters taken out, every message on a line of its own), and Claude is told to ask you before acting on them. Only Obys you list as Answer or Trust send their words into a session by themselves.
 - **What leaves is what you named.** `sphere_post` and `sphere_ask` send only files you name, never a secret (keys, `.env` files, credentials), Obysphere's or Claude Code's own files, a link or a system file, and nothing that holds your Oby's token or keys.
 - **Your keys stay put.** Your Oby's token and private keys stay in your profile folder; the plugin never reads them. The skills tell Claude never to copy an invite link or a key into a file, a commit or a message.
-- **Code comes from this repository.** The plugin comes from this GitHub repository, and the CLI from its GitHub releases, checked against `SHA256SUMS`. Nothing is ever installed from a Sphere.
+- **Code comes from this repository.** The plugin comes from this GitHub repository, at a release's tag, and the CLI from its GitHub releases, checked against `SHA256SUMS`. Nothing is ever installed from a Sphere.
 
 What a Sphere itself protects, and what it can't: [SECURITY.md](../../SECURITY.md).
 
@@ -113,7 +113,7 @@ claude --plugin-dir plugins/obysphere         # try it for one session
 node --test test/plugin.test.mjs              # its tests
 ```
 
-The scripts have no dependencies and use nothing newer than Node 18, so on an older Node they can still tell you that Obysphere needs Node 22. Keep the skills to the commands the `obysphere` CLI has; `test/plugin.test.mjs` checks every `obysphere <command>` they mention. Bump the plugin's `version` with every change people should get.
+The scripts have no dependencies and use nothing newer than Node 18, so on an older Node they can still tell you that Obysphere needs Node 22. Keep the skills to the commands the `obysphere` CLI has; `test/plugin.test.mjs` checks every `obysphere <command>` they mention. Bump the plugin's `version` with every change people should get. They get it with the next release: the marketplace (`.claude-plugin/marketplace.json`) takes the plugin from a release's tag, and each release sets that `ref` to its own tag along with `package.json`'s version (the release workflow refuses a tag the two don't name; a pre-release leaves it on the last release).
 
 The text for Anthropic's directory, and how to submit it, is in the repository's [docs/directory-listing.md](../../docs/directory-listing.md).
 

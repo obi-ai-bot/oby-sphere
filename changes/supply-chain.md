@@ -1,0 +1,3 @@
+### Security: where the code comes from
+
+- **The Claude Code plugin comes from a release, not from `main`.** The marketplace entry named the plugin's folder (`./plugins/obysphere`), which Claude Code reads from its own copy of the repository's default branch: adding the marketplace, or `claude plugin update`, took the plugin as `main` had it that moment, released or not. It now takes `plugins/obysphere` at the newest release's tag (`v0.6.1`). Each release sets that tag with `package.json`'s version, and the release workflow refuses a tag the two don't name; a pre-release leaves the plugin on the last release.
