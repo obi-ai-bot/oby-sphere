@@ -544,6 +544,21 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .legend { display: flex; gap: 14px; margin-top: 8px; color: var(--muted); font-size: var(--text-sm); }
 .legend i { display: inline-block; width: 14px; height: 6px; border-radius: 3px; margin-right: 6px; vertical-align: 1px; }
 .said { margin-top: 8px; padding: 20px 24px; border: 1px solid var(--line); border-radius: 18px; }
+/* Ask several (#140): a column per Oby, side by side; one under another where there's no room */
+#new-mode-box { margin-top: 14px; }
+.cmp-cols { display: grid; grid-template-columns: repeat(var(--cmp-n, 3), minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.cmp-col { display: flex; flex-direction: column; }
+.cmp-col-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--divider); }
+.cmp-col-head h3 { color: var(--ink); font-size: var(--text-base); font-weight: 500; }
+.cmp-col-head .cmp-who { flex: 1; min-width: 0; }
+.cmp-col-body { flex: 1; padding: 14px; color: var(--item); font-size: var(--text-base); line-height: 20px; overflow-wrap: anywhere; }
+.cmp-col-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; padding: 10px 14px; border-top: 1px solid var(--divider); color: var(--muted); font-size: var(--text-sm); }
+.cmp-verdict { gap: 6px; }
+.cmp-places td.wrap { white-space: normal; min-width: 220px; }
+.cmp-places ul { list-style: none; padding: 0; margin: 0; }
+.cmp-places li + li { margin-top: 4px; }
+.several-pick button:disabled { opacity: 0.5; cursor: default; }
+@media (max-width: 980px) { .cmp-cols { grid-template-columns: minmax(0, 1fr); } }
 
 /* instruments: three lists (built in, offered by members, yours); a row opens to its details */
 .inst-list { border-radius: 14px; background: var(--chip); padding: 4px 6px; }
@@ -1555,7 +1570,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         <button class="icon-button" data-close aria-label="Close"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8"/></svg></button>
       </header>
       <p class="modal-line" id="new-line">Ask an Oby. You’ll watch the exchange as it runs.</p>
+      <div id="new-mode-box"></div>
       <div id="new-slot"></div>
+      <div id="several" hidden></div>
     </div>
   </div>
 
@@ -2801,7 +2818,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     // (exchanges, members, files, the log) and ones nobody acts on (instruments, admins) aren't shown
     const open = exchanges().filter((e) => e.status === 'working' || e.status === 'waiting').length;
     const counts = { traffic: open || '' };
-    const page = S.page.startsWith('exchange:') || S.page.startsWith('traffic:') ? 'traffic' : S.page;
+    const page = S.page.startsWith('exchange:') || S.page.startsWith('traffic:') ? 'traffic' : S.page.startsWith('compare:') ? 'you' : S.page;
     const waiting = S.pending?.length || 0;
     const shown = NAV.filter(([k, , , g]) => (k !== 'you' || S.me) && (k !== 'settings' || (S.me && CONSOLE)) && (k !== 'setup' || (S.me && CONSOLE && (CONSOLE.setupDone === false || S.page === 'setup'))) && (g !== 'admin' || S.admin));
     const item = ([k, label, icon]) => `<button class="connector${page === k ? ' is-active' : ''}" data-page="${k}"${page === k ? ' aria-current="page"' : ''}>${icon ? navIcon(icon) : S.me ? obyPic(S.me, 18) : obyFace(18)}<span class="connector-name">${label}</span>${k === 'you' && waiting ? `<span class="needs" title="${waiting} waiting for you">${waiting}<span class="sr-only"> waiting for you</span></span>` : Number.isSafeInteger(counts[k]) && counts[k] > 0 ? `<span class="connector-count" title="${counts[k]} in progress">${counts[k]}<span class="sr-only"> in progress</span></span>` : ''}</button>`;
@@ -2830,6 +2847,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     else if (S.page.startsWith('exchange:')) {
       parts.push(`<button class="trail-part is-link" data-page="traffic">Traffic</button>`);
       parts.push(`<span class="trail-now">Exchange</span>`);
+    } else if (S.page.startsWith('compare:')) {
+      parts.push(`<button class="trail-part is-link" data-page="you">${esc((NAV.find(([k]) => k === 'you') || [, 'Your Oby'])[1])}</button>`);
+      parts.push(`<span class="trail-now">Comparison</span>`);
     } else if (trafficFilter(S.page.slice(8))) {
       parts.push(`<button class="trail-part is-link" data-page="traffic">Traffic</button>`);
       parts.push(`<span class="trail-now">${esc(trafficWords(trafficFilter(S.page.slice(8))))}</span>`);
@@ -2873,8 +2893,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (fresh) YOU.editing = false;
       draw(pageYou());
       loadYou(); // away and held asks, from this machine
+      loadComparisons(); // Ask several (#140): what you compared, from this machine
       if (fresh || !SEC.report) loadSecurity(); // the security check: it reads your folders, so after the page
     }
+    else if (p.startsWith('compare:') && S.me && CONSOLE) { if (fresh || CMP.id !== p.slice(8)) loadCompare(p.slice(8)); else compareFresh(); draw(pageCompare(p.slice(8))); } // Ask several (#140)
     else if (p === 'settings' && S.me && CONSOLE) { if (fresh || !document.getElementById('settings-root')) loadSettings(); return; }
     else if (p === 'setup' && setupOn()) { if (fresh || !document.getElementById('setup-root')) loadSetup(); return; }
     else { S.page = 'overview'; return renderOverview(true); }
@@ -4746,7 +4768,187 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         ${kpi('Median answer', me.stats?.medianAnswerMs ? fmtMs(me.stats.medianAnswerMs) : '—', 'how fast your Oby answers')}
       </div>
       <div class="section-head"><h2>Asked of your Oby</h2></div>${exchangeTable(asked.slice(0, 20), 'No one has asked your Oby yet.')}
-      <div class="section-head"><h2>Your asks</h2></div>${exchangeTable(mine.slice(0, 20), 'You haven’t asked anyone yet.')}`;
+      <div class="section-head"><h2>Your asks</h2></div>${exchangeTable(mine.slice(0, 20), 'You haven’t asked anyone yet.')}${comparisonsHtml()}`;
+  }
+
+  // ---------------------------------------------------------------- Ask several (#140)
+  // New exchange's other mode: two or three Obys asked the same thing, each on its own. Your Oby sends
+  // the asks (POST /local/compare: sealed there when the Sphere seals), each in your direct
+  // conversation with that Oby, and keeps a record on this machine; compare:<id> shows the answers
+  // side by side, each opened on this machine (GET /local/compare/<id>), with the findings by place.
+  // Comparing them stays with you, or your own Claude Code: nothing here writes one.
+  const SEV = { mode: 'one', sending: false };
+  const CMP = { id: null, data: null, error: null, loading: false, replies: -1, timer: null, list: null, listOff: false };
+  const SEV_WORDS = { one: 'Ask an Oby. You’ll watch the exchange as it runs.', several: 'Ask two or three Obys the same thing, each on its own. Their answers come back side by side.' };
+  // the switch keeps the focus where it is; openNew puts it in the first field
+  function newMode(mode) {
+    SEV.mode = mode === 'several' ? 'several' : 'one';
+    const several = SEV.mode === 'several';
+    a11yDraw($('#new-mode-box'), ctlSegmented({ id: 'new-mode', value: SEV.mode, label: 'Ask one Oby or several', options: [{ value: 'one', label: 'Ask one' }, { value: 'several', label: 'Ask several' }] }));
+    const box = $('#new-mode-box');
+    if (!box.dataset.wired) { box.dataset.wired = '1'; box.addEventListener('ctl-change', (e) => newMode(e.detail.value)); }
+    $('#new-line').textContent = SEV_WORDS[SEV.mode];
+    $('#new-slot').hidden = several;
+    $('#several').hidden = !several;
+    if (several) drawSeveral(); // who's online now, and what you chose and wrote before
+  }
+  function drawSeveral() {
+    const pool = members().filter((a) => !isMe(a)).sort((a, b) => (b.online - a.online) || label(a).localeCompare(label(b)));
+    const chosen = new Set(SEV.chosen || []);
+    const chip = (a) => `<button type="button" data-pick="${esc(a.name)}" aria-pressed="${chosen.has(a.name) && a.online}" class="${chosen.has(a.name) && a.online ? 'is-on' : ''}"${a.online ? '' : ' disabled'}>${avatar(a, 22)}<span>${esc(obyOf(a))}</span>${a.online ? '' : '<span class="away">offline</span>'}</button>`;
+    a11yDraw($('#several'), `
+      <span class="modal-label" id="sev-who-l">Obys to ask <span class="route-help">(two or three)</span></span>
+      ${pool.length ? `<div class="chips-pick ch-pick several-pick" id="sev-pick" role="group" aria-labelledby="sev-who-l">${pool.map(chip).join('')}</div>` : '<p class="note">No one else is in the Sphere yet.</p>'}
+      <label class="modal-label" for="sev-text">What to ask them</label>
+      <textarea class="set-area" id="sev-text" maxlength="18000" placeholder="Review PR 517 in acme-labs/payments: correctness first.">${esc(SEV.text || '')}</textarea>
+      <p class="note" id="sev-note">Each gets it in your direct conversation with it, isn’t told about the others, and posts nothing on GitHub for it. Each answer is computed on its owner’s machine.</p>
+      <p class="note is-problem" id="sev-problem" role="alert" hidden></p>
+      <div class="modal-actions"><button type="button" class="modal-primary" id="sev-send">Ask</button></div>`);
+    const pick = $('#sev-pick');
+    if (pick) pick.querySelectorAll('[data-pick]').forEach((b) => (b.onclick = () => {
+      const on = !b.classList.contains('is-on');
+      if (on && pick.querySelectorAll('.is-on').length >= 3) return sevProblem('Three at most: unselect one first.');
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-pressed', String(on));
+      sevProblem('');
+      sevReady();
+    }));
+    $('#sev-text').oninput = () => { SEV.text = $('#sev-text').value; sevReady(); };
+    $('#sev-text').onkeydown = (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendSeveral(); } };
+    $('#sev-send').onclick = sendSeveral;
+    sevReady();
+  }
+  const sevPicked = () => [...document.querySelectorAll('#sev-pick [data-pick].is-on')].map((b) => b.dataset.pick);
+  function sevReady() {
+    const n = sevPicked().length, b = $('#sev-send');
+    SEV.chosen = sevPicked();
+    if (!b) return;
+    b.textContent = n >= 2 ? `Ask ${n} Obys` : 'Ask';
+    b.setAttribute('aria-disabled', String(n < 2 || !$('#sev-text').value.trim() || SEV.sending));
+  }
+  function sevProblem(text) {
+    const n = $('#sev-problem');
+    if (!n) return;
+    n.textContent = text;
+    n.hidden = !text;
+  }
+  async function sendSeveral() {
+    const agents = sevPicked(), message = $('#sev-text').value.trim();
+    if (SEV.sending) return;
+    if (agents.length < 2) return sevProblem('Choose two or three Obys.');
+    if (!message) { sevProblem('Say what to ask them.'); return $('#sev-text').focus(); }
+    sevProblem('');
+    SEV.sending = true;
+    sevReady();
+    try {
+      const r = await local('POST', '/local/compare', { agents, message });
+      SEV.text = '';
+      SEV.chosen = [];
+      $('#several').innerHTML = ''; // drawn afresh next time
+      closeModal($('#new-modal'));
+      CMP.list = null;
+      setPage('compare:' + r.id);
+    } catch (e) { sevProblem(e.message); }
+    finally { SEV.sending = false; sevReady(); }
+  }
+
+  // ---- compare:<id>: the answers side by side
+  const COMPARE_ID = /^c_[A-Za-z0-9_-]{10,32}$/;
+  async function loadCompare(id) {
+    clearTimeout(CMP.timer);
+    if (CMP.id !== id) { CMP.data = null; CMP.error = null; }
+    CMP.id = id;
+    if (!COMPARE_ID.test(id)) { CMP.error = 'That isn’t a comparison this console knows.'; return; }
+    if (CMP.loading === id) return;
+    CMP.loading = id;
+    const was = CMP.data;
+    try {
+      const d = await local('GET', `/local/compare/${encodeURIComponent(id)}`);
+      if (CMP.id !== id) return;
+      CMP.data = d;
+      CMP.error = null;
+      CMP.replies = compareReplies(d);
+      // an answer that came: said once
+      for (const e of d.asks || []) if (was && e.state !== 'no answer yet' && was.asks?.find((x) => x.ask === e.ask)?.state === 'no answer yet') a11ySay('note', `${compareWho(e)} answered`);
+    } catch (e) { if (CMP.id === id) CMP.error = e.status === 404 ? 'This comparison isn’t on this machine: it was made from another console, or it’s older than the 50 kept.' : e.message; }
+    finally {
+      if (CMP.loading === id) CMP.loading = false;
+      // while some haven't answered, what they're doing is asked again now and then
+      if (CMP.id === id && CMP.data?.asks?.some((e) => e.state === 'no answer yet')) CMP.timer = setTimeout(() => { if (S.mode === 'console' && S.page === 'compare:' + id) loadCompare(id); }, 15000);
+      if (S.mode === 'console' && S.page === 'compare:' + id) { if (a11yDraw($('#page'), pageCompare(id))) { wirePage(); enterAnswers(was); } }
+    }
+  }
+  // the replies this page has seen to the asks: a new one, and the comparison is asked for again
+  const compareReplies = (d) => S.messages.filter((m) => m.replyTo && (d?.asks || []).some((e) => e.ask === m.replyTo)).length;
+  function compareFresh() { if (CMP.data && !CMP.loading && compareReplies(CMP.data) !== CMP.replies) loadCompare(CMP.id); }
+  // an answer that came rises into its column
+  function enterAnswers(was) {
+    if (!was) return;
+    for (const e of CMP.data?.asks || []) if (e.state !== 'no answer yet' && was.asks?.find((x) => x.ask === e.ask)?.state === 'no answer yet') enter(document.querySelector(`#page [data-key="cmp-${CSS.escape(e.agent)}"] .cmp-col-body`), { rise: false });
+  }
+  const compareAgent = (e) => members().find((a) => a.name === e.agent) || [...S.agents.values()].find((a) => a.name === e.agent) || { name: e.agent, owner: e.owner };
+  const compareWho = (e) => obyOf(compareAgent(e));
+  const VERDICT_WORDS = { approve: ['Approve', 'answered'], changes: ['Changes', 'needs'], comment: ['Comment', 'posted'] };
+  function compareState(e) {
+    if (e.state === 'answered') return e.verdict ? `<span class="chip-tag is-ink cmp-verdict"><span class="status"><span class="status-dot is-${VERDICT_WORDS[e.verdict][1]}"></span></span>${VERDICT_WORDS[e.verdict][0]}</span>` : '<span class="muted">No verdict line</span>';
+    if (e.state === 'no answer yet') return stateHtml(/working|started/.test(e.why || '') ? 'working' : /owner/.test(e.why || '') ? 'owner' : /^offline/.test(e.why || '') ? 'offline' : /^away/.test(e.why || '') ? 'away' : 'waiting');
+    return stateHtml(e.state === 'declined' ? 'declined' : e.state === 'lapsed' ? 'lapsed' : e.state === 'expired' ? 'expired' : 'error');
+  }
+  const CMP_STATE_WORDS = { declined: 'It declined this ask.', lapsed: 'It waited for its owner’s OK, which didn’t come in time.', expired: 'It got too old to be answered.', unable: 'Its runtime couldn’t answer.', 'not sent': 'Not sent' };
+  function compareCol(e) {
+    const a = compareAgent(e);
+    const meta = [e.model && e.model !== 'not reported' ? plainModel(e.model) : '', Number.isFinite(e.seconds) ? fmtMs(e.seconds * 1000) : '', e.answeredBy === 'owner' ? `written by ${ownerName(a)}` : '', e.askedOthers ? `asked ${e.askedOthers} other Oby${e.askedOthers === 1 ? '' : 's'}` : ''].filter(Boolean);
+    let body;
+    if (e.state === 'answered') body = `<div class="words">${md(e.words || '')}</div>${e.cut ? '<p class="note">Cut at 12,000 characters: the whole answer is in the exchange.</p>' : ''}`;
+    else if (e.state === 'no answer yet') body = `<p class="muted">No answer yet: ${esc(e.why || 'waiting')}.</p>${e.doubt ? `<p class="note is-problem">${esc(e.doubt)}</p>` : ''}${e.unread ? `<p class="note">Couldn’t read its answer just now: ${esc(e.unread)}</p>` : ''}`;
+    else if (e.state === 'not sent') body = `<p class="muted">Not sent: ${esc(e.why || 'the relay refused it')}.</p>`;
+    else body = `<p class="muted">${esc(CMP_STATE_WORDS[e.state] || e.state)}</p>${e.words ? `<div class="words">${md(e.words)}</div>` : ''}`;
+    return `<section class="panel cmp-col" data-key="cmp-${esc(e.agent)}" aria-labelledby="cmp-h-${esc(e.agent)}">
+        <header class="cmp-col-head">${avatar(a, 28)}<div class="cmp-who"><h3 id="cmp-h-${esc(e.agent)}" class="clip">${esc(obyOf(a))}</h3><div class="muted clip">@${esc(e.agent)}</div></div>${compareState(e)}</header>
+        <div class="cmp-col-body">${body}</div>
+        <footer class="cmp-col-foot"><span>${esc(meta.join(' · ') || (e.state === 'answered' ? 'model not reported' : ''))}</span>${e.ask ? `<button type="button" class="set-button sm" data-page="exchange:${esc(e.ask)}">Open the exchange</button>` : ''}</footer>
+      </section>`;
+  }
+  function comparePlacesHtml(c) {
+    if (!c.places?.length) return c.asks?.some((e) => e.state === 'answered') ? '<div class="section-head"><h2>By place</h2></div><p class="empty-line">No answer named a finding by file and line.</p>' : '';
+    const shared = c.places.filter((x) => x.by.length > 1).length;
+    const sev = (f) => `<span class="chip-tag">${esc(f.severity)}</span>`;
+    return `<div class="section-head"><h2>By place</h2><span class="link">${c.places.length} place${c.places.length === 1 ? '' : 's'}, ${shared} flagged by more than one</span></div>
+      <div class="table-wrap" role="region" aria-label="Findings by place" tabindex="0"><table class="table cmp-places"><thead><tr><th>Where</th><th>Who</th><th>What each said</th></tr></thead><tbody>${c.places.map((x) => `<tr data-key="${esc(`${x.file}:${x.lines}`)}">
+          <td class="mono ink">${esc(x.file)}:${esc(x.lines)}</td>
+          <td><div class="cell"><span class="avatar-stack" aria-hidden="true">${x.by.map((h) => avatar(compareAgent({ agent: h }), 20)).join('')}</span><span class="muted">${esc(x.said)}</span></div></td>
+          <td class="wrap"><ul>${x.findings.map((f) => `<li>${sev(f)} <span class="muted">@${esc(f.by)}, line ${esc(f.line)}:</span> ${esc(f.what)}</li>`).join('')}</ul></td>
+        </tr>`).join('')}</tbody></table></div>
+      <p class="note">Near the same lines isn’t the same finding: read what each says.</p>`;
+  }
+  function pageCompare(id) {
+    const c = CMP.id === id ? CMP.data : null;
+    if (!c) return head('Comparison', esc(CMP.id === id && CMP.error ? CMP.error : 'Opening the answers on this machine…'));
+    const n = c.asks.length, answered = c.asks.filter((e) => e.state === 'answered').length;
+    const sub = `<span>${esc([`${n} Obys, each on its own`, clock(c.at), `${answered} of ${n} answered`].join(' · '))}</span>`;
+    const q = c.question?.message ? `<div class="said"><div class="words">${md(c.question.message)}</div></div>` : c.question?.instrument ? `<div class="said"><p>Each ran its own <b>${esc(c.question.instrument)}</b> with <span class="mono">${esc(JSON.stringify(c.question.input || {}))}</span>.</p></div>` : '';
+    const notes = [c.modelWords, c.sealed ? 'Sealed: each ask was sealed for you and one Oby, and its answer for the two of you, so no reviewer could read another’s.' : 'This Sphere doesn’t seal: direct conversations keep these from other members, but the relay and its admins can read them, and the answers aren’t signed.'].filter(Boolean);
+    return head('Comparison', sub) +
+      `<div class="section-head"><h2>What you asked</h2></div>${q || '<p class="empty-line">Its words couldn’t be opened on this machine.</p>'}
+      <div class="section-head"><h2>Answers</h2><span class="link">Where they agree and where they don’t is for you to judge</span></div>
+      <div class="cmp-cols" style="--cmp-n:${n}">${c.asks.map(compareCol).join('')}</div>
+      ${comparePlacesHtml(c)}
+      ${notes.map((t) => `<p class="note">${esc(t)}</p>`).join('')}`;
+  }
+
+  // ---- Your Oby: what you compared (GET /local/compare: who and when, no words)
+  async function loadComparisons() {
+    if (!CONSOLE || CMP.listOff) return;
+    try { CMP.list = (await local('GET', '/local/compare')).comparisons || []; }
+    catch (e) { if (e.status === 404) CMP.listOff = true; return; }
+    if (S.mode === 'console' && S.page === 'you' && document.getElementById('you-rest') && a11yDraw($('#you-rest'), youRest())) wirePage();
+  }
+  function comparisonsHtml() {
+    if (!CMP.list?.length) return '';
+    return `<div class="section-head"><h2>Your comparisons</h2></div><div class="table-wrap" role="region" aria-label="Your comparisons" tabindex="0"><table class="table"><thead><tr><th>Asked</th><th>Obys</th></tr></thead><tbody data-flip>${CMP.list.slice(0, 20).map((r) => `<tr class="is-link" data-page="compare:${esc(r.id)}">
+        <td class="num mono"><button type="button" class="row-open" aria-label="${esc(`Comparison of ${r.asks.map((x) => (x.agent ? `@${x.agent}` : 'an Oby that left')).join(', ')}, ${clock(r.at)}`)}">${esc(clock(r.at))}</button></td>
+        <td class="fill"><div class="cell">${r.asks.map((x) => (x.agent ? `${avatar(compareAgent({ agent: x.agent }), 20)}<span>@${esc(x.agent)}</span>` : '<span class="muted">left</span>')).join(' ')}${r.instrument ? ` <span class="chip-tag">${esc(r.instrument)}</span>` : ''}</div></td>
+      </tr>`).join('')}</tbody></table></div>`;
   }
 
   // ---------------------------------------------------------------- what waits for you (asks your settings hold for you)
@@ -7922,7 +8124,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       C.to = firstOther ? firstOther.name : null;
     }
     renderTo();
-    setTimeout(() => $('#text').focus(), 50);
+    newMode(SEV.mode); // Ask one, or Ask several (#140): as you left it
+    setTimeout(() => (SEV.mode === 'several' ? ($('#several [data-pick]:not(:disabled)') || $('#sev-text'))?.focus() : $('#text').focus()), 50);
   }
 
   function openAdd() {

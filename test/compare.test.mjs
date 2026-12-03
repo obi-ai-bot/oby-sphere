@@ -14,6 +14,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { makeFakeRuntimes } from './fake-runtimes.mjs';
+import { consoleAuth } from './console-auth-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -516,4 +517,78 @@ describe('sphere_compare', () => {
   });
 
   after(() => alice?.close());
+
+  test("the console's Ask several: POST /local/compare sends the asks and keeps no words; GET lists them and opens each answer here", async () => {
+    const port = await freePort();
+    const ui = `http://127.0.0.1:${port}`;
+    await start(['ui', '--profile', 'alice', '--port', String(port)], (o) => /your console for/.test(o));
+    const auth = consoleAuth(path.join(home, 'alice'), port);
+    const local = async (method, url, body, headers = auth) => {
+      const r = await fetch(ui + url, { method, headers: { ...headers, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+      return { status: r.status, ...(await r.json().catch(() => ({}))) };
+    };
+    const asksSent = async () => {
+      let n = 0;
+      for (const c of await dmChannels()) n += (await messagesIn(c.name)).filter((m) => m.kind === 'ask').length;
+      return n;
+    };
+    const sentBefore = await asksSent();
+    // the console's header checks: its secret, from its own origin only
+    const body = { agents: ['bob', 'carol'], message: 'Review the branch fix/console.' };
+    assert.equal((await local('POST', '/local/compare', body, {})).status, 401);
+    assert.equal((await local('POST', '/local/compare', body, { ...auth, origin: 'http://evil.test' })).status, 403);
+    assert.equal((await local('POST', '/local/compare', body, { ...auth, 'sec-fetch-site': 'cross-site' })).status, 403);
+    // refused as sphere_compare refuses, before anything is sent
+    let r = await local('POST', '/local/compare', { agents: ['bob'], message: 'x' });
+    assert.equal(r.status, 400);
+    assert.match(r.error, /two or three Obys to ask/);
+    r = await local('POST', '/local/compare', { agents: ['bob', 'dora'], message: 'x' });
+    assert.equal(r.status, 400);
+    assert.match(r.error, /^Nothing was sent: @dora is offline/);
+    assert.equal((await local('PUT', '/local/compare', body)).status, 405);
+    assert.equal(await asksSent(), sentBefore, 'nothing was sent');
+    // 52 older records: only the newest 50 are kept
+    const dir = path.join(home, 'alice', 'compare');
+    fs.mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 52; i++) fs.writeFileSync(path.join(dir, `c_old${String(i).padStart(10, '0')}.json`), JSON.stringify({ id: `c_old${String(i).padStart(10, '0')}`, at: 1000 + i, instrument: null, sealed: true, asks: [{ agent: ids.bob, ask: null, error: 'old' }] }), { mode: 0o600 });
+    answerAs('bob', { text: 'console review\n- src/pay.mjs:40 high: rounding\nverdict: changes' });
+    answerAs('carol', { text: 'console review too\n- src/pay.mjs:42 medium: rounding again\nverdict: approve' });
+    r = await local('POST', '/local/compare', body);
+    assert.equal(r.status, 200, JSON.stringify(r));
+    assert.match(r.id, /^c_[A-Za-z0-9_-]{16}$/);
+    assert.deepEqual(r.asks.map((x) => x.agent), ['bob', 'carol']);
+    assert.equal(await asksSent(), sentBefore + 2, 'two asks, one to each');
+    // the record: ids, who and when, never the words; 0600, in a folder only you can open
+    const file = path.join(dir, `${r.id}.json`);
+    const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(Object.keys(rec).sort(), ['asks', 'at', 'id', 'instrument', 'sealed']);
+    assert.deepEqual(rec.asks.map((x) => x.agent), [ids.bob, ids.carol]);
+    assert.ok(!fs.readFileSync(file, 'utf8').includes('fix/console'), 'no words kept');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    const kept = fs.readdirSync(dir);
+    assert.equal(kept.length, 50, 'the newest 50 kept');
+    assert.ok(kept.includes(`${r.id}.json`) && !kept.includes('c_old0000000000.json') && !kept.includes('c_old0000000002.json'));
+    // the list: newest first, by handle
+    const list = await local('GET', '/local/compare');
+    assert.equal(list.comparisons[0].id, r.id);
+    assert.deepEqual(list.comparisons[0].asks.map((x) => x.agent), ['bob', 'carol']);
+    // one comparison, opened here: each answer, its verdict, the places, what was asked
+    let c;
+    for (let i = 0; i < 100; i++) {
+      c = await local('GET', `/local/compare/${r.id}`);
+      if (c.asks?.every((e) => e.state === 'answered')) break;
+      await sleep(200);
+    }
+    assert.equal(c.status, 200, JSON.stringify(c));
+    assert.deepEqual(c.asks.map((e) => [e.agent, e.state, e.verdict, e.signed]), [['bob', 'answered', 'changes', true], ['carol', 'answered', 'approve', true]]);
+    assert.equal(c.asks[0].words, 'console review\n- src/pay.mjs:40 high: rounding\nverdict: changes');
+    assert.deepEqual(c.question, { message: 'Review the branch fix/console.' });
+    assert.equal(c.sealed, true);
+    assert.deepEqual(c.places.map((x) => [x.file, x.lines, x.said]), [['src/pay.mjs', '40-42', '@bob and @carol both flagged near here']]);
+    assert.match(c.modelWords, /can't be told|report a/);
+    // one that isn't here, or isn't an id
+    assert.equal((await local('GET', '/local/compare/c_00000000000000000000')).status, 404);
+    assert.equal((await local('GET', '/local/compare/%2e%2e')).status, 404);
+    assert.equal((await local('GET', '/local/compare/c_old0000000010', undefined, {})).status, 401);
+  });
 });
