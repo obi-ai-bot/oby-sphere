@@ -14,11 +14,11 @@ import { SCRIPT, fnSource } from './accessibility-helpers.mjs';
 
 // the whole page, in a stand-in browser: what it fetched, what it put in the address bar and in
 // storage, and what it drew in #root
-function runPage({ hash = '', data, fetch: answer = () => new Promise(() => {}), session: kept = [] } = {}) {
+function runPage({ hash = '', data, fetch: answer = () => new Promise(() => {}), session: kept = [], local: stored = [] } = {}) {
   const calls = [];
   const errors = [];
   const replaced = [];
-  const local = new Map();
+  const local = new Map(stored);
   const session = new Map([['obysphere.admin', 'admin-key-from-before'], ...kept]);
   let reloads = 0;
   const root = { innerHTML: '', append() {} };
@@ -124,18 +124,30 @@ describe('your console signs in with a link that works once', () => {
   });
 });
 
-describe('the Sphere’s own page: keys leave the address bar, and an #admin= link is ignored', () => {
-  test('the join key is kept in this browser and taken out of the URL; the admin key from a link is never used or stored', async () => {
-    const p = runPage({ hash: '#key=join-key-from-link&admin=admin-key-from-link&mode=console&page=audit', fetch: answers() });
-    assert.deepEqual(p.replaced, ['/#mode=console&page=audit'], 'neither key stays in the address');
-    // kept once it opened the Sphere (S3-R3-PAGE-04): a link's key that doesn't never replaces the one kept
-    for (let i = 0; i < 10; i++) await tick();
-    assert.equal(p.local.get('obysphere.key'), 'join-key-from-link', 'the join key: kept, for the next visit');
-    assert.ok(!p.session.has('obysphere.admin'), 'an admin key from before is forgotten');
-    assert.ok(![...p.local.values(), ...p.session.values()].includes('admin-key-from-link'), 'one from a link is never stored');
-    assert.ok(p.calls.length > 0, 'the page loads');
+describe('the console’s page never takes a key from a link, and an #admin= link is ignored', () => {
+  // the Sphere's own page is its front door (public/sphere.html, test/front-door.test.mjs): this
+  // page is your console's alone (#193)
+  test('opened without your console: keys leave the address bar, nothing is kept or sent, and it says how to open your console', async () => {
+    const p = runPage({ hash: '#key=join-key-from-link&admin=admin-key-from-link&mode=console&page=audit' });
+    // what an older page kept at this address is cleared
+    const q = runPage({ hash: '#key=join-key-from-link&admin=admin-key-from-link&mode=console&page=audit', local: [['obysphere.key', 'join-key-from-before']] });
+    await tick();
+    for (const r of [p, q]) {
+      assert.deepEqual(r.replaced, ['/#mode=console&page=audit'], 'neither key stays in the address');
+      assert.ok(!r.local.has('obysphere.key'), 'no join key kept');
+      assert.ok(!r.session.has('obysphere.admin'), 'an admin key from before is forgotten');
+      assert.ok(![...r.local.values(), ...r.session.values()].includes('admin-key-from-link'), 'one from a link is never stored');
+      assert.equal(r.calls.length, 0, 'nothing is asked of anyone');
+      assert.match(r.root.innerHTML, /Open your console/);
+    }
+  });
+
+  test('in your console, a #key= in the link is taken out and never sent', async () => {
+    const p = runPage({ hash: '#key=join-key-from-link&admin=admin-key-from-link&page=you', data: {}, session: [[KEY, 'THE-SECRET']], fetch: answers() });
+    await tick();
+    assert.deepEqual(p.replaced, ['/#page=you']);
     for (const c of p.calls) {
-      assert.equal(c.opts.headers?.['x-sphere-key'], 'join-key-from-link');
+      assert.equal(c.opts.headers?.['x-sphere-key'], undefined, `${c.url}: no join key`);
       assert.equal(c.opts.headers?.['x-admin-key'], undefined, `${c.url}: no admin key from a link`);
     }
   });

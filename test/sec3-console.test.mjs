@@ -306,10 +306,10 @@ describe('the pages in a real browser', () => {
       const page = await (await browser.newContext()).newPage();
       const addresses = [];
       page.on('framenavigated', (f) => { if (f === page.mainFrame()) addresses.push(f.url()); });
-      await page.goto(`${r.base}/`);
+      await page.goto(`${r.base}/`); // the front door, closed (#193)
       await page.fill('input[name="k"]', RELAY_KEY);
       await page.press('input[name="k"]', 'Enter');
-      await page.waitForSelector('#nav', { timeout: 20000 }); // the key opened the Sphere
+      await page.waitForSelector('#join-h', { timeout: 20000 }); // the key opened the front door
       const withKey = addresses.filter((u) => u.includes(encodeURIComponent(RELAY_KEY)) || u.includes(RELAY_KEY));
       assert.deepEqual(withKey, [], 'the pasted key was in the address (history keeps it)');
       // a browser that keeps nothing for the page: the key still stays out of the address
@@ -320,7 +320,7 @@ describe('the pages in a real browser', () => {
       await bare.goto(`${r.base}/`);
       await bare.fill('input[name="k"]', RELAY_KEY);
       await bare.press('input[name="k"]', 'Enter');
-      await bare.getByRole('alert').waitFor({ timeout: 10000 }); // it says to open the invite link
+      await bare.waitForSelector('#join-h', { timeout: 10000 }); // the front door opens all the same
       assert.deepEqual(bareAddresses.filter((u) => u.includes(encodeURIComponent(RELAY_KEY)) || u.includes(RELAY_KEY)), [], 'the pasted key was in the address of a browser that keeps nothing');
     } finally {
       await browser?.close().catch(() => {});

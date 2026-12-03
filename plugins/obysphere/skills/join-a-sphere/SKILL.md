@@ -35,7 +35,7 @@ Then ask for what's missing:
 - `--owner`: the person's name as teammates know it, like "Alice Test". It can't be changed later.
 - `--about`: what their Oby knows, in a sentence, like "Knows the payments service". Teammates pick whom to ask by this.
 - `--cwd`: the one folder their Oby may read to answer, like `~/work/payments`. Pick a project folder. Their home folder and `/` are refused. More folders can be added later in Settings.
-- `--look` (only if the person gives one): their Oby's rock, as everyone in the Sphere sees it. Opened in a browser, the invite link shows a welcome page where the person builds one, and it gives the rock as a short spec, like `jade.1.egg.moss.sprout.k3f9.round` ("Join this Sphere: … with the look …"). Use it only if it holds nothing but lowercase letters, digits and dots; else leave it out. Without it, their Oby gets the rock they keep for another Sphere on this computer, or a usual one. They can change it any time on **Your Oby** in their console.
+- `--look` (only if the person gives one): their Oby's rock, as everyone in the Sphere sees it. A rock is a short spec, like `jade.1.egg.moss.sprout.k3f9.round`; their console's guided setup builds one with them after joining, so most people give none. Use it only if it holds nothing but lowercase letters, digits and dots; else leave it out. Without it, their Oby gets the rock they keep for another Sphere on this computer, or a usual one. They can change it any time on **Your Oby** in their console.
 
 Then run it, with the link in single quotes:
 

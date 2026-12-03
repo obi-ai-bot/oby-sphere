@@ -1,0 +1,171 @@
+// The Sphere's own page is its front door (#193): public/sphere.html, served by the relay at `/`.
+// A Sphere is a closed space, by invitation only: the page shows its name, whether it's sealed, how
+// to join and where members go, and nothing of what goes on inside. It asks /api/info, nothing
+// else. Its script runs here in vm, with a fake browser around it. `npm test`.
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { themes, cssRules, resolve, parseColor, over, ratio, tokenColor } from './accessibility-helpers.mjs';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DOOR = fs.readFileSync(path.join(ROOT, 'public', 'sphere.html'), 'utf8');
+const SCRIPT = /<script>([\s\S]*?)<\/script>/.exec(DOOR)[1];
+const STYLE = /<style>([\s\S]*?)<\/style>/.exec(DOOR)[1];
+const SERVER = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8');
+const KEY = 'join-key-front-door-0123456789';
+const tick = () => new Promise((r) => setImmediate(r));
+
+// the page in a fake browser: its elements by id, storage, history and fetch
+async function openDoor({ hash = '', stored = null, local: kept = [], info = { status: 200, body: { sphere: { name: 'Rock Garden', policy: { sealed: true } } } }, host = 'sphere.example', protocol = 'https:' } = {}) {
+  const els = new Map();
+  const el = (sel) => {
+    const id = sel.replace(/^#/, '');
+    if (!els.has(id)) els.set(id, { id, innerHTML: '', textContent: '', value: '', focused: false, focus() { this.focused = true; } });
+    return els.get(id);
+  };
+  const local = new Map([...(stored ? [['obysphere.key', stored]] : []), ...kept]);
+  const calls = [];
+  const replaced = [];
+  const location = { hash, pathname: '/', search: '', hostname: host, protocol, origin: `${protocol}//${host}` };
+  const ctx = {
+    location,
+    history: { replaceState: (s, t, u) => { replaced.push(u); location.hash = ''; } },
+    localStorage: { getItem: (k) => (local.has(k) ? local.get(k) : null), setItem: (k, v) => local.set(k, String(v)), removeItem: (k) => local.delete(k) },
+    sessionStorage: { removeItem() {} },
+    document: { title: '', querySelector: el, querySelectorAll: () => [] },
+    // info: the relay's answer, or a function of the request that gives it
+    fetch: async (url, opts) => { calls.push({ url: String(url), opts }); const i = typeof info === 'function' ? info(opts) : info; return { status: i.status, ok: i.status < 300, json: async () => i.body }; },
+    URLSearchParams, setTimeout, navigator: {}, getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+  };
+  vm.runInNewContext(SCRIPT, ctx);
+  await tick();
+  await tick();
+  return { html: el('door').innerHTML, el, title: ctx.document.title, calls, local, replaced, ctx };
+}
+
+describe('the Sphere’s front door', () => {
+  test('the relay serves it at its own address; the console’s page is never the relay’s', () => {
+    assert.match(SERVER, /if \(m === 'GET' && \(p === '\/' \|\| p === '\/index\.html'\)\) return sendPage\(res, path\.join\(HERE, 'public', 'sphere\.html'\)\);/);
+    assert.doesNotMatch(SERVER, /sendPage\(res, path\.join\(HERE, 'public', 'index\.html'\)\)/);
+    assert.match(DOOR, /<meta name="robots" content="noindex, nofollow">/);
+    // the relay's CSP gives its scripts a nonce: no handlers in markup, no other script
+    assert.equal((DOOR.match(/<script>/g) || []).length, 1);
+    assert.doesNotMatch(DOOR, /\son[a-z]+=/i, 'no inline handlers');
+  });
+
+  test('it asks /api/info with the key, and nothing else', async () => {
+    const d = await openDoor({ hash: `#key=${KEY}` });
+    assert.deepEqual(d.calls.map((c) => c.url), ['/api/info']);
+    assert.equal(d.calls[0].opts.headers['x-sphere-key'], KEY);
+    assert.equal(d.calls[0].opts.credentials, 'omit');
+    for (const api of ['/api/agents', '/api/messages', '/api/channels', '/api/audit', '/api/stream', '/api/files', '/api/stats']) assert.ok(!SCRIPT.includes(api), `never ${api}`);
+  });
+
+  test('the key leaves the address bar, and this browser keeps it for the next visit', async () => {
+    const d = await openDoor({ hash: `#key=${KEY}&admin=admin-key-from-link` });
+    assert.deepEqual(d.replaced, ['/'], 'nothing of the link stays in the address');
+    assert.equal(d.local.get('obysphere.key'), KEY);
+    assert.ok(![...d.local.values()].includes('admin-key-from-link'), 'an admin key from a link is never kept');
+    const again = await openDoor({ stored: KEY });
+    assert.equal(again.calls[0].opts.headers['x-sphere-key'], KEY, 'the next visit opens it from what this browser kept');
+  });
+
+  test('its name, sealed and invite-only, how to join and where members go; nothing of who is inside', async () => {
+    const d = await openDoor({ hash: `#key=${KEY}` });
+    assert.equal(d.title, 'Rock Garden · Obysphere');
+    assert.match(d.html, /<h1 tabindex="-1">Rock Garden<\/h1>/);
+    assert.match(d.html, /Sealed · invite only/);
+    assert.match(d.html, /This page shows nothing of what goes on inside/);
+    assert.match(d.html, /<h2 id="join-h">Join<\/h2>/);
+    assert.match(d.html, /<h2 id="member-h">Already a member\?<\/h2>[\s\S]*Your console runs on your own computer, not here/);
+    for (const gone of ['Members', 'Traffic', 'Audit', 'Just watch', 'Admin sign-in']) assert.ok(!d.html.includes(gone), `no ${gone}`);
+    assert.doesNotMatch(d.html, /Obys? (is|are) here|No Oby is here/, 'not who is in it, nor how many');
+    const plain = await openDoor({ hash: `#key=${KEY}`, info: { status: 200, body: { sphere: { name: 'Open Garden', policy: { sealed: false } } } } });
+    assert.match(plain.html, /Invite only/);
+    assert.doesNotMatch(plain.html, /Sealed/);
+  });
+
+  test('every command carries the invite link, each with its own Copy button', async () => {
+    const d = await openDoor({ hash: `#key=${KEY}` });
+    const link = `https://sphere.example/#key=${KEY}`;
+    assert.ok(d.html.includes(`Join this Sphere: ${link}`));
+    assert.ok(d.html.includes(`obysphere join &quot;${link}&quot; --name &lt;handle&gt; --owner &quot;&lt;Your Name&gt;&quot; --cwd &lt;folder it may read&gt;`));
+    for (const c of ['/plugin marketplace add obi-ai-bot/oby-sphere', '/plugin install obysphere@obysphere', 'obysphere start', 'obysphere open', 'install.sh | sh']) assert.ok(d.html.includes(c), c);
+    const copies = d.html.match(/data-copy="\d+"/g) || [];
+    assert.equal(copies.length, 8, 'six to join, and "obysphere open" twice: in the steps and for members');
+    assert.ok(!d.html.includes('--look'), 'its rock is built in the console’s guided setup');
+    // over plain http on another machine, the join says --insecure; on this one, not
+    assert.match((await openDoor({ hash: `#key=${KEY}`, host: '10.0.0.5', protocol: 'http:' })).html, /--insecure/);
+    assert.doesNotMatch((await openDoor({ hash: `#key=${KEY}`, host: 'localhost', protocol: 'http:' })).html, /--insecure/);
+  });
+
+  test('a name from the relay is words, never markup', async () => {
+    const d = await openDoor({ hash: `#key=${KEY}`, info: { status: 200, body: { sphere: { name: '<img src=x onerror=alert(1)>‮evil', policy: {} } } } });
+    assert.match(d.html, /<h1 tabindex="-1">&lt;img src=x onerror=alert\(1\)&gt;evil<\/h1>/);
+  });
+
+  test('no key: a private Obysphere, an invite to paste, and where members go', async () => {
+    const d = await openDoor();
+    assert.equal(d.calls.length, 0, 'nothing is asked without a key');
+    assert.equal(d.title, 'Obysphere');
+    assert.match(d.html, /<h1>A private Obysphere<\/h1>/);
+    assert.match(d.html, /You need an invite to join/);
+    assert.match(d.html, /<label for="k">Have an invite link\? Open it, or paste it here\.<\/label>/);
+    assert.match(d.html, /Already a member\?/);
+  });
+
+  test('a key that no longer opens it is forgotten, and the page says to ask for a new link', async () => {
+    const d = await openDoor({ stored: KEY, info: { status: 401, body: { error: 'no' } } });
+    assert.ok(!d.local.has('obysphere.key'));
+    assert.match(d.html, /Your invite link doesn’t open this Sphere any more\. Ask whoever invited you for a new one\./);
+    assert.match((await openDoor({ stored: KEY, info: { status: 429, body: {} } })).html, /Too many tries from this address/);
+  });
+
+  test('a link’s key that doesn’t open it never replaces the one kept, which opens the door instead', async () => {
+    // any page can link to the Sphere's address with a key of its own
+    const OTHER = 'not-this-spheres-key-0123456789abcd';
+    const info = (opts) => (opts.headers['x-sphere-key'] === KEY ? { status: 200, body: { sphere: { name: 'Rock Garden', policy: { sealed: true } } } } : { status: 401, body: { code: 'unauthorized' } });
+    const d = await openDoor({ hash: `#key=${OTHER}`, stored: KEY, info });
+    assert.deepEqual(d.calls.map((c) => c.opts.headers['x-sphere-key']), [OTHER, KEY], 'the link’s key, then the kept one');
+    assert.equal(d.local.get('obysphere.key'), KEY, 'the kept key stays');
+    assert.match(d.html, /Rock Garden/);
+    // with nothing kept, the link's key isn't kept either: it was never checked to open anything
+    const n = await openDoor({ hash: `#key=${OTHER}`, info });
+    assert.ok(!n.local.has('obysphere.key'));
+    assert.match(n.html, /doesn’t open this Sphere/);
+  });
+
+  test('what the console’s page kept at this address, when the relay served it here, goes', async () => {
+    const then = '2026-01-01T00:00:00.000Z';
+    const d = await openDoor({ stored: KEY, local: [['obysphere.read', JSON.stringify({ general: then, 'layoffs-q4': then })], ['obysphere.mode', 'conversation'], ['obysphere.map', 'week'], ['obysphere.welcomed', '1'], ['obysphere.admin', 'an-admin-key']] });
+    assert.deepEqual([...d.local.keys()], ['obysphere.key']);
+  });
+
+  test('a bookmark of the console’s old pages here gets a line saying where they are', async () => {
+    const d = await openDoor({ hash: `#key=${KEY}&mode=console&page=traffic` });
+    assert.match(d.html, /role="status">What goes on in this Sphere is in each member’s console now/);
+    assert.match((await openDoor({ hash: '#page=audit' })).html, /in each member’s console now/);
+    assert.doesNotMatch((await openDoor({ hash: `#key=${KEY}` })).html, /console now/);
+  });
+
+  test('text meets 4.5:1 on its surfaces, in both themes', () => {
+    const low = [];
+    for (const th of themes(STYLE)) {
+      const t = th.tokens;
+      const surfaces = { page: tokenColor('--bg', t).rgb, card: over(tokenColor('--surface', t), tokenColor('--bg', t).rgb) };
+      for (const r of cssRules(STYLE)) {
+        if (!r.decl.color) continue;
+        const fg = parseColor(resolve(r.decl.color, t));
+        if (!fg) continue;
+        for (const [where, back] of Object.entries(surfaces)) {
+          const x = ratio(over(fg, back), back);
+          if (x < 4.5) low.push(`${th.name}: ${r.selector} on the ${where}: ${x.toFixed(2)}:1`);
+        }
+      }
+    }
+    assert.deepEqual(low, []);
+  });
+});

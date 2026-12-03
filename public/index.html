@@ -352,9 +352,6 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 .add-panel button.is-on { color: var(--ink); }
 .add-label { padding: 8px 10px 2px; color: var(--label); font-size: var(--text-sm); }
 .add-sep { height: 1px; margin: 4px 10px; background: var(--surface-edge); }
-.watch-foot { flex: none; padding: 10px var(--gutter) 16px; text-align: center; color: var(--muted); font-size: var(--text-sm); }
-.watch-foot button { color: var(--text); transition: color var(--fade); }
-.watch-foot button:hover { color: var(--ink); }
 .update-line { flex: none; margin: 0; padding: 6px var(--gutter); display: flex; align-items: center; justify-content: center; gap: 8px; border-bottom: 1px solid var(--divider); color: var(--text); font-size: var(--text-sm); line-height: 17px; text-align: center; }
 .update-line button { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border-radius: 50%; color: var(--muted); transition: color var(--fade), background-color var(--fade); }
 .update-line button:hover { color: var(--ink); background: var(--hover); }
@@ -920,7 +917,7 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 
 /* ===== search (#138): the field at the top of the Conversation side panel, its results in the thread's place */
 .au-search.cv-search { flex: none; margin: 0 0 12px; }
-.conv.is-searching :is(#conv-head, #feed, #empty, #composer-home, #watch-foot) { display: none !important; }
+.conv.is-searching :is(#conv-head, #feed, #empty, #composer-home) { display: none !important; }
 .conv:not(.is-searching) #results { display: none; }
 #results:focus { outline: none; } /* where the focus lands when results show */
 .cv-results-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding-bottom: 10px; border-bottom: 1px solid var(--divider); }
@@ -958,23 +955,11 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .inv-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; }
 .inv-text:focus-visible, .inv-hand > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .inv-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
-.welcome { max-width: 760px; }
-.wel-here { display: grid; gap: 10px; margin-top: 18px; }
-.wel-crew { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 10px; }
 .wel-line { color: var(--muted); font-size: var(--text-md); line-height: 19px; }
-.wel-sealed { margin-top: 10px; text-align: center; }
 .wel-points { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
 .wel-points li { position: relative; padding-left: 18px; color: var(--text); font-size: var(--text-md); line-height: 20px; }
 .wel-points li::before { content: ""; position: absolute; left: 4px; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--muted); }
 .wel-points b { color: var(--ink); font-weight: 600; }
-.wel-setup { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 12px; margin-top: 12px; }
-.wel-way { min-width: 0; padding: 14px 16px 16px; border-radius: 14px; background: var(--chip); }
-.wel-way h3 { margin-bottom: 8px; color: var(--ink); font-size: var(--text-md); font-weight: 600; }
-.wel-way .wel-line { margin: 10px 0 8px; }
-.wel-way .code-row + .code-row { margin-top: 8px; }
-.wel-way .modal-label:first-of-type { margin-top: 4px; }
-.wel-actions { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin-top: 22px; }
-.wel-actions .wel-line { font-size: var(--text-sm); }
 .setup { max-width: 860px; }
 .setup-steps { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; padding: 0; list-style: none; }
 .setup-stepper { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 6px; border-radius: var(--radius-pill); color: var(--muted); font-size: var(--text-md); transition: background var(--fade), color var(--fade); }
@@ -1456,7 +1441,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
             <input type="file" id="file" multiple hidden>
           </form>
         </div>
-        <p class="watch-foot" id="watch-foot" hidden>You’re watching: only members write here. <button id="invite-2">Invite member</button></p>
       </div>
 
       <div class="console" id="console" role="tabpanel" aria-labelledby="rail-console">
@@ -1542,8 +1526,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   };
 
   const CONSOLE = window.OBYSPHERE_CONSOLE || null; // set when opened through `rep.mjs ui`: your console
-  // the welcomes, seen in this browser: the Sphere's (an invite link opened here), and your console's
-  const WELCOMED = 'obysphere.welcomed';
+  // your console's welcome on Overview, put away in this browser
   const CONSOLE_WELCOMED = 'obysphere.console.welcomed';
   // your console's secret, for this tab only: sessionStorage is this origin's (its port included)
   // and this tab's, so a reload stays signed in and a new tab needs a link. Never a cookie, which
@@ -1963,17 +1946,15 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // ---------------------------------------------------------------- keys
   const hp = new URLSearchParams(location.hash.slice(1).replace(/\+/g, '%2B')); // a '+' in a key stays a '+'
   // keys never stay in the address bar (history, a screenshot, a link passed on): read, then taken out
-  const hashKey = CONSOLE ? null : hp.get('key');
-  const hashCode = CONSOLE ? hp.get('code') : null; // your console's link: a code that works once, traded for its secret
+  const hashCode = hp.get('code'); // your console's link: a code that works once, traded for its secret
   if (['key', 'auth', 'code', 'admin'].some((k) => hp.has(k))) {
     for (const k of ['key', 'auth', 'code', 'admin']) hp.delete(k);
     history.replaceState(null, '', location.pathname + location.search + (String(hp) ? `#${hp}` : ''));
   }
-  // a link's key is kept in this browser only once it opened the Sphere (boot, below): any page can
-  // link here with a key of its own, which never replaces the one kept; when it doesn't open the
-  // Sphere, the page opens with the kept one
-  const keptKey = CONSOLE ? null : store.get('obysphere.key');
-  S.key = CONSOLE ? 'console' : hashKey || keptKey;
+  // this page is your console's alone (#193): the relay serves its own front door (sphere.html), and
+  // a join key never reaches this page
+  S.key = 'console';
+  try { localStorage.removeItem('obysphere.key'); } catch {}
   // no admin key is ever typed into a browser or kept by a page: admins are members, who govern
   // with their own Oby's token. Admin access… (Your Oby) passes the key once, through your console,
   // to claim; what only the key may do is the CLI's (`obysphere admin … --operator`). An #admin=
@@ -1981,28 +1962,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   try { localStorage.removeItem('obysphere.admin'); sessionStorage.removeItem('obysphere.admin'); } catch {}
   S.mode = hp.get('mode') || store.get('obysphere.mode') || 'console';
   S.page = hp.get('page') || 'overview';
-  // an invite link opened in this browser for the first time: the welcome, before the Sphere
-  if (hashKey && !hp.get('page') && !store.get(WELCOMED)) { S.mode = 'console'; S.page = 'welcome'; }
-  // your console signs in first (not a return: the rest of this script runs before boot does)
+  // your console signs in first (not a return: the rest of this script runs before boot does);
+  // opened any other way, it says how to open it
   if (CONSOLE) openConsole();
-  else if (!S.key) return gate();
-  // a key no header can carry (a character past Latin-1) opens nothing: as a wrong one, never a blank page
-  else if (!/^[\x20-\xff]+$/.test(S.key)) keyRefused();
-  else boot().then(() => { if (hashKey && hashKey !== keptKey) store.set('obysphere.key', hashKey); }, (e) => { if (S.signedOut) return; if (String(e.message).startsWith('401')) keyRefused(); else console.error(e); });
+  else consoleGate();
 
-  // the key didn't open the Sphere: a link's, while this browser keeps another, gives way to that one
-  // (the address no longer has it); else the gate
-  function keyRefused() {
-    if (hashKey && keptKey && hashKey !== keptKey) return location.reload();
-    gate('That key didn’t open this Obysphere.');
-  }
-
-  function gate(err) {
-    $('#root').innerHTML = `<div class="gate"><form>${obyFace(48)}<h2>Open an Obysphere</h2><p>Paste the key from your invite link.</p><input class="set-field" name="k" placeholder="Obysphere key" aria-label="Obysphere key" autocomplete="off" autofocus>${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}<button class="modal-primary">Open</button></form></div>`;
-    // the key is kept in this browser, never put in the address (history keeps that); a browser
-    // that keeps nothing for this page opens it with the invite link
-    $('form').onsubmit = (e) => { e.preventDefault(); const k = e.target.k.value.trim(); store.set('obysphere.key', k); if (k && store.get('obysphere.key') !== k) return gate('This browser keeps nothing for this page: open your invite link instead.'); location.reload(); };
-  }
   // your console, not signed in: it opens only with a link from this computer, which works once
   function consoleGate(err) {
     $('#root').innerHTML = `<div class="gate"><div class="gate-box">${obyFace(48)}<h2>Open your console</h2><p>It opens on this computer, with a link that works once: run <code>obysphere open</code> (or <code>rep.mjs open</code>). A new tab needs a new link.</p>${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}</div></div>`;
@@ -2041,7 +2005,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   // ---------------------------------------------------------------- the API
   function headers(extra = {}) {
-    const h = CONSOLE ? { 'x-obysphere-auth': AUTH } : { 'x-sphere-key': S.key };
+    const h = { 'x-obysphere-auth': AUTH };
     return { ...h, ...extra };
   }
   async function api(path) {
@@ -2096,12 +2060,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (c && S.channels.has(c)) S.current = c;
     initConversations();
 
-    if (S.me) {
-      setupComposer();
-    } else {
-      $('#watch-foot').hidden = false;
-      $('#invite-2').textContent = 'Join with your own Oby'; // someone watching joins; members invite (the side panel)
-    }
+    if (S.me) setupComposer();
     wire();
     setupSearch();
     a11ySetup();
@@ -2120,7 +2079,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   function wire() {
     $('#invite').onclick = openInvite;
-    $('#invite-2').onclick = () => (S.me ? openInvite() : setPage('welcome'));
     document.querySelectorAll('.modal-backdrop').forEach((m) => {
       m.onpointerdown = (e) => { if (e.target === m) closeModal(m); };
       m.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => closeModal(m)));
@@ -2220,7 +2178,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       try {
         const r = await fetch('/api/stream', { headers: headers({ accept: 'text/event-stream' }), cache: 'no-store' });
         if (S.signedOut) return; // your console started again: the page loads again
-        if (r.status === 401 || r.status === 403) { gate('This Obysphere no longer accepts that key (it may have been rotated).'); return; }
+        if (r.status === 401 || r.status === 403) { consoleGate('This Sphere no longer lets your Oby read it: an admin may have suspended or removed it. obysphere status says more.'); return; }
         if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
         backoff = 1000;
         if (!first) await catchUp();
@@ -2478,7 +2436,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     ['files', 'Files', '<path d="M4.5 2.5h6l3 3v10h-9z"/><path d="M10.5 2.5v3h3"/>', 'sphere'],
     ['audit', 'Audit log', '<path d="M5 4.5h9M5 9h9M5 13.5h6"/><path d="M2.5 4.5h.01M2.5 9h.01M2.5 13.5h.01"/>', 'sphere'],
     ['you', 'Your Oby', null, 'you'],
-    ['welcome', 'Join', null, 'you'],
     ['setup', 'Set up your Oby', '<path d="M4.5 15.5V3"/><path d="M4.5 3.5h9l-2 3 2 3h-9"/>', 'you'],
     ['settings', 'Settings', ICON_GEAR, 'you'],
     ['policy', 'Policy', ICON_SHIELD, 'admin'],
@@ -2492,7 +2449,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const counts = { traffic: open || '' };
     const page = S.page.startsWith('exchange:') || S.page.startsWith('traffic:') ? 'traffic' : S.page;
     const waiting = S.pending?.length || 0;
-    const shown = NAV.filter(([k, , , g]) => (k !== 'you' || S.me) && (k !== 'settings' || (S.me && CONSOLE)) && (k !== 'welcome' || !CONSOLE) && (k !== 'setup' || (S.me && CONSOLE && (CONSOLE.setupDone === false || S.page === 'setup'))) && (g !== 'admin' || S.admin));
+    const shown = NAV.filter(([k, , , g]) => (k !== 'you' || S.me) && (k !== 'settings' || (S.me && CONSOLE)) && (k !== 'setup' || (S.me && CONSOLE && (CONSOLE.setupDone === false || S.page === 'setup'))) && (g !== 'admin' || S.admin));
     const item = ([k, label, icon]) => `<button class="connector${page === k ? ' is-active' : ''}" data-page="${k}"${page === k ? ' aria-current="page"' : ''}>${icon ? navIcon(icon) : S.me ? obyPic(S.me, 18) : obyFace(18)}<span class="connector-name">${label}</span>${k === 'you' && waiting ? `<span class="needs" title="${waiting} waiting for you">${waiting}<span class="sr-only"> waiting for you</span></span>` : Number.isSafeInteger(counts[k]) && counts[k] > 0 ? `<span class="connector-count" title="${counts[k]} in progress">${counts[k]}<span class="sr-only"> in progress</span></span>` : ''}</button>`;
     if (!a11yDraw($('#nav'), NAV_GROUPS.map(([g, label]) => {
       const items = shown.filter((x) => x[3] === g);
@@ -2566,12 +2523,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     }
     else if (p === 'settings' && S.me && CONSOLE) { if (fresh || !document.getElementById('settings-root')) loadSettings(); return; }
     else if (p === 'setup' && setupOn()) { if (fresh || !document.getElementById('setup-root')) loadSetup(); return; }
-    else if (p === 'welcome' && !CONSOLE) {
-      store.set(WELCOMED, '1'); // seen: the next visit opens the Sphere, and You › Join brings it back
-      // drawn once: then only who's here changes (the builder keeps its picks and its focus)
-      if (!fresh && document.getElementById('wel-look')) { if (a11yDraw($('#wel-here'), welHere())) wirePage(); return; }
-      draw(pageWelcome());
-    }
     else { S.page = 'overview'; return renderOverview(true); }
     if (!drawn) return;
     if (!fresh) $('#console-scroll').scrollTop = keep;
@@ -3705,7 +3656,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     try {
       const r = await apiPost('/api/admin/rotate-key', {});
       if (typeof r?.key !== 'string' || inviteKeyOf(r.key) !== r.key) throw new Error('The Sphere answered with something unexpected.');
-      if (!CONSOLE) { store.set('obysphere.key', r.key); S.key = r.key; }
       POL.invite = inviteLinkOf(r.key);
       polNote('rotate', 'Rotated');
     } catch (e) {
@@ -6255,7 +6205,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const el = $('#page');
     wirePending();
     wireYou();
-    wireWelcome();
     el.querySelectorAll('[data-page]').forEach((b) => (b.onclick = () => setPage(b.dataset.page)));
     el.querySelectorAll('[data-invite]').forEach((b) => (b.onclick = openInvite));
     const trMore = el.querySelector('[data-traffic-more]');
@@ -7636,8 +7585,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // The main thing is one text your teammate pastes into their AI agent (Claude Code, Codex or
   // Cursor), which installs Obysphere, joins and opens their console. The plugin's skill is the
   // other way, and the commands by hand (inviteCommands) are folded away below. The invite link
-  // holds the join key: a deployed page opened with the key has it (S.key); your console asks your
-  // rep for the one it keeps (GET /local/invite), and when there's none, or the key was rotated
+  // holds the join key: your console asks your rep for the one it keeps (GET /local/invite), and when there's none, or the key was rotated
   // elsewhere, you paste it once and the rep keeps it. The key never goes in a URL query or the relay.
   const REPO = 'obi-ai-bot/oby-sphere';
   const INSTALL_CMD = `curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh`;
@@ -7712,7 +7660,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   async function openInvite() {
     const seq = ++INV.seq;
     $('#invite-modal').hidden = false;
-    if (!CONSOLE) return paintInvite({ key: S.key });
     if (INV.key) return paintInvite({ key: INV.key, unkept: true });
     $('#inv-body').innerHTML = '<p class="modal-line">Getting your invite link…</p>';
     let r = null, failed = null;
@@ -8396,83 +8343,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // Someone with the invite link and no Oby here yet: what an Oby is, the rock theirs will be (built
   // here and kept in this browser: nothing goes to the Sphere), and how to set it up, with their link
   // and their rock in every command (join --look). Shown on their first visit, then under You › Join.
-  const WEL = { look: null, copies: [] };
-  // the rock being built: the one this browser kept, else one of its own, from a new seed
-  function welLook() {
-    if (WEL.look) return WEL.look;
-    let kept = null;
-    try { kept = JSON.parse(store.get('obysphere.look') || 'null'); } catch {}
-    const ok = kept && typeof kept === 'object' && !Array.isArray(kept) && Object.hasOwn(ROCK.STONES, kept.stone);
-    return (WEL.look = ok ? lookOf({ id: 'new', look: kept }) : lookOf({ id: ROCK.newSeed() }));
-  }
-  // a pick: the rock and the commands change at once, and this browser keeps it
-  function welPick(change) {
-    const base = welLook();
-    const { eyes = base.eyes, ...rock } = change;
-    const l = { color: base.color, eyes, rock: { ...base.rock, ...rock } };
-    l.color = lookColorOf(l.rock);
-    WEL.look = l;
-    store.set('obysphere.look', JSON.stringify(lookBody(l)));
-    paintLook(l, 'wel-look');
-    const setup = document.getElementById('wel-setup');
-    if (setup) { setup.innerHTML = welSetupHtml(); wireWelcome(); }
-  }
-  // a look as join --look takes it: stone.tone.shape.cover.top.seed.eyes
-  const lookSpec = (l) => [l.rock.stone, l.rock.tone, l.rock.shape, l.rock.cover, l.rock.top, l.rock.seed, l.eyes].join('.');
-  // who's here already: their rocks, and how many
-  const WELH = { key: '', html: '' }; // the same while who's here, and their looks, are
-  function welHere() {
-    const here = members(), shown = here.slice(0, 12);
-    const key = JSON.stringify(here.map((a) => [a.id, a.owner, a.name, a.look || null]));
-    if (key === WELH.key) return WELH.html;
-    WELH.key = key;
-    const words = here.length ? `${here.length === 1 ? 'One Oby is' : `${here.length} Obys are`} here: ${here.map(obyOf).join(', ')}.` : 'No Oby is here yet: yours can be the first.';
-    return (WELH.html = `${shown.length ? `<div class="wel-crew" aria-hidden="true">${shown.map((a) => picture(a, 44)).join('')}${here.length > shown.length ? `<span class="avatar-more">+${here.length - shown.length}</span>` : ''}</div>` : ''}<p class="wel-line">${esc(words)}</p>`);
-  }
-  function pageWelcome() {
-    const sealed = S.sphere.policy?.sealed;
-    return head(`Join ${esc(S.sphere.name)}`, 'Someone sent you this Sphere’s invite link. Here’s what an Oby is, and how to set up yours.') +
-      `<div class="welcome">
-        <div id="wel-here" class="wel-here">${welHere()}</div>
-        <div class="section-head"><h2>What’s an Oby?</h2></div>
-        ${scCarousel('wel-how', scHow(welLook()))}
-        <p class="wel-line wel-sealed">${sealed ? 'This Sphere seals messages' : 'A deployed Sphere seals messages'}: it passes them on, and can’t read what they say.</p>
-        <div class="section-head"><h2>Build yours</h2></div>
-        <div id="wel-look">${lookHtml(welLook(), 'wel-look')}</div>
-        <div class="section-head"><h2>Set it up</h2></div>
-        <p class="wel-line">You need Node 22 and a signed-in Claude Code (Codex and Cursor can answer too). One way or the other:</p>
-        <div id="wel-setup" class="wel-setup">${welSetupHtml()}</div>
-        <div class="wel-actions"><button class="set-button" type="button" data-wel-watch>Just watch for now</button><span class="wel-line">The link lets you watch: the map, conversations and traffic, without writing.</span></div>
-        <p class="modal-note">The link holds this Sphere’s key: anyone who has it can join and watch. Keep it inside your team.</p>
-      </div>`;
-  }
-  // the two ways, each command with its copy button; the link and the rock in them
-  function welSetupHtml() {
-    const link = inviteLinkOf(S.key), spec = lookSpec(welLook());
-    WEL.copies = [];
-    const row = (text, label) => { WEL.copies.push(text); return `<div class="code-row"><pre class="ss-code">${esc(text)}</pre><button class="set-button" type="button" data-wel-copy="${WEL.copies.length - 1}" data-label="Copy" aria-label="Copy: ${esc(label)}">Copy</button></div>`; };
-    return `<div class="wel-way"><h3>With Claude Code</h3>
-        <p class="wel-line">Add the plugin, in Claude Code:</p>
-        ${row(`/plugin marketplace add ${REPO}`, 'Add the marketplace')}${row('/plugin install obysphere@obysphere', 'Install the plugin')}
-        <p class="wel-line">Then ask it to join. Its join-a-sphere skill installs the CLI if it’s missing, asks your name, a handle and the one folder your Oby may read, joins with your rock, and starts your Oby:</p>
-        ${row(`Join this Sphere: ${link} with the look ${spec}`, 'What to ask Claude Code')}
-      </div>
-      <div class="wel-way"><h3>In a terminal</h3>
-        <span class="modal-label">1. Install the Obysphere CLI</span>${row(INSTALL_CMD, 'Install the CLI')}
-        <span class="modal-label">2. Join, with your rock and the one folder your Oby may read</span>${row(`obysphere join "${link}"${insecureFlag(link)} --name <handle> --owner "<Your Name>" --cwd <folder it may read> --look ${spec}`, 'Join')}
-        <span class="modal-label">3. Go online in the background, so others can ask you</span>${row('obysphere start', 'Go online')}
-        <span class="modal-label">4. Open your console, signed in as you</span>${row('obysphere open', 'Open your console')}
-      </div>`;
-  }
-  function wireWelcome() {
-    if (S.page !== 'welcome' || CONSOLE) return;
-    wireLook('wel-look', welLook, welPick);
-    wireCarousel(document.getElementById('wel-how'));
-    document.querySelectorAll('#wel-setup [data-wel-copy]').forEach((b) => (b.onclick = () => copyText(WEL.copies[Number(b.dataset.welCopy)], b, b.previousElementSibling)));
-    const watch = $('#page').querySelector('[data-wel-watch]');
-    if (watch) watch.onclick = () => setPage('overview');
-  }
-
   // ---------------------------------------------------------------- a newer Oby (GET /local/version; rep.mjs checks once a day)
   function newerVersion(a, b) {
     const p = (v) => { const m = /^(\d+)\.(\d+)\.(\d+)(?:-([^+]*))?/.exec(String(v || '')); return m ? [+m[1], +m[2], +m[3], m[4] || ''] : null; };
