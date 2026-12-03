@@ -161,7 +161,10 @@ describe('dialogs', () => {
     assert.match(setup, /r\.target\.classList\?\.contains\('modal-backdrop'\)\) a11yModal\(r\.target\)/, 'every way of opening or closing one is seen');
     assert.match(setup, /attributeFilter: \['hidden'\]/);
     // Escape: the existing handler closes dialogs, after an open menu (a11yEscape) has had its turn
-    assert.match(fn('wire'), /if \(e\.key === 'Escape' && a11yEscape\(\)\) return;[\s\S]*?if \(e\.key === 'Escape'\) \{\s*document\.querySelectorAll\('\.modal-backdrop'\)\.forEach\(\(m\) => !m\.hidden && closeModal\(m\)\)/);
+    assert.match(fn('wire'), /if \(e\.key === 'Escape' && a11yEscape\(\)\) return;[\s\S]*?if \(e\.key === 'Escape'\) \{\s*document\.querySelectorAll\('\.modal-backdrop'\)\.forEach\(\(m\) => !m\.hidden && !m\.leaving && closeModal\(m\)\)/);
+    // closing, the focus goes back at once, before the dialog has faded away (and the page isn't inert meanwhile)
+    assert.match(fn('closeModal'), /m\.leaving = true;\s*m\.inert = true;\s*a11yModal\(m\);/);
+    assert.match(modal, /if \(!m\.hidden && !m\.leaving\) \{/);
   });
 
   test('a dialog that only fills in later still puts focus somewhere useful, and errors are spoken', () => {
@@ -896,7 +899,7 @@ function focusCode(doc, view = 'console|members') {
     reachable: (el) => !!el && el.isConnected,
     a11yLanding: () => doc.querySelector('h1'),
     $: (sel) => doc.querySelector(sel),
-    openModal: () => null, FOCUSABLE: 'button', setTimeout: () => {},
+    openModal: () => null, FOCUSABLE: 'button', setTimeout: () => {}, requestAnimationFrame: () => {},
   });
   vm.runInContext(`const viewKey = () => view;\n${['a11yKeyOf', 'a11yFind', 'a11yRestore', 'a11yModal', 'a11yFocused'].map(fn).join('\n')}
     this.api = { a11yKeyOf, a11yFind, a11yRestore, a11yModal, a11yFocused };`, ctx);
