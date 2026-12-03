@@ -1,0 +1,3 @@
+### Changed
+
+- **A Sphere's store keeps the lowest relay version it takes, and an older relay doesn't start on it.** A relay's first start raises the store's floor (`floor.json` in the data folder, `<prefix>floor` on Redis) to the lowest version that reads what it writes, 0.6 for now, before it writes anything else; no relay lowers it. A later relay older than the floor stops before it reads or writes anything, and its log says why ("This store takes relays of … or later"); on Vercel such a deployment answers `503 unavailable` and doesn't read the store again. Relays of 0.6.1 and before don't read the floor, so after an update, delete or protect the deployments from before it: [DEPLOY.md](docs/DEPLOY.md#older-relays-on-the-same-store) says how, on Vercel and Railway.

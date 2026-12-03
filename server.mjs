@@ -722,10 +722,49 @@ function useAdminKey(k) {
   chainKey = createHmac('sha256', adminKeyPlain).update('obysphere/audit/v1').digest();
 }
 
+// ================================================================ the store's version floor (#204)
+//
+// A store keeps the lowest relay version it takes. A relay older than that would misread what a
+// newer one wrote, so it refuses to start on it, before it reads or writes anything else, and says
+// why. STORE_FLOOR is the lowest relay version that reads what this one writes: raise it, with
+// VERSION, when a change makes an older relay misread the store. A relay raises the store's floor
+// to its STORE_FLOOR at its first start, before it writes anything else; nothing lowers a floor.
+// Relays of 0.6.1 and before don't read it: nothing in the store stops them, so an older deployment
+// on the same store is removed or kept from running (docs/DEPLOY.md, "Older relays on the same store").
+//   fs     <data>/floor.json, {"floor": "0.6"}: a file no older relay reads, rewrites or removes
+//   redis  <prefix>floor, a list of the floors relays raised it to: the floor is the highest, so a
+//          raise is one RPUSH that can't lower it
+const RELAY_VERSION = VERSION.slice(VERSION.indexOf('/') + 1);
+const STORE_FLOOR = '0.6';
+const VERSION_RE = /^\d{1,3}(?:\.\d{1,3}){0,3}$/;
+function versionCmp(a, b) {
+  const x = a.split('.').map(Number);
+  const y = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1;
+  return 0;
+}
+// the store's floor, from what it holds there (`floors`: the versions it was raised to), and whether
+// this relay may start on it. A floor that isn't a version stops the start: whether this relay may
+// run on the store can't be told. Either refusal is `final`: starting again won't change it
+const finalErr = (message) => Object.assign(new Error(message), { final: true });
+function checkFloor(floors, where) {
+  let floor = null;
+  for (const v of floors) {
+    if (typeof v !== 'string' || !VERSION_RE.test(v)) throw finalErr(`The store's version floor (${where}) isn't a version, so this relay can't tell whether it may run on the store. Restore it from a backup.`);
+    if (floor === null || versionCmp(v, floor) > 0) floor = v;
+  }
+  if (floor !== null && versionCmp(RELAY_VERSION, floor) < 0)
+    throw finalErr(`This store takes relays of ${floor} or later, and this one is ${RELAY_VERSION}: a newer relay changed what the store holds, and this one would misread it. Run the current release here, or remove this deployment (docs/DEPLOY.md, "Older relays on the same store").`);
+  return floor;
+}
+// whether a store whose floor is `floor` is raised by this relay's first start
+const floorBelow = (floor) => floor === null || versionCmp(floor, STORE_FLOOR) < 0;
+
 // ================================================================ store: fs (one process, a data folder)
 
 function fsStore() {
   const SNAP = path.join(CFG.data, 'sphere.json');
+  const FLOOR = path.join(CFG.data, 'floor.json'); // the store's version floor (see above)
   const MSGS = path.join(CFG.data, 'messages.jsonl');
   const AUDIT = path.join(CFG.data, 'audit.jsonl');
   const KEYS = path.join(CFG.data, 'keys.txt');
@@ -921,7 +960,14 @@ function fsStore() {
   return {
     kind: 'fs',
     async init() {
+      // the version floor first: a relay older than it changes nothing here
+      const held = readFileJson(FLOOR);
+      const floor = checkFloor(held === null ? [] : [held?.floor], 'floor.json');
       fs.mkdirSync(FILES, { recursive: true, mode: 0o700 });
+      if (floorBelow(floor)) {
+        fs.writeFileSync(FLOOR + '.tmp', JSON.stringify({ floor: STORE_FLOOR }) + '\n', { mode: 0o600 });
+        fs.renameSync(FLOOR + '.tmp', FLOOR);
+      }
       // an upload a crash cut short left its temp file: nothing will finish it
       for (const f of fs.readdirSync(FILES)) if (f.startsWith('.up-')) fs.rmSync(path.join(FILES, f), { force: true });
       let snap = readFileJson(SNAP);
@@ -1275,6 +1321,7 @@ function redisStore() {
     rl: CFG.prefix + 'rl:',
     file: CFG.prefix + 'file:',
     rsv: CFG.prefix + 'rsv:', // uploads under way, per member (see reserve)
+    floor: CFG.prefix + 'floor', // the store's version floor (see checkFloor)
   };
   const LOG_KEYS = ['3', K.log, K.base, K.tail]; // what every log script starts with
   const SEQ_KEYS = ['4', K.log, K.base, K.tail, K.seq]; // and the change counter, for reads and writes
@@ -1760,6 +1807,9 @@ function redisStore() {
       if (!CFG.redisUrl || !CFG.redisToken) throw new Error('SPHERE_STORE=redis needs UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (or KV_REST_API_URL and KV_REST_API_TOKEN).');
       if (!CFG.key || !CFG.adminKey)
         throw new Error(`On the Redis store (Vercel), set SPHERE_KEY and SPHERE_ADMIN_KEY: each at least ${KEY_MIN} random characters (openssl rand -hex 24). The relay keeps only their hashes, and needs the admin key at every start.`);
+      // the version floor first: a relay older than it reads and writes nothing else here
+      const floor = checkFloor((await call(['LRANGE', K.floor, '0', '-1'])) || [], K.floor);
+      if (floorBelow(floor)) await call(['RPUSH', K.floor, STORE_FLOOR]);
       await lock(syncLocked);
       let created = false;
       if (!S.sphere) {
@@ -3341,7 +3391,9 @@ export async function handle(req, res) {
     // A start that failed (a network blip to Redis on a cold start) is tried again, at most every
     // RESTART_MS, instead of failing every request until the platform recycles this instance.
     // init() can run again: the store resumes from what it has applied, and the writes compare first.
-    if (readyErr && !IS_MAIN) {
+    // One that can't succeed (a store whose version floor is above this relay's) isn't: it would
+    // read the store again at every try
+    if (readyErr && !IS_MAIN && !readyErr.final) {
       if (!restarting && Date.now() - startedAt >= RESTART_MS) restarting = ready = start();
       if (restarting) await restarting.finally(() => { restarting = null; });
     }
