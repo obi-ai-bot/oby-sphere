@@ -14448,6 +14448,9 @@ function messageUpdateOf(u) {
 const pageHeaders = (nonce) => ({
   'content-security-policy': `default-src 'self'; script-src 'nonce-${nonce}'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; style-src-elem 'self' 'nonce-${nonce}'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
   'referrer-policy': 'no-referrer',
+  // no DNS lookups ahead of a click for the links on it: a member's link would tell whoever runs
+  // its domain's DNS that someone opened the page, and when
+  'x-dns-prefetch-control': 'off',
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'cross-origin-opener-policy': 'same-origin',

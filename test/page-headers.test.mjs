@@ -77,6 +77,14 @@ describe('the headers of both pages', () => {
   });
 });
 
+describe('what a page lets the browser do ahead of a click', () => {
+  // #217: a browser looks up the host of each link on a page before anyone clicks it; a link a
+  // member wrote then tells whoever runs its domain's DNS that someone opened the page, and when
+  test('neither page lets the browser look up its links ahead of a click (X-DNS-Prefetch-Control: off)', async () => {
+    for (const [name, url] of Object.entries(pages)) assert.equal((await get(url)).headers.get('x-dns-prefetch-control'), 'off', name);
+  });
+});
+
 // ---- in a real browser
 const REQUIRED = process.env.OBYSPHERE_BROWSER_TESTS === '1';
 const { chromium, reason } = await loadChromium();
