@@ -203,6 +203,7 @@ const S = {
   admins: new Set(), // agent ids of members who are admins (role ops); the admin key works besides
   invites: dict(), // invite id -> its record (invite ops): never its secret, only the secret's hash
   wrapped: false, // the chain holds a `wrap` event: credential hashes are keyed (see "credentials")
+  retired: new Set(), // names of private channels an admin deleted (retire ops): each comes back only as a private channel
 };
 const STARTED = now();
 const STARTED_MS = Date.now();
@@ -352,7 +353,7 @@ function apply(op, liveEvents = true) {
         delete S.channels[prev.name];
         closedChannels.delete(prev.name);
         dropMessages(new Set((byChannel.get(prev.name) || []).filter((m) => m.kind === 'system')));
-        ev.push(['channel', { ...prev, gone: true }, (st) => NOT_REPS(st) && (prev.kind === 'public' || ADMIN_STREAM(st) || (!!st.agentId && prev.members.includes(st.agentId)))]);
+        ev.push(['channel', { ...prev, gone: true, ...(op.ch.deleted ? { deleted: op.ch.deleted } : {}) }, (st) => NOT_REPS(st) && (prev.kind === 'public' || ADMIN_STREAM(st) || (!!st.agentId && prev.members.includes(st.agentId)))]);
         break;
       }
       const ch = noteChannel(op.ch);
@@ -428,6 +429,9 @@ function apply(op, liveEvents = true) {
     }
     case 'invite': // ===== invites: one made, used or revoked (the whole record each time)
       applyInvite(op);
+      break;
+    case 'retire': // deleting a channel: a private one's name, kept for private channels (deleteChannelOps)
+      if (typeof op.name === 'string' && CHANNEL_NAME.test(op.name)) S.retired.add(op.name);
       break;
   }
   if (liveEvents) for (const [e, d, who] of ev) broadcast(e, d, who);
@@ -539,11 +543,20 @@ function index(m) {
   messages.push(m);
   byId.set(m.id, m);
   nOf.set(m.id, nextN++);
-  pushTo(byChannel, m.channel, m);
-  for (const t of m.to) pushTo(asksTo, t, m);
   account(m);
   holding(m, 1);
+  if (m.deleted?.channel) return; // deleted with its channel: in no channel, thread or inbox (unindex)
+  pushTo(byChannel, m.channel, m);
+  for (const t of m.to) pushTo(asksTo, t, m);
   if (m.replyTo) pushTo(repliesOf, m.replyTo, m);
+}
+// a message deleted with its channel leaves the indexes a channel, a thread or an inbox is read from
+// (it's held still, as its tombstone, for the audit chain): a channel made again under its name
+// starts clean
+function unindex(m) {
+  dropFrom(byChannel, m.channel, m);
+  for (const t of m.to) dropFrom(asksTo, t, m);
+  if (m.replyTo) dropFrom(repliesOf, m.replyTo, m);
 }
 
 // About what a message takes in memory and in a read: its words and its envelope, whom it's to and
@@ -880,7 +893,7 @@ function fsStore() {
   const reserved = new Map(); // member id -> Map(upload id -> bytes): uploads under way
 
   // small and rarely written: files and messages are in the log, not here
-  const snapshot = () => ({ sphere: S.sphere, policy: S.policy, paused: S.paused, agents: S.agents, channels: S.channels, admins: [...S.admins], invites: S.invites });
+  const snapshot = () => ({ sphere: S.sphere, policy: S.policy, paused: S.paused, agents: S.agents, channels: S.channels, admins: [...S.admins], invites: S.invites, ...(S.retired.size ? { retired: [...S.retired] } : {}) });
   function saveNow() {
     clearTimeout(snapTimer);
     snapTimer = null;
@@ -973,7 +986,7 @@ function fsStore() {
       case 'file':
         return appendLog({ f: op.f });
       case 'delete': // deleting messages: the words leave the disk within seconds, its files at once
-        appendLog({ d: op.id, at: op.at, by: op.by, files: op.files || [] });
+        appendLog({ d: op.id, at: op.at, by: op.by, files: op.files || [], ...(op.channel ? { channel: true } : {}) });
         compactSoon();
         return removeFiles(op.files);
       case 'expire': // a cut: the messages and files it removed leave the disk at once, the messages
@@ -995,6 +1008,7 @@ function fsStore() {
       case 'agent':
         return op.urgent ? saveOp(op) : save();
       case 'channel':
+      case 'retire': // a deleted private channel's name, kept for private channels: likewise
         return saveOp(op); // who is in a private channel must survive a crash
       default:
         return; // claims, status and presence live in this process only
@@ -1095,11 +1109,12 @@ function fsStore() {
       for (const id of [].concat(snap.admins || [])) if (typeof id === 'string') apply({ t: 'role', id, admin: true }, false);
       for (const i of Object.values(snap.invites || {})) apply({ t: 'invite', i }, false);
       for (const ch of Object.values(snap.channels || {})) apply({ t: 'channel', ch }, false);
+      for (const name of [].concat(snap.retired || [])) apply({ t: 'retire', name }, false);
       // changes to members and channels made after sphere.json was last written (a crash before the timer's rewrite)
       readLog(OPS, (line) => {
         try {
           const op = JSON.parse(line);
-          if ((op?.t === 'agent' && op.a?.id) || (op?.t === 'channel' && op.ch?.name)) apply(op, false);
+          if ((op?.t === 'agent' && op.a?.id) || (op?.t === 'channel' && op.ch?.name) || op?.t === 'retire') apply(op, false);
         } catch {}
       });
       const oldFiles = Object.values(snap.files || {}); // an older version kept file records in the snapshot
@@ -1136,7 +1151,7 @@ function fsStore() {
           const m = byId.get(o.p);
           if (m) for (const k of ['claimedAt', 'startedAt', 'waiting']) if (k !== 'waiting' || !m.deleted) if (o[k]) m[k] = o[k]; else if (o[k] === null) delete m[k];
         } else if (o.d) {
-          apply({ t: 'delete', id: o.d, at: o.at, by: o.by, files: [].concat(o.files || []) }, false); // deleting messages (a crash before the rewrite)
+          apply({ t: 'delete', id: o.d, at: o.at, by: o.by, files: [].concat(o.files || []), ...(o.channel === true ? { channel: true } : {}) }, false); // deleting messages (a crash before the rewrite)
           pending = true;
         } else if ('x' in o) {
           apply({ t: 'expire', upto: o.x, ...(Array.isArray(o.ids) ? { ids: o.ids, who: o.who ?? null } : {}), why: o.why, at: o.at, files: [].concat(o.files || []) }, false); // a cut (likewise)
@@ -1788,7 +1803,7 @@ function redisStore() {
         try {
           const [p, op] = JSON.parse(s);
           if (p >= applied || op.t === 'tally') apply(op);
-          else if (op.t === 'msg' && op.m?.deleted) apply({ t: 'delete', id: op.m.id, at: op.m.deleted.at, by: op.m.deleted.by });
+          else if (op.t === 'msg' && op.m?.deleted) apply({ t: 'delete', id: op.m.id, at: op.m.deleted.at, by: op.m.deleted.by, ...(op.m.deleted.channel ? { channel: true } : {}) });
           else if (op.t === 'file' && op.f?.deleted) apply({ t: 'delete', files: [op.f.id] });
           if (op.t === 'msg' || op.t === 'file') held.add(op.m?.id ?? op.f?.id);
           if (op.t === 'channel' && op.ch?.name) named.add(op.ch.name);
@@ -2180,6 +2195,8 @@ function recordKey(op) {
       return 'r:' + op.id;
     case 'invite': // invites: the whole record, made, used or revoked
       return 'i:' + op.i?.id;
+    case 'retire': // a deleted private channel's name, for good
+      return 'x:' + op.name;
     default:
       return null;
   }
@@ -2236,7 +2253,7 @@ function foldOps(entries, retain = Infinity) {
     if (op.t === 'agent' && (op.a?.removed || op.a?.suspended)) cleared.set(op.a.id, i);
     if (op.t === 'presence' && op.role === 'rep' && !op.on) cleared.set(op.agent, i);
     if (op.t === 'delete' && typeof op.id === 'string') {
-      deleted.set(op.id, { at: op.at, by: op.by });
+      deleted.set(op.id, { at: op.at, by: op.by, channel: op.channel === true });
       for (const f of op.files || []) deletedFiles.add(f);
     }
     if (op.t === 'expire') {
@@ -2261,7 +2278,7 @@ function foldOps(entries, retain = Infinity) {
     if (op.t === 'msg') {
       if (!kept.has(op.m.id) || !once('m:' + op.m.id)) return;
       const d = deleted.get(op.m.id);
-      out.push(d && !op.m.deleted ? [p, { t: 'msg', m: tombstoneOf(op.m, d) }] : [p, op]);
+      out.push(d && (!op.m.deleted || (d.channel && !op.m.deleted.channel)) ? [p, { t: 'msg', m: tombstoneOf(op.m, op.m.deleted ? { ...op.m.deleted, channel: true } : d) }] : [p, op]);
     } else if (op.t === 'audit') {
       if (once('e:' + op.e.seq)) out.push([p, op]);
     } else if (op.t === 'patch') {
@@ -2445,6 +2462,7 @@ setInterval(() => {
 
 const AGENT_ID = /^a_[A-Za-z0-9_-]{1,32}$/;
 const MSG_ID = /^m_[A-Za-z0-9_-]{1,32}$/;
+const CHANNEL_NAME = /^[a-z0-9-]{1,32}$/;
 function agentByName(n) {
   const raw = String(n || '').replace(/^@/, '');
   if (AGENT_ID.test(raw) && Object.hasOwn(S.agents, raw)) return S.agents[raw].removed ? null : S.agents[raw];
@@ -2826,7 +2844,11 @@ function buildMessage(b, me, body, pre) {
     if (!text.trim() && !files.length) throw err(400, 'bad_request', 'An empty message: give it text or a file.');
   }
 
-  if (!S.channels[channel]) channelRoom(me, 'channel'); // a post to a new name makes a channel
+  if (!S.channels[channel]) {
+    // a post to a new name makes a channel, but not one an admin deleted while it was private (deleteChannelOps)
+    if (S.retired.has(channel)) throw err(410, 'channel_deleted', `#${channel} was a private channel, and an admin deleted it: nothing posted to it reaches anyone. Its name comes back only as a private channel.`);
+    channelRoom(me, 'channel');
+  }
   ensureChannelOp(b, channel, body.topic || '', me.id);
   for (const meta of pre) b.push({ t: 'file', f: meta });
   // a file's record names the message it was first sent with (an upload of the sender's own, not
@@ -2902,13 +2924,15 @@ function cleanMeta(meta) {
 // files' records keep only {id, deleted}, and the quota they used comes back. The audit log
 // records a `delete` event carrying the same content hash as the message's own event, so the
 // chain still verifies (verifyChain). Those who got the message get `message-delete`.
+// An admin deleting a channel (deleteChannelOps) deletes each of its messages this way, and its
+// tombstones say so (`deleted.channel`): hidden from every read, and in no channel's index.
 
 const TOMBSTONE_KEYS = ['id', 'ts', 'channel', 'from', 'kind', 'to', 'replyTo', 'cause', 'depth', 'claimedAt', 'startedAt'];
 
-function tombstoneOf(m, { at, by }) {
+function tombstoneOf(m, { at, by, channel }) {
   const t = {};
   for (const k of TOMBSTONE_KEYS) if (m[k] !== undefined) t[k] = m[k];
-  t.deleted = { at, by };
+  t.deleted = { at, by, ...(channel ? { channel: true } : {}) };
   return t;
 }
 
@@ -2934,8 +2958,9 @@ function unaccount(m) {
   if (i >= 0) s.samples.splice(i, 1);
 }
 
-// apply(): { t: 'delete', id, by, at, files }. Its files first: an instance may hold them as they
-// were even when the log already gave it the tombstone (overwritten on Redis).
+// apply(): { t: 'delete', id, by, at, files, channel? }. Its files first: an instance may hold them
+// as they were even when the log already gave it the tombstone (overwritten on Redis). `channel`:
+// deleted with its channel, a tombstone already made so too (its deletion's own at and by)
 function applyDelete(op, ev) {
   for (const id of [].concat(op.files || [])) {
     const f = Object.hasOwn(S.files, id) ? S.files[id] : null;
@@ -2944,10 +2969,17 @@ function applyDelete(op, ev) {
     S.files[id] = { id, deleted: true };
   }
   const m = byId.get(op.id);
-  if (!m || m.deleted) return;
+  if (!m || m.deleted?.channel) return;
+  if (m.deleted) {
+    if (!op.channel) return;
+    unindex(m);
+    m.deleted = { ...m.deleted, channel: true };
+    return;
+  }
   unaccount(m);
   holding(m, -1);
   const t = tombstoneOf(m, op);
+  if (op.channel) unindex(m);
   for (const k of Object.keys(m)) delete m[k];
   Object.assign(m, t); // in place: every index holds it
   holding(m, 1);
@@ -2956,19 +2988,58 @@ function applyDelete(op, ev) {
   if (waiters.has(m.id)) for (const wake of waiters.get(m.id)) wake();
 }
 
-// the operations for one deletion, built from the message as it is (not yet a tombstone)
-function buildDelete(b, me, m) {
+// the operations for one deletion, built from the message as it is (not yet a tombstone).
+// who: whoever deletes it, { id, name } (an admin deleting its channel: the operator for the admin key)
+function buildDelete(b, me, m, { who = me, channel = false } = {}) {
   const files = Object.values(S.files).filter((f) => !f.deleted && f.messageId === m.id).map((f) => f.id);
   const name = (id) => S.agents[id]?.name ?? '?';
   const parent = m.replyTo ? byId.get(m.replyTo) : null;
   const what = m.kind === 'ask' ? `an ask to ${m.to.map(name).join(', ')}` : m.kind === 'reply' ? `a reply to ${parent?.from ? name(parent.from) : 'an ask'}` : 'a post';
   const target = m.kind === 'ask' ? (m.to[0] ?? null) : m.kind === 'reply' ? (parent?.from ?? null) : null;
   const n = (m.files || []).length;
-  const detail = `${me.name} deleted ${what} · #${m.channel} · ${fmtBytes(sizeOf(m))}${m.sealed ? ' sealed' : ''}${n ? ` · ${n} file${n > 1 ? 's' : ''}` : ''}`;
+  const detail = `${who.name} deleted ${what}${channel ? ` by ${m.from ? name(m.from) : '?'}` : ''} · #${m.channel} · ${fmtBytes(sizeOf(m))}${m.sealed ? ' sealed' : ''}${n ? ` · ${n} file${n > 1 ? 's' : ''}` : ''}${channel ? ', with its channel' : ''}`;
   // the content hash its own event carried: the message as posted
-  b.audit('delete', { actor: me.id, target, ref: m.id, content: contentHash(m), detail });
-  b.push({ t: 'delete', id: m.id, by: me.id, at: now(), files });
+  b.audit('delete', { actor: who.id, target, ref: m.id, content: contentHash(m), detail });
+  b.push({ t: 'delete', id: m.id, by: who.id, at: now(), files, ...(channel ? { channel: true } : {}) });
   b.result = m;
+}
+
+// ===== deleting a channel (#202 step 3)
+//
+// An admin deletes a channel (DELETE /api/admin/channels/:name, with the admin key or an admin's
+// token): each of its messages becomes a tombstone as deleting a message makes one (buildDelete:
+// its words, envelope and files leave memory and storage, the same `delete` event keeps the chain
+// verified), then its record goes, as a freed one does (freeChannelsOf): its own system lines in a
+// cut of their own, its slot in the Sphere's 2,000 back, and `channel` with `gone: true` (and
+// `deleted`) to whoever saw it. Its tombstones are hidden from every read and in no channel's index,
+// so a channel made again under its name starts clean, and reaches only whoever is in it then.
+// Not #general (every join posts its line there, and makes it again), and not a direct conversation
+// (two members' own: it goes when one of them is removed with nothing in it). A private channel's
+// name comes back only as a private channel (S.retired): its members' CLIs and Obys post to it by
+// name, and a public one of that name would take what they meant for a few to everyone; a post to
+// it by name, while there's none, is refused (`410 channel_deleted`) instead of making one.
+// At most `max` messages in a commit (each a delete operation, an overwrite on Redis and an audit
+// event): pushes them, and when none is left, the rest. Returns how many it deleted, and whether
+// the channel went.
+const CHANNEL_DELETE_BATCH = 100;
+function deleteChannelOps(b, me, who, ch, max = CHANNEL_DELETE_BATCH, before = 0) {
+  const held = byChannel.get(ch.name) || [];
+  const said = held.filter((m) => m.kind !== 'system');
+  const batch = said.slice(0, max);
+  for (const m of batch) {
+    if (m.deleted) b.push({ t: 'delete', id: m.id, by: m.deleted.by, at: m.deleted.at, files: [], channel: true }); // deleted before: its own event says so already
+    else buildDelete(b, me, m, { who, channel: true });
+  }
+  if (said.length > max) return { n: batch.length, gone: false };
+  const lines = held.filter((m) => m.kind === 'system').map((m) => m.id);
+  const at = now();
+  if (lines.length) b.push({ t: 'expire', why: 'channel', ids: lines, who: null, upto: null, at, files: [] });
+  b.push({ t: 'channel', ch: { ...ch, gone: true, deleted: { at, by: who.id } } });
+  if (ch.kind === 'private' && !S.retired.has(ch.name)) b.push({ t: 'retire', name: ch.name });
+  const n = before + batch.length;
+  const people = ch.members.filter((id) => S.agents[id] && !S.agents[id].removed).length;
+  b.audit('channel', { actor: who.id, detail: `#${ch.name} deleted (${ch.kind}, ${people} member${people === 1 ? '' : 's'}): ${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} in it ${n === 1 ? 'is a tombstone' : 'are tombstones'} now${ch.kind === 'private' ? ', and its name comes back only as a private channel' : ''}${who.by}` });
+  return { n: batch.length, gone: true };
 }
 
 // ===== keeping messages for a set time (#139)
@@ -2995,16 +3066,17 @@ function cutSlack(retain = S.policy.retainMessages) {
 function keepMs(policy = S.policy) {
   return Math.max(0, Number(policy?.keepDays) || 0) * 864e5;
 }
-// older than the Sphere keeps messages: hidden now, removed at the next cut
+// older than the Sphere keeps messages: hidden now, removed at the next cut. A tombstone of a
+// deleted channel is hidden from everyone, admins too: its channel is gone, and with it who may read it
 function hidden(m) {
+  if (m.deleted?.channel) return true;
   const ms = keepMs();
   return !!ms && Date.parse(m.ts) < Date.now() - ms;
 }
 function shown(list) {
   const ms = keepMs();
-  if (!ms) return list;
   const t = Date.now() - ms;
-  return list.filter((m) => !(Date.parse(m.ts) < t));
+  return list.filter((m) => !m.deleted?.channel && !(ms && Date.parse(m.ts) < t));
 }
 
 // apply(): the messages up to `upto` (a prefix, in log order), or the ones `ids` names (a share
@@ -3038,17 +3110,14 @@ function dropMessages(gone) {
     holding(m, -1);
   }
   if (gone.size <= 64) {
-    for (const m of gone) {
-      dropFrom(byChannel, m.channel, m);
-      for (const t of m.to) dropFrom(asksTo, t, m);
-      if (m.replyTo) dropFrom(repliesOf, m.replyTo, m);
-    }
+    for (const m of gone) if (!m.deleted?.channel) unindex(m);
     return;
   }
   byChannel.clear();
   asksTo.clear();
   repliesOf.clear();
   for (const m of messages) {
+    if (m.deleted?.channel) continue;
     pushTo(byChannel, m.channel, m);
     for (const t of m.to) pushTo(asksTo, t, m);
     if (m.replyTo) pushTo(repliesOf, m.replyTo, m);
@@ -3431,6 +3500,7 @@ async function channelRoute(req, res, url, me) {
     await store.commit((b) => {
       stillMember(me);
       if (S.channels[name]) throw err(409, 'name_taken', `There's already a channel named #${name}.`);
+      if (S.retired.has(name) && !body.private) throw err(409, 'name_taken', `#${name} was a private channel an admin deleted: its name comes back only as a private channel, so what its members' Obys post to it by name never reaches anyone outside it. Make it private, or pick another name.`);
       channelRoom(me, 'channel');
       const kind = body.private ? 'private' : 'public';
       const members = [me.id, ...want];
@@ -4215,6 +4285,35 @@ async function route(req, res, url) {
         if (freed) b.audit('channel', { actor, target: a.id, detail: `${freed}, with nothing in them, freed: ${a.name} was removed${by}` });
       });
       return send(res, 200, { ok: true });
+    }
+    // ===== deleting a channel (#202 step 3, see deleteChannelOps): not #general, not a direct
+    // conversation. A commit at a time, CHANNEL_DELETE_BATCH messages each, until none is left and
+    // its record goes; posts that come meanwhile go with it. Allowed while paused: it adds nothing
+    if (m === 'DELETE' && (mm = p.match(/^\/api\/admin\/channels\/([a-z0-9-]{1,32})$/))) {
+      const name = mm[1];
+      const ch0 = S.channels[name];
+      if (!ch0) throw err(404, 'not_found', 'There is no such channel.');
+      if (name === 'general') throw err(400, 'bad_request', "#general isn't deleted: it's where every member meets, and every join comes back to it.");
+      if (ch0.kind === 'dm') throw err(403, 'forbidden', "A direct conversation isn't an admin's to delete: it's its two members' own, and goes when one of them is removed with nothing in it.");
+      const who = { id: actor, name: me ? me.name : 'the admin key', by };
+      let done = 0;
+      for (let round = 0; ; round++) {
+        if (round >= 1000) throw err(503, 'busy', `The Sphere is busy: ${done.toLocaleString('en-US')} of #${name}'s messages are tombstones, and the rest came faster than they went. Try again.`);
+        const b = await store.commit((b) => {
+          stillAdmin();
+          const ch = S.channels[name];
+          // deleted meanwhile (by another admin), or made again since: what this request began is done
+          if (!ch || ch.kind !== ch0.kind || ch.createdAt !== ch0.createdAt) {
+            if (!round) throw err(404, 'not_found', 'There is no such channel.');
+            return void (b.result = { n: 0, gone: true });
+          }
+          b.result = deleteChannelOps(b, me, who, ch, CHANNEL_DELETE_BATCH, done);
+        });
+        done += b.result.n;
+        if (b.result.gone) break;
+        await new Promise((r) => setImmediate(r)); // streams take this commit's events before the next
+      }
+      return send(res, 200, { ok: true, channel: name, messages: done });
     }
     // a removed member's handle, given out again: its record stays (old messages keep their author),
     // and a new member may join with it. Audited (`release`)
