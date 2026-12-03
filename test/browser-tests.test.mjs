@@ -206,9 +206,9 @@ if (!chromium) {
             await side.getByRole('img', { name: sphere.name, exact: true }).waitFor({ state: 'attached' });
             assert.equal(await page.getByRole('img', { name: /^You: / }).count(), 0, 'no avatar of you');
             assert.equal(await page.getByRole('button', { name: /^You: / }).count(), 0, 'no account button');
-            // it says it's yours: in the tab, and under the Sphere's name (#193)
-            await side.getByText('Your console', { exact: true }).waitFor();
+            // it says it's yours: in the tab, and whose it is under the Sphere's name (#193), with no chip
             await side.getByText('Alice Test (@alice)').waitFor();
+            assert.equal(await side.getByText('Your console', { exact: true }).count(), 0, 'no "Your console" chip');
             assert.equal(await page.title(), `${sphere.name} · your console`);
             await goTo(page, 'Your Oby');
             await title(page, 'Your Oby').waitFor();
