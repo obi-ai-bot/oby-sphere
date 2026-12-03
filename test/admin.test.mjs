@@ -128,14 +128,16 @@ describe('admins on the relay (fs store)', () => {
   });
 
   test('/api/info and the Agent object say who is an admin', async () => {
-    const { agents } = await call('GET', '/api/agents', { key: KEY });
+    const { agents } = await call('GET', '/api/agents', { token: bob.token });
     assert.ok(agents.every((a) => typeof a.admin === 'boolean'), 'every agent says admin: true or false');
     assert.deepEqual(agents.filter((a) => a.admin).map((a) => a.name), ['alice']);
     const asKey = await call('GET', '/api/info', { key: KEY, admin: ADMIN });
     assert.equal(asKey.admin, true);
     assert.equal(asKey.me, null);
-    const asViewer = await call('GET', '/api/info', { key: KEY });
-    assert.equal(asViewer.admin, false);
+    // the join key alone: the Sphere's name and whether it's sealed, for its front door, and nothing else
+    const asJoinKey = await call('GET', '/api/info', { key: KEY });
+    assert.deepEqual([asJoinKey.status, asJoinKey.admin, asJoinKey.me], [200, false, null]);
+    assert.deepEqual(asJoinKey.sphere, { name: asKey.sphere.name, policy: { sealed: asKey.sphere.policy.sealed } });
     const asBob = await call('GET', '/api/info', { token: bob.token });
     assert.equal(asBob.admin, false);
     assert.equal(asBob.me.admin, false);
@@ -179,8 +181,9 @@ describe('admins on the relay (fs store)', () => {
       assert.equal(r.status, 403, `${m} ${u}`);
       assert.equal(r.code, 'forbidden');
     }
-    // a viewer with the join key can't either
-    assert.equal((await call('POST', '/api/admin/policy', { key: joinKey, body: { maxDepth: 5 } })).status, 403);
+    // nor the join key: it only joins
+    const keyOnly = await call('POST', '/api/admin/policy', { key: joinKey, body: { maxDepth: 5 } });
+    assert.deepEqual([keyOnly.status, keyOnly.code], [403, 'join_key_only']);
     assert.equal((await call('GET', '/api/info', { token: bob.token })).sphere.policy.maxDepth, 2, 'nothing changed');
   });
 
@@ -227,7 +230,7 @@ describe('admins on the relay (fs store)', () => {
   });
 
   test('role changes reach every stream as agent events', async () => {
-    const s = openStream(relay.base, { 'x-sphere-key': joinKey });
+    const s = openStream(relay.base, { 'x-admin-key': ADMIN });
     await sleep(200);
     await call('POST', `/api/admin/agents/${bob.agent.id}/role`, { token: alice.token, body: { admin: true } });
     const got = await until(() => s.events.find((e) => e.ev === 'agent' && e.data.id === bob.agent.id && e.data.admin === true));
@@ -239,7 +242,7 @@ describe('admins on the relay (fs store)', () => {
 
   test('removing an admin drops its role, and the audit log says so', async () => {
     assert.equal((await call('DELETE', `/api/admin/agents/${carol.agent.id}`, { token: alice.token })).status, 200);
-    const c = (await call('GET', '/api/agents', { key: joinKey })).agents.find((a) => a.id === carol.agent.id);
+    const c = (await call('GET', '/api/agents', { token: alice.token })).agents.find((a) => a.id === carol.agent.id);
     assert.equal(c.removed, true);
     assert.equal(c.admin, false);
     assert.equal((await call('GET', '/api/info', { token: carol.token })).status, 401, 'its token is gone');
@@ -248,7 +251,7 @@ describe('admins on the relay (fs store)', () => {
   });
 
   test('the audit log records every role change, verified, and never a key', async () => {
-    const r = await fetch(relay.base + '/api/audit?limit=1000', { headers: { 'x-sphere-key': joinKey } });
+    const r = await fetch(relay.base + '/api/audit?limit=1000', { headers: { authorization: `Bearer ${alice.token}` } });
     const raw = await r.text();
     const au = JSON.parse(raw);
     assert.equal(au.verified, true);

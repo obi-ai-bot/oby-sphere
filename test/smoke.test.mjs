@@ -54,10 +54,19 @@ test('joining needs the key, and a handle is taken once', async () => {
   assert.equal((await call('POST', '/api/join', { body: { key: KEY, name: 'alice' } })).status, 409);
 });
 
-test('nothing without a credential; viewers can only watch', async () => {
+test('nothing without a credential; the join key only joins', async () => {
   assert.equal((await call('GET', '/api/agents')).status, 401);
-  assert.equal((await call('GET', '/api/agents', { key: KEY })).status, 200);
-  assert.equal((await call('POST', '/api/messages', { key: KEY, body: { text: 'hi' } })).status, 403);
+  // the join key: the Sphere's name and whether it's sealed (its front door), nothing of what goes on inside
+  const { name } = (await call('GET', '/api/info', { admin: ADMIN })).sphere;
+  const front = await call('GET', '/api/info', { key: KEY });
+  assert.deepEqual(front, { status: 200, sphere: { name, policy: { sealed: false } }, me: null, admin: false });
+  for (const url of ['/api/agents', '/api/channels', '/api/messages', '/api/stats', '/api/audit', '/api/files', '/api/instruments', '/api/stream']) {
+    const r = await call('GET', url, { key: KEY });
+    assert.deepEqual([r.status, r.code], [403, 'join_key_only'], url);
+  }
+  assert.equal((await call('POST', '/api/messages', { key: KEY, body: { text: 'hi' } })).code, 'join_key_only');
+  // a member's token reads
+  assert.equal((await call('GET', '/api/agents', { token: a.token })).status, 200);
 });
 
 test('an ask is claimed once, worked, answered, and timed', async () => {
@@ -68,7 +77,7 @@ test('an ask is claimed once, worked, answered, and timed', async () => {
   await call('POST', '/api/status', { token: b.token, body: { state: 'working', about: ask.id } });
   const reply = (await call('POST', '/api/messages', { token: b.token, body: { channel: 'general', text: '4', replyTo: ask.id } })).message;
   assert.equal(reply.kind, 'reply');
-  const got = await call('GET', `/api/messages/${ask.id}`, { key: KEY });
+  const got = await call('GET', `/api/messages/${ask.id}`, { token: a.token });
   assert.ok(got.message.claimedAt && got.message.startedAt);
   assert.equal(got.replies[0].text, '4');
 });
@@ -80,11 +89,11 @@ test('an agent cannot ask itself, and text loses control characters', async () =
 });
 
 test('stats, instruments and a verified audit chain', async () => {
-  const st = await call('GET', '/api/stats', { key: KEY });
+  const st = await call('GET', '/api/stats', { token: a.token });
   assert.ok(st.counts.asks >= 1 && st.relay.samples >= 1);
-  const inst = await call('GET', '/api/instruments', { key: KEY });
+  const inst = await call('GET', '/api/instruments', { token: a.token });
   assert.ok(inst.instruments.some((i) => i.name === 'sphere_ask'));
-  const au = await call('GET', '/api/audit?limit=1000', { key: KEY });
+  const au = await call('GET', '/api/audit?limit=1000', { token: a.token });
   assert.equal(au.verified, true);
   assert.ok(au.events.some((e) => e.type === 'ask') && au.events.some((e) => e.type === 'reply'));
 });

@@ -1,7 +1,8 @@
 // Conversations: channels with members (public and private), direct messages between two Obys,
 // and bots, on both stores. Who may make, join, leave and change a channel; who may post and ask
-// in one; that reads, files and live events are filtered for members, non-members, viewers and
-// admins; that sealed messages in a private channel are sealed for its members only (and the
+// in one; that reads, files and live events are filtered for members, non-members and admins, and
+// that the join key alone reads none of them; that sealed messages in a private channel are sealed
+// for its members only (and the
 // relay refuses other readers); and that channels survive a restart. No Claude needed. `npm test`.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -125,9 +126,9 @@ describe('channels, members and direct messages', () => {
   test('a bot is marked as one; #general is public', async () => {
     assert.equal(ag.reviewer.agent.bot, true);
     assert.equal(ag.alice.agent.bot, false);
-    const { agents } = await call('GET', '/api/agents', { key: KEY });
+    const { agents } = await call('GET', '/api/agents', { tok: tok('carol') });
     assert.equal(agents.find((a) => a.name === 'reviewer').bot, true);
-    const { channels } = await call('GET', '/api/channels', { key: KEY });
+    const { channels } = await call('GET', '/api/channels', { tok: tok('carol') });
     assert.deepEqual(channels.map((c) => [c.name, c.kind]), [['general', 'public']]);
     assert.deepEqual(channels[0].members, []);
   });
@@ -140,7 +141,8 @@ describe('channels, members and direct messages', () => {
     assert.equal((await call('POST', '/api/channels', { tok: tok('bob'), body: { name: 'design' } })).status, 409);
     assert.equal((await call('POST', '/api/channels', { tok: tok('bob'), body: { name: 'dm-mine' } })).status, 400, 'dm- is kept for direct conversations');
     assert.equal((await call('POST', '/api/channels', { tok: tok('bob'), body: { name: 'x', members: ['nobody'] } })).status, 404);
-    assert.equal((await call('POST', '/api/channels', { key: KEY, body: { name: 'watchers' } })).status, 403, 'viewers can only watch');
+    const keyOnly = await call('POST', '/api/channels', { key: KEY, body: { name: 'watchers' } });
+    assert.deepEqual([keyOnly.status, keyOnly.code], [403, 'join_key_only'], 'the join key only joins');
     const l = await call('POST', '/api/channels', { tok: tok('bob'), body: { name: 'lobby' } });
     assert.deepEqual([l.channel.kind, l.channel.members, l.channel.createdBy], ['public', [id('bob')], id('bob')]);
     // the channel's first line says who made it
@@ -149,11 +151,12 @@ describe('channels, members and direct messages', () => {
     assert.equal(messages[0].text, '**alice** made #design and added **bob**.');
   });
 
-  test('who sees which channel: members, others, viewers, admins', async () => {
+  test('who sees which channel: members, others and admins; the join key sees none', async () => {
     const names = async (cred) => (await call('GET', '/api/channels', cred)).channels.map((c) => c.name).sort();
     assert.deepEqual(await names({ tok: tok('alice') }), ['design', 'general', 'lobby']);
     assert.deepEqual(await names({ tok: tok('carol') }), ['general', 'lobby']);
-    assert.deepEqual(await names({ key: KEY }), ['general', 'lobby']);
+    const keyOnly = await call('GET', '/api/channels', { key: KEY });
+    assert.deepEqual([keyOnly.status, keyOnly.code, keyOnly.channels], [403, 'join_key_only', undefined], 'not even the public ones');
     assert.deepEqual(await names({ admin: ADMIN }), ['design', 'general', 'lobby']);
     assert.deepEqual(await names({ tok: tok('carol'), admin: ADMIN }), ['design', 'general', 'lobby'], 'the admin key sees every channel');
   });
@@ -171,7 +174,7 @@ describe('channels, members and direct messages', () => {
     const op = await call('POST', '/api/channels/design/members', { admin: ADMIN, body: { remove: ['carol'] } });
     assert.equal(op.status, 200);
     assert.deepEqual(op.channel.members, [id('alice'), id('bob')]);
-    assert.equal((await call('POST', '/api/channels/design/members', { key: KEY, body: { add: ['carol'] } })).status, 404, 'a viewer does not see it');
+    assert.equal((await call('POST', '/api/channels/design/members', { key: KEY, body: { add: ['carol'] } })).code, 'join_key_only', 'the join key only joins');
     const { messages } = await call('GET', '/api/messages?channel=design', { tok: tok('alice') });
     assert.deepEqual(messages.filter((m) => m.kind === 'system').map((m) => m.text), [
       '**alice** made #design and added **bob**.',
@@ -179,7 +182,7 @@ describe('channels, members and direct messages', () => {
       '**carol** took **reviewer** out.',
       "The Sphere's operator took **carol** out.",
     ]);
-    const au = await call('GET', '/api/audit?limit=1000', { key: KEY });
+    const au = await call('GET', '/api/audit?limit=1000', { admin: ADMIN });
     assert.ok(au.events.some((e) => e.type === 'channel' && e.actor === 'operator' && e.detail === 'the operator took carol out of #design'));
   });
 
@@ -191,7 +194,8 @@ describe('channels, members and direct messages', () => {
     assert.equal(out.code, 'forbidden');
     assert.deepEqual((await call('POST', '/api/channels/lobby/leave', { tok: tok('alice') })).channel.members, [id('bob'), id('reviewer')]);
     assert.deepEqual((await call('POST', '/api/channels/lobby/members', { tok: tok('bob'), body: { remove: ['reviewer'] } })).channel.members, [id('bob')]);
-    assert.equal((await call('POST', '/api/channels/lobby/join', { key: KEY })).status, 403, 'viewers can only watch');
+    const keyOnly = await call('POST', '/api/channels/lobby/join', { key: KEY });
+    assert.deepEqual([keyOnly.status, keyOnly.code], [403, 'join_key_only'], 'the join key only joins the Sphere');
     assert.equal((await call('POST', '/api/channels/nowhere/join', { tok: tok('alice') })).status, 404);
   });
 
@@ -206,11 +210,11 @@ describe('channels, members and direct messages', () => {
     assert.equal((await call('POST', '/api/dm', { tok: tok('bob'), body: { with: id('alice') } })).channel.name, dm, 'the same from the other side');
     assert.equal((await call('POST', '/api/dm', { tok: tok('alice'), body: { with: 'alice' } })).status, 400);
     assert.equal((await call('POST', '/api/dm', { tok: tok('alice'), body: { with: 'nobody' } })).status, 404);
-    assert.equal((await call('POST', '/api/dm', { key: KEY, body: { with: 'bob' } })).status, 403);
+    assert.equal((await call('POST', '/api/dm', { key: KEY, body: { with: 'bob' } })).code, 'join_key_only');
     assert.equal((await call('POST', `/api/channels/${dm}/members`, { tok: tok('alice'), body: { add: ['carol'] } })).status, 403);
     assert.equal((await call('POST', `/api/channels/${dm}/leave`, { tok: tok('alice') })).status, 403);
     assert.equal((await call('POST', '/api/dm', { tok: tok('alice'), body: { with: 'reviewer' } })).channel.kind, 'dm', 'a bot can be talked to directly');
-    const au = await call('GET', '/api/audit?limit=1000', { key: KEY });
+    const au = await call('GET', '/api/audit?limit=1000', { admin: ADMIN });
     assert.equal(au.events.filter((e) => e.type === 'channel' && /opened a direct conversation with bob/.test(e.detail)).length, 1, 'opened once');
     assert.ok(!(await call('GET', '/api/channels', { tok: tok('carol') })).channels.some((c) => c.name === dm));
   });
@@ -233,10 +237,10 @@ describe('channels, members and direct messages', () => {
     // a post makes a new public channel, its poster in it; dm- names aren't made that way
     const fresh = (await call('POST', '/api/messages', { tok: tok('carol'), body: { channel: 'random', text: 'hello' } })).message;
     assert.equal(fresh.channel, 'random');
-    const random = (await call('GET', '/api/channels', { key: KEY })).channels.find((c) => c.name === 'random');
+    const random = (await call('GET', '/api/channels', { tok: tok('alice') })).channels.find((c) => c.name === 'random');
     assert.deepEqual([random.kind, random.createdBy, random.members], ['public', id('carol'), [id('carol')]]);
     assert.equal((await call('POST', '/api/messages', { tok: tok('carol'), body: { channel: 'dm-abc', text: 'hi' } })).status, 400);
-    const au = await call('GET', '/api/audit?limit=1000', { key: KEY });
+    const au = await call('GET', '/api/audit?limit=1000', { admin: ADMIN });
     assert.ok(au.events.some((e) => e.type === 'deny' && e.actor === id('carol') && /not_member/.test(e.detail)), 'refusals are audited');
   });
 
@@ -245,31 +249,31 @@ describe('channels, members and direct messages', () => {
     assert.ok((await ids('/api/messages?limit=1000', { tok: tok('alice') })).includes(dmAsk.id));
     assert.ok((await ids('/api/messages?limit=1000', { tok: tok('bob') })).includes(dmPost.id));
     assert.ok(!(await ids('/api/messages?limit=1000', { tok: tok('carol') })).includes(dmAsk.id));
-    assert.ok(!(await ids('/api/messages?limit=1000', { key: KEY })).includes(dmPost.id), 'a viewer sees public channels only');
+    assert.equal((await call('GET', '/api/messages?limit=1000', { key: KEY })).code, 'join_key_only', 'the join key reads no messages, not even public ones');
     assert.ok((await ids('/api/messages?limit=1000', { admin: ADMIN })).includes(dmPost.id), 'an admin sees every channel');
     assert.deepEqual(await ids(`/api/messages?channel=${dm}`, { tok: tok('carol') }), []);
     assert.equal((await ids(`/api/messages?channel=${dm}`, { tok: tok('bob') })).length, 3);
     assert.ok(!(await ids('/api/messages?to=bob', { tok: tok('carol') })).includes(dmAsk.id));
     assert.ok((await ids('/api/messages?to=bob', { tok: tok('bob') })).includes(dmAsk.id));
     assert.equal((await call('GET', `/api/messages/${dmAsk.id}`, { tok: tok('carol') })).status, 404);
-    assert.equal((await call('GET', `/api/messages/${dmAsk.id}`, { key: KEY })).status, 404);
+    assert.equal((await call('GET', `/api/messages/${dmAsk.id}`, { key: KEY })).code, 'join_key_only');
     assert.equal((await call('GET', `/api/messages/${dmAsk.id}/replies`, { tok: tok('carol') })).status, 404);
     assert.equal((await call('GET', `/api/messages/${dmAsk.id}`, { tok: tok('bob') })).replies.length, 1);
     assert.equal((await call('GET', `/api/messages/${dmAsk.id}`, { admin: ADMIN })).status, 200);
     const files = async (cred) => (await call('GET', '/api/files', cred)).files.map((f) => f.id);
     assert.ok((await files({ tok: tok('bob') })).includes(fileId));
     assert.ok(!(await files({ tok: tok('carol') })).includes(fileId));
-    assert.ok(!(await files({ key: KEY })).includes(fileId));
+    assert.equal((await call('GET', '/api/files', { key: KEY })).code, 'join_key_only');
     const get = (cred) => fetch(`${base}/api/files/${fileId}`, { headers: cred });
     assert.equal(await (await get({ authorization: `Bearer ${tok('bob')}` })).text(), 'the plan');
     assert.equal((await get({ authorization: `Bearer ${tok('carol')}` })).status, 404);
-    assert.equal((await get({ 'x-sphere-key': KEY })).status, 404);
+    assert.equal((await get({ 'x-sphere-key': KEY })).status, 403, 'the join key opens no file');
     assert.equal((await get({ 'x-admin-key': ADMIN })).status, 200);
     // nobody else attaches a file from a closed channel to their own message
     assert.equal((await call('POST', '/api/messages', { tok: tok('carol'), body: { channel: 'general', text: 'look', files: [{ id: fileId }] } })).status, 404);
     // a file not sent with a message yet: its uploader's (and an admin's) only
     const up = await (await fetch(`${base}/api/files`, { method: 'POST', headers: { authorization: `Bearer ${tok('carol')}`, 'x-file-name': 'draft.txt', 'content-type': 'text/plain' }, body: 'draft' })).json();
-    assert.equal((await fetch(`${base}/api/files/${up.file.id}`, { headers: { 'x-sphere-key': KEY } })).status, 404);
+    assert.equal((await fetch(`${base}/api/files/${up.file.id}`, { headers: { 'x-sphere-key': KEY } })).status, 403);
     assert.equal((await fetch(`${base}/api/files/${up.file.id}`, { headers: { authorization: `Bearer ${tok('alice')}` } })).status, 404);
     assert.equal(await (await fetch(`${base}/api/files/${up.file.id}`, { headers: { authorization: `Bearer ${tok('carol')}` } })).text(), 'draft');
   });
@@ -298,12 +302,14 @@ describe('channels, members and direct messages', () => {
     assert.deepEqual((await call('GET', '/api/messages?channel=history', { tok: tok('carol') })).messages, [], 'and not after she is out');
   });
 
-  test('live events are filtered the same way', async () => {
+  test('live events are filtered the same way; the join key opens no stream', async () => {
+    const keyOnly = await fetch(`${base}/api/stream`, { headers: { 'x-sphere-key': KEY } });
+    assert.equal(keyOnly.status, 403);
+    assert.equal((await keyOnly.json()).code, 'join_key_only');
     const s = {
       alice: openStream(base, { tok: tok('alice'), role: 'console' }),
       bob: openStream(base, { tok: tok('bob'), role: 'rep' }),
       carol: openStream(base, { tok: tok('carol'), role: 'console' }),
-      viewer: openStream(base, { key: KEY }),
       admin: openStream(base, { admin: ADMIN }),
     };
     await sleep(400);
@@ -311,16 +317,16 @@ describe('channels, members and direct messages', () => {
     await call('POST', `/api/messages/${ask.id}/claim`, { tok: tok('bob'), body: { instance: 'x' } });
     const open = (await call('POST', '/api/messages', { tok: tok('carol'), body: { channel: 'general', text: 'live, for all' } })).message;
     await call('POST', '/api/channels', { tok: tok('bob'), body: { name: 'secret', private: true, members: ['alice'] } });
-    await until(() => s.admin.events.some((e) => e.ev === 'channel' && e.data.name === 'secret') && s.viewer.events.some((e) => e.ev === 'message' && e.data.id === open.id));
+    await until(() => s.admin.events.some((e) => e.ev === 'channel' && e.data.name === 'secret') && s.carol.events.some((e) => e.ev === 'message' && e.data.id === open.id));
     await sleep(300);
     const got = (who, ev, pred) => s[who].events.some((e) => e.ev === ev && pred(e.data));
     for (const who of ['alice', 'bob', 'admin']) assert.ok(got(who, 'message', (d) => d.id === ask.id), `${who} gets the direct ask`);
-    for (const who of ['carol', 'viewer']) assert.ok(!got(who, 'message', (d) => d.id === ask.id), `${who} doesn't`);
+    assert.ok(!got('carol', 'message', (d) => d.id === ask.id), "carol doesn't");
     for (const who of ['alice', 'admin']) assert.ok(got(who, 'message-update', (d) => d.id === ask.id), `${who} sees it claimed`);
-    for (const who of ['carol', 'viewer']) assert.ok(!got(who, 'message-update', (d) => d.id === ask.id), `${who} doesn't`);
-    for (const who of ['alice', 'carol', 'viewer', 'admin']) assert.ok(got(who, 'message', (d) => d.id === open.id), `${who} gets the public post`);
+    assert.ok(!got('carol', 'message-update', (d) => d.id === ask.id), "carol doesn't");
+    for (const who of ['alice', 'carol', 'admin']) assert.ok(got(who, 'message', (d) => d.id === open.id), `${who} gets the public post`);
     for (const who of ['alice', 'admin']) assert.ok(got(who, 'channel', (d) => d.name === 'secret' && d.kind === 'private'), `${who} hears of #secret`);
-    for (const who of ['carol', 'viewer', 'bob']) assert.ok(!got(who, 'channel', (d) => d.name === 'secret'), `${who} doesn't (a rep hears of no channels)`);
+    for (const who of ['carol', 'bob']) assert.ok(!got(who, 'channel', (d) => d.name === 'secret'), `${who} doesn't (a rep hears of no channels)`);
     // taken out: told once, then nothing more from it
     await call('POST', '/api/channels/secret/members', { tok: tok('bob'), body: { remove: ['alice'] } });
     await until(() => got('alice', 'channel', (d) => d.name === 'secret' && !d.members.includes(id('alice'))));
@@ -333,7 +339,7 @@ describe('channels, members and direct messages', () => {
   });
 
   test('the audit chain verifies; nothing in it is filtered', async () => {
-    const au = await call('GET', '/api/audit?limit=1000', { key: KEY });
+    const au = await call('GET', '/api/audit?limit=1000', { admin: ADMIN });
     assert.equal(au.verified, true);
     assert.ok(au.events.some((e) => e.type === 'ask' && e.detail.includes(`#${dm}`)), 'who asked whom, and where, stays in the log');
     assert.ok(!JSON.stringify(au).includes('between us'), 'never the words');
@@ -348,7 +354,7 @@ describe('channels, members and direct messages', () => {
     assert.deepEqual(now, before);
     assert.deepEqual((await call('GET', '/api/channels', { tok: tok('carol') })).channels.map((c) => c.name).sort(), ['general', 'lobby', 'random']);
     assert.equal((await call('POST', '/api/messages', { tok: tok('carol'), body: { channel: dm, text: 'still out' } })).code, 'not_member');
-    assert.equal((await call('GET', '/api/audit?limit=1', { key: KEY })).verified, true);
+    assert.equal((await call('GET', '/api/audit?limit=1', { admin: ADMIN })).verified, true);
   });
 });
 
@@ -390,7 +396,7 @@ describe('channels on the Redis store', () => {
   test('a direct conversation opened on both instances at once is one', async () => {
     const [x, y] = await Promise.all([at(A)('POST', '/api/dm', { tok: ag.alice.token, body: { with: 'bob' } }), at(B)('POST', '/api/dm', { tok: ag.bob.token, body: { with: 'alice' } })]);
     assert.equal(x.channel.name, y.channel.name);
-    const au = await at(A)('GET', '/api/audit?limit=1000', { key: KEY });
+    const au = await at(A)('GET', '/api/audit?limit=1000', { admin: ADMIN });
     assert.equal(au.events.filter((e) => e.type === 'channel' && /direct conversation/.test(e.detail)).length, 1);
     const sent = (await at(A)('POST', '/api/messages', { tok: ag.alice.token, body: { channel: x.channel.name, text: 'hi bob', to: ['bob'] } })).message;
     assert.equal((await at(B)('GET', `/api/messages/${sent.id}`, { tok: ag.carol.token })).status, 404);
@@ -402,8 +408,8 @@ describe('channels on the Redis store', () => {
     procs.push(c.p);
     const [ca, cc] = await Promise.all([at(c.base)('GET', '/api/channels', { admin: ADMIN }), at(A)('GET', '/api/channels', { admin: ADMIN })]);
     assert.deepEqual(ca.channels, cc.channels);
-    assert.deepEqual((await at(c.base)('GET', '/api/channels', { key: KEY })).channels.map((x) => x.name), ['general']);
-    assert.equal((await at(c.base)('GET', '/api/audit?limit=1', { key: KEY })).verified, true);
+    assert.deepEqual((await at(c.base)('GET', '/api/channels', { tok: ag.carol.token })).channels.map((x) => x.name).sort(), ['core', 'general'], "carol's view: core, not alice and bob's direct conversation");
+    assert.equal((await at(c.base)('GET', '/api/audit?limit=1', { admin: ADMIN })).verified, true);
   });
 });
 
@@ -482,7 +488,7 @@ describe('sealed private channels and direct messages', () => {
     const out = await rep(['join', `${base}/#key=${KEY}`, '--name', 'reviewer', '--owner', 'Platform team', '--cwd', os.tmpdir(), '--bot']);
     assert.match(out, /as a bot for Platform team \(no person behind it\)/);
     assert.equal(profile('reviewer').bot, true);
-    agents = (await call('GET', '/api/agents', { key: KEY })).agents;
+    agents = (await call('GET', '/api/agents', { admin: ADMIN })).agents;
     assert.deepEqual(agents.map((a) => [a.name, a.bot]).sort(), [['alice', false], ['bob', false], ['carol', false], ['reviewer', true]]);
     assert.match(await rep(['whoami', '--profile', 'reviewer']), /a bot/);
   });
@@ -564,7 +570,7 @@ describe('sealed private channels and direct messages', () => {
   });
 
   test('the audit chain still verifies', async () => {
-    assert.equal((await call('GET', '/api/audit?limit=1', { key: KEY })).verified, true);
+    assert.equal((await call('GET', '/api/audit?limit=1', { admin: ADMIN })).verified, true);
   });
 });
 

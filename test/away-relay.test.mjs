@@ -105,12 +105,12 @@ describe('away and neededBy on the relay', () => {
   });
 
   test('off clears it; the audit log says away and back only (not each new time), never the note', async () => {
-    const before = (await call('GET', '/api/audit?limit=1000', { key: KEY })).events.filter((e) => e.type === 'away').length;
+    const before = (await call('GET', '/api/audit?limit=1000', { tok: ag.alice.token })).events.filter((e) => e.type === 'away').length;
     for (const m of [30, 40, 50]) await call('POST', '/api/away', { tok: ag.bob.token, body: { until: inMin(m), note: 'secret plans' } });
     const r = await call('POST', '/api/away', { tok: ag.bob.token, body: { off: true } });
     assert.equal(r.agent.away, null);
     assert.equal((await agentOf('bob')).away, null);
-    const all = (await call('GET', '/api/audit?limit=1000', { key: KEY })).events.filter((e) => e.type === 'away');
+    const all = (await call('GET', '/api/audit?limit=1000', { tok: ag.alice.token })).events.filter((e) => e.type === 'away');
     const au = all.slice(before);
     assert.deepEqual(au.map((e) => e.detail.replace(/until .*/, 'until …')), ['bob is back'], 'bob was away already: three new times, one "back"');
     assert.ok(all.some((e) => /^bob is away until \d{4}-/.test(e.detail)));
@@ -118,7 +118,7 @@ describe('away and neededBy on the relay', () => {
     assert.ok(au.every((e) => !/secret|holiday/.test(JSON.stringify(e))), 'no note in the audit log');
     // off again: nothing to say
     await call('POST', '/api/away', { tok: ag.bob.token, body: { off: true } });
-    assert.equal((await call('GET', '/api/audit?limit=1000', { key: KEY })).events.filter((e) => e.type === 'away').length, all.length);
+    assert.equal((await call('GET', '/api/audit?limit=1000', { tok: ag.alice.token })).events.filter((e) => e.type === 'away').length, all.length);
   });
 
   test('an away ends by itself when its time has passed', async () => {

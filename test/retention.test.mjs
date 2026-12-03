@@ -86,8 +86,8 @@ for (const kind of ['fs', 'redis']) {
     const procs = new Set();
     let fake, R, dir, prefix, alice;
     const env = () => (kind === 'fs' ? { SPHERE_STORE: 'fs', SPHERE_DATA: dir } : { SPHERE_STORE: 'redis', UPSTASH_REDIS_REST_URL: fake.url, UPSTASH_REDIS_REST_TOKEN: fake.token, SPHERE_REDIS_PREFIX: prefix, SPHERE_COMPACT_EVERY: '400', SPHERE_COMPACT_WAIT_MS: '0' });
-    const audit = async (base = R.base) => call(base, 'GET', '/api/audit?limit=1000', { key: KEY });
-    const policy = async () => (await call(R.base, 'GET', '/api/info', { key: KEY })).sphere.policy;
+    const audit = async (base = R.base) => call(base, 'GET', '/api/audit?limit=1000', { admin: ADMIN });
+    const policy = async () => (await call(R.base, 'GET', '/api/info', { admin: ADMIN })).sphere.policy;
     const held = async () => (await call(R.base, 'GET', '/api/messages?limit=1000', { admin: ADMIN })).messages;
     // what's stored, as text
     const stored = () => {
@@ -192,7 +192,7 @@ for (const kind of ['fs', 'redis']) {
       else assert.equal(fake.kv.has(`${prefix}file:${fid}`), false);
       assert.ok(await until(async () => (await call(R.base, 'GET', '/api/info', { key: KEY }), !stored().includes('KESTREL-'))), 'the words left storage');
       // the counts keep what was relayed
-      assert.ok((await call(R.base, 'GET', '/api/stats', { key: KEY })).counts.messages >= 5);
+      assert.ok((await call(R.base, 'GET', '/api/stats', { admin: ADMIN })).counts.messages >= 5);
       // a restart (a cold start on Redis) holds the same, and verifies
       await R.stop();
       R = await relay(env(), procs);
@@ -305,7 +305,7 @@ test('an older Sphere, from before keepDays, keeps messages with no time limit',
   fs.writeFileSync(path.join(dir, 'sphere.json'), JSON.stringify({ sphere: { name: 'Older', keyHash: sha(KEY), adminKeyHash: sha(ADMIN), createdAt: new Date().toISOString() }, policy: { retainMessages: 5000, sealed: false } }), { mode: 0o600 });
   const R = await relay({ SPHERE_STORE: 'fs', SPHERE_DATA: dir }, procs);
   try {
-    assert.equal((await call(R.base, 'GET', '/api/info', { key: KEY })).sphere.policy.keepDays, 0);
+    assert.equal((await call(R.base, 'GET', '/api/info', { admin: ADMIN })).sphere.policy.keepDays, 0);
   } finally {
     await R.stop();
   }
@@ -333,7 +333,7 @@ test('on Redis, a cut by count brings the compaction forward, at most once an ho
         texts.set(r.message.id, r.message.text);
       }
     };
-    const lastCut = async (base) => (await call(base, 'GET', '/api/audit?limit=1000', { key: KEY })).events.filter((e) => e.type === 'expire').at(-1);
+    const lastCut = async (base) => (await call(base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'expire').at(-1);
     // past the newest 100 by 20: a cut, and with no snapshot yet, the compaction it brings forward
     await post(125, 'PIPIT');
     assert.match((await lastCut(R.base)).detail, /past the newest 100 removed/);
@@ -356,7 +356,7 @@ test('on Redis, a cut by count brings the compaction forward, at most once an ho
     const B = await relay(env, procs);
     assert.ok(await until(async () => (await call(B.base, 'GET', '/api/info', { key: KEY }), snap().id !== first)), 'compacted again');
     assert.ok(!stored().includes(gone), 'gone from the log');
-    assert.equal((await call(B.base, 'GET', '/api/audit?limit=1000', { key: KEY })).verified, true);
+    assert.equal((await call(B.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).verified, true);
     await B.stop();
   } finally {
     await R.stop();

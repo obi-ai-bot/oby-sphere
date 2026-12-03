@@ -94,20 +94,21 @@ describe('a rotated join key lets no one in, whenever their join began', () => {
 // check a guess of a direct conversation's words. A file's bytes have the same oracle by another
 // route: every upload (POST /api/files, or a file inline in POST /api/messages) is audited as
 // `<member> · <name> · <size> · sha256 <first 12 hex>`, before the relay knows which conversation it
-// goes to, and anyone with the join key reads every event. In a Sphere that isn't sealed the bytes
-// are the file itself, so 48 bits of its plain SHA-256 confirm a guess of a direct conversation's
-// file (a figure in a short note, which of a few drafts was sent).
-describe("the audit log doesn't let a viewer check guesses of a direct conversation's files", () => {
+// goes to, and every member (and, before #193's step 5, anyone with the join key) reads every event.
+// In a Sphere that isn't sealed the bytes are the file itself, so 48 bits of its plain SHA-256
+// confirm a guess of a direct conversation's file (a figure in a short note, which of a few drafts
+// was sent).
+describe("the audit log doesn't let a member outside a direct conversation check guesses of its files", () => {
   const procs = new Set();
   let R, m;
   before(async () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'file-guess') }, { tmp: T.dir, procs });
-    m = await members(R.base, ['alice', 'bob']);
+    m = await members(R.base, ['alice', 'bob', 'carol']);
   });
   after(() => [...procs].forEach((p) => p.kill()));
 
   // S3-R2-REVIEW-SERVER-03
-  test("a join-key holder can't confirm the bytes of a file sent in a direct conversation from the audit log", async () => {
+  test("a member outside a direct conversation can't confirm the bytes of a file sent there from the audit log", async () => {
     const dm = (await call(R.base, 'POST', '/api/dm', { token: m.alice.token, body: { with: 'bob' } })).channel.name;
     const secret = 'Offer for Carol Test: 98000 a year\n';
     const up = await fetch(R.base + '/api/files', { method: 'POST', headers: { authorization: `Bearer ${m.alice.token}`, 'content-type': 'text/plain', 'x-file-name': 'offer.txt' }, body: secret });
@@ -115,11 +116,13 @@ describe("the audit log doesn't let a viewer check guesses of a direct conversat
     const file = (await up.json()).file;
     const sent = await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { channel: dm, text: 'the offer', files: [{ id: file.id }] } });
     assert.equal(sent.status, 200);
-    // the viewer can't read the conversation, nor the file…
-    assert.equal((await call(R.base, 'GET', `/api/messages/${sent.message.id}`, { key: KEY })).status, 404);
-    assert.equal((await fetch(R.base + `/api/files/${file.id}`, { headers: { 'x-sphere-key': KEY } })).status, 404);
+    // carol, a member who isn't in it, can't read the conversation, nor the file (nor can the join
+    // key, which reads nothing)…
+    assert.equal((await call(R.base, 'GET', `/api/messages/${sent.message.id}`, { token: m.carol.token })).status, 404);
+    assert.equal((await fetch(R.base + `/api/files/${file.id}`, { headers: { authorization: `Bearer ${m.carol.token}` } })).status, 404);
+    assert.equal((await call(R.base, 'GET', '/api/audit?limit=1000', { key: KEY })).code, 'join_key_only');
     // …but reads the audit log, and checks guesses against what it says of the file
-    const events = (await call(R.base, 'GET', '/api/audit?limit=1000', { key: KEY })).events;
+    const events = (await call(R.base, 'GET', '/api/audit?limit=1000', { token: m.carol.token })).events;
     const said = events.filter((e) => e.ref === file.id).map((e) => `${e.detail} ${e.content ?? ''}`).join(' ');
     const confirmed = [];
     for (const n of [96000, 97000, 98000, 99000]) {
@@ -127,7 +130,7 @@ describe("the audit log doesn't let a viewer check guesses of a direct conversat
       const h = crypto.createHash('sha256').update(guess).digest('hex');
       if (new RegExp(`\\b${h.slice(0, 12)}`).test(said)) confirmed.push(n);
     }
-    assert.deepEqual(confirmed, [], `a viewer confirmed a direct conversation's file: ${JSON.stringify(confirmed)}`);
+    assert.deepEqual(confirmed, [], `a member outside it confirmed a direct conversation's file: ${JSON.stringify(confirmed)}`);
   });
 });
 
@@ -198,7 +201,9 @@ describe('a cut by count that takes the oldest of many members keeps the relay a
 // refused its live stream (and every honest long-poll), for as long as the polls are renewed: no ask
 // reaches an Oby live. S3-REDIS-06's own fix bounded long-polls in all at a quarter of the connections
 // and answered the rest at once; the merged fix dropped that bound.
-describe("long-polls with the join key can't keep members' Obys off their live stream", () => {
+// Since the join key only joins (#193), it waits on nothing itself (403 join_key_only): the agents it
+// makes, each a reader of its own, from an address of its own, hold the long-polls here.
+describe("long-polls from agents made with the join key can't keep members' Obys off their live stream", () => {
   const procs = new Set();
   let R, m;
   before(async () => {
@@ -208,22 +213,40 @@ describe("long-polls with the join key can't keep members' Obys off their live s
   after(() => [...procs].forEach((p) => p.kill()));
 
   // S3-R2-REVIEW-SERVER-01 (4,400 connections: the test process needs that many file descriptors)
-  test("a member's Oby still opens its live stream while the join key, from many addresses, holds every long-poll each may", { timeout: 120000 }, async () => {
+  test("a member's Oby still opens its live stream while agents made with the join key, from many addresses, hold every long-poll each may", { timeout: 180000 }, async () => {
     const ask = (await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { text: 'a question for bob', to: ['bob'] } })).message;
+    assert.equal((await call(R.base, 'GET', `/api/messages/${ask.id}/replies?wait=55`, { key: KEY })).code, 'join_key_only', 'the join key opens no long-poll');
+    // 275 agents made with the join key, each from an address of its own (/64s of one /48)
+    const ip = (n) => `2001:db8:0:${n.toString(16)}::1`;
+    const bots = [];
+    for (let n = 0; n < 275; n += 25)
+      bots.push(
+        ...(await Promise.all(
+          Array.from({ length: 25 }, async (_, k) => {
+            const j = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: `lp-${n + k}`, owner: 'Mallory Test' }, headers: { 'x-forwarded-for': ip(n + k) } });
+            assert.ok(j.token, JSON.stringify(j));
+            return j.token;
+          }),
+        )),
+      );
     const held = [];
-    const wait = (ip) =>
+    const answered = [];
+    const wait = (token, from) =>
       new Promise((resolve) => {
-        const q = http.request({ host: '127.0.0.1', port: R.port, path: `/api/messages/${ask.id}/replies?wait=55`, headers: { 'x-sphere-key': KEY, 'x-forwarded-for': ip }, agent: false });
-        q.on('response', (r) => (r.resume(), resolve()));
-        q.on('error', resolve);
+        const q = http.request({ host: '127.0.0.1', port: R.port, path: `/api/messages/${ask.id}/replies?wait=55`, headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': from }, agent: false });
+        q.on('response', (r) => (r.resume(), answered.push(r.statusCode), resolve()));
+        q.on('error', (e) => (answered.push(e.code), resolve()));
         q.end();
         held.push(q);
         setTimeout(resolve, 50);
       });
     try {
-      // 275 addresses (/64s of one /48), 16 each: within what one reader may hold
-      for (let n = 0; n < 275; n += 25) await Promise.all(Array.from({ length: 25 }, (_, k) => Promise.all(Array.from({ length: 16 }, () => wait(`2001:db8:0:${(n + k).toString(16)}::1`)))));
+      // the 275 agents, 16 each: within what one reader may hold
+      for (let n = 0; n < 275; n += 25) await Promise.all(Array.from({ length: 25 }, (_, k) => Promise.all(Array.from({ length: 16 }, () => wait(bots[n + k], ip(n + k))))));
       await sleep(500);
+      // control: the relay took them as the agents' own reads, and holds hundreds of them
+      assert.deepEqual(answered.filter((x) => x === 401 || x === 403 || x === 404), [], 'control: the agents may wait on the ask');
+      assert.ok(held.length - answered.length >= 500, `control: the relay holds ${held.length - answered.length} of the agents' long-polls`);
       // bob's Oby connects its live stream, as it does at every start and after every network blip
       let status;
       // a probe the test machine itself couldn't make (EADDRNOTAVAIL: out of its own ports, which the
@@ -242,7 +265,7 @@ describe("long-polls with the join key can't keep members' Obys off their live s
         if (!/EADDRNOTAVAIL/.test(String(status))) break;
         await sleep(1000);
       }
-      assert.equal(status, 200, `bob's stream, while ${held.length} long-polls with the join key wait from 275 addresses`);
+      assert.equal(status, 200, `bob's stream, while ${held.length} long-polls from 275 agents made with the join key wait`);
     } finally {
       for (const q of held) q.destroy();
     }

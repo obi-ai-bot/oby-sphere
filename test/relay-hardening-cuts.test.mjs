@@ -68,7 +68,7 @@ for (const kind of ['fs', 'redis']) {
       const cut = (await audit(R.base)).filter((e) => e.type === 'expire' && e.target === m.mallory.id);
       assert.ok(cut.length >= 1, 'the cut is audited, naming her');
       assert.match(cut[0].detail, /past the newest 100 removed, the oldest first but none of a member's newest \d+ \(mallory \d+/);
-      assert.equal((await call(R.base, 'GET', '/api/audit', { key: KEY })).verified, true);
+      assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
     });
 
     test('a plain cut of older messages after a fair cut still verifies: its event names the newest message it removed itself', async () => {
@@ -82,7 +82,7 @@ for (const kind of ['fs', 'redis']) {
       for (let i = 0; i < 40; i++) await say(i % 2 ? 'alice' : 'bob', `talk ${i}`);
       const hers = new Set();
       for (let i = 0; i < 80; i++) hers.add(await say('mallory', `flood ${i}`));
-      const cuts = async () => (await call(S.base, 'GET', '/api/audit?limit=1000', { key: KEY })).events.filter((e) => e.type === 'expire');
+      const cuts = async () => (await call(S.base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'expire');
       let plain = null;
       for (let i = 0; i < 200 && !plain; i++) {
         await say(i % 2 ? 'alice' : 'bob', `more ${i}`);
@@ -94,7 +94,7 @@ for (const kind of ['fs', 'redis']) {
       // not one of mallory's, cut before it by a fair cut (that line is hers alone: API.md, rule 5)
       assert.ok(!hers.has(plain.ref), `it names its own newest, not one of mallory's (${plain.detail})`);
       assert.ok(fair.every((e) => e.content && hers.has(e.ref)), "each fair cut names mallory's own newest it removed, with its content");
-      assert.equal((await call(S.base, 'GET', '/api/audit', { key: KEY })).verified, true);
+      assert.equal((await call(S.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
       await S.stop();
     });
 
@@ -133,7 +133,7 @@ for (const kind of ['fs', 'redis']) {
       assert.ok(count(now, n.bob.id) >= 20, `bob holds ${count(now, n.bob.id)}`);
       assert.ok(now.some((x) => x.text === 'Alice Test 29') && now.some((x) => x.text === 'Bob Test 29'), 'their newest stay');
       assert.ok(count(now, n.mallory.id) <= 30 && count(now, n['mallory-two'].id) <= 30, 'the flood went');
-      assert.equal((await call(S.base, 'GET', '/api/audit', { key: KEY })).verified, true);
+      assert.equal((await call(S.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
       await S.stop();
     });
 
@@ -145,13 +145,13 @@ for (const kind of ['fs', 'redis']) {
         R = B = await relay(env(), { tmp: T.dir, procs });
       } else B = await relay(env(), { tmp: T.dir, procs });
       assert.deepEqual((await held(B.base)).map((x) => x.id), was);
-      assert.equal((await call(B.base, 'GET', '/api/audit', { key: KEY })).verified, true);
+      assert.equal((await call(B.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
       if (kind === 'redis') {
         // a compaction folds the share cut in: the next cold start reads the same
         assert.ok(await until(() => fake.kv.has(prefix + 'snap'), 10000), 'compacted');
         const C = await relay({ ...env(), SPHERE_COMPACT_EVERY: '0' }, { tmp: T.dir, procs });
         assert.deepEqual((await held(C.base)).map((x) => x.id), was);
-        assert.equal((await call(C.base, 'GET', '/api/audit', { key: KEY })).verified, true);
+        assert.equal((await call(C.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
         await C.stop();
         await B.stop();
       }

@@ -796,7 +796,7 @@ describe('the background service when the Sphere is away as it starts', () => {
 
     startRelay();
     await waitFor(() => /dora is online/.test(log), 30000);
-    const { agents } = await (await fetch(base + '/api/agents', { headers: { 'x-sphere-key': KEY } })).json();
+    const { agents } = await (await fetch(base + '/api/agents', { headers: { 'x-admin-key': ADMIN } })).json();
     assert.equal(agents.find((a) => a.name === 'dora')?.online, true, 'the Sphere sees it online');
   });
 });

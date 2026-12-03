@@ -86,7 +86,7 @@ function harness() {
     const r = await fetch(s.base + url, { method, headers: h, body: body !== undefined ? JSON.stringify(body) : undefined });
     return { status: r.status, ...(await r.json().catch(() => ({}))) };
   };
-  s.agent = async (n) => (await s.call('GET', '/api/agents', { key: KEY })).agents.find((a) => a.name === n);
+  s.agent = async (n) => (await s.call('GET', '/api/agents', { admin: ADMIN })).agents.find((a) => a.name === n);
   s.setup = async (extra = {}) => {
     s.root = fs.mkdtempSync(path.join(os.tmpdir(), 'away-cli-'));
     s.home = path.join(s.root, 'home');

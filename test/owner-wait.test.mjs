@@ -87,7 +87,7 @@ describe('an ask that waits for its owner, on the relay', () => {
     return r.message;
   };
   const wait = (who, id, body) => call('POST', `/api/messages/${id}/waiting`, { tok: ag[who].token, body });
-  const msgOf = async (id) => (await call('GET', `/api/messages/${id}`, { key: KEY })).message;
+  const msgOf = async (id) => (await call('GET', `/api/messages/${id}`, { admin: ADMIN })).message;
 
   before(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sphere-owner-wait-'));
@@ -105,7 +105,7 @@ describe('an ask that waits for its owner, on the relay', () => {
     const until = inMin(60);
     assert.equal((await wait('carol', ask.id, { for: 'owner', until })).status, 404, 'not addressed to carol');
     assert.equal((await wait('alice', ask.id, { for: 'owner', until })).status, 404, 'not the asker either');
-    assert.equal((await call('POST', `/api/messages/${ask.id}/waiting`, { key: KEY, body: { for: 'owner', until } })).status, 403, 'a viewer only watches');
+    assert.equal((await call('POST', `/api/messages/${ask.id}/waiting`, { key: KEY, body: { for: 'owner', until } })).code, 'join_key_only', 'the join key only joins');
     assert.equal((await call('POST', `/api/messages/${ask.id}/waiting`, { body: { for: 'owner', until } })).status, 401);
     assert.equal((await wait('bob', 'm_nosuchask', { for: 'owner', until })).status, 404);
     const bad = async (body, words) => {
@@ -173,7 +173,7 @@ describe('an ask that waits for its owner, on the relay', () => {
   test("consoles see it live; a long-poll on the ask's replies wakes", async () => {
     const ask = await askOf('alice', 'bob');
     const ctl = new AbortController();
-    const res = await fetch(base + '/api/stream', { headers: { 'x-sphere-key': KEY }, signal: ctl.signal });
+    const res = await fetch(base + '/api/stream?role=console', { headers: { authorization: `Bearer ${ag.alice.token}` }, signal: ctl.signal });
     let seen = '';
     (async () => {
       try {
@@ -220,13 +220,13 @@ describe('an ask that waits for its owner, on the relay', () => {
     await wait('bob', gone.id, { for: 'owner', until });
     await wait('bob', gone.id, { for: null });
     const before = await msgOf(kept.id);
-    assert.equal((await call('GET', '/api/audit?limit=5', { key: KEY })).verified, true);
+    assert.equal((await call('GET', '/api/audit?limit=5', { admin: ADMIN })).verified, true);
     await stop(relay.p);
     relay = await startRelay({ dir });
     base = relay.base;
     assert.deepEqual((await msgOf(kept.id)).waiting, before.waiting);
     assert.ok(!('waiting' in (await msgOf(gone.id))), 'the clear held');
-    assert.equal((await call('GET', '/api/audit?limit=5', { key: KEY })).verified, true, 'verified from the start, with waiting on a message');
+    assert.equal((await call('GET', '/api/audit?limit=5', { admin: ADMIN })).verified, true, 'verified from the start, with waiting on a message');
   });
 });
 
@@ -267,7 +267,7 @@ describe('an ask that waits for its owner, on the Redis store', () => {
     procs.push(c.p);
     assert.equal((await at(c.base)('GET', `/api/messages/${other.id}`, { tok: ag.alice.token })).message.waiting?.until, until);
     assert.ok(!('waiting' in (await at(c.base)('GET', `/api/messages/${ask.id}`, { tok: ag.alice.token })).message));
-    assert.equal((await at(c.base)('GET', '/api/audit?limit=5', { key: KEY })).verified, true);
+    assert.equal((await at(c.base)('GET', '/api/audit?limit=5', { admin: ADMIN })).verified, true);
   });
 });
 

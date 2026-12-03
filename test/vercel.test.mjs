@@ -38,9 +38,11 @@ after(async () => { fn?.kill(); await fake?.close(); });
 
 test('on Vercel: the Redis store, sealed by default, the page; no code or docs served', async () => {
   assert.deepEqual(await (await fetch(at('/healthz'))).json(), { ok: true }, 'nothing about the Sphere without a key (#193)');
-  const { sphere } = await (await fetch(at('/api/info'), { headers: { 'x-sphere-key': KEY } })).json();
+  const { sphere } = await (await fetch(at('/api/info'), { headers: { 'x-admin-key': ADMIN } })).json();
   assert.equal(sphere.store, 'redis');
   assert.equal(sphere.policy.sealed, true);
+  const front = await (await fetch(at('/api/info'), { headers: { 'x-sphere-key': KEY } })).json();
+  assert.deepEqual(front.sphere, { name: sphere.name, policy: { sealed: true } }, 'the join key: the name and that it is sealed, nothing else');
   const page = await fetch(at('/'));
   assert.match(page.headers.get('content-type'), /text\/html/);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
@@ -50,7 +52,7 @@ test('on Vercel: the Redis store, sealed by default, the page; no code or docs s
 });
 
 test('forwarded headers are trusted: HSTS over https, the public URL, rate limits by client address', async () => {
-  const r = await fetch(at('/api/info'), { headers: { 'x-forwarded-proto': 'https', 'x-sphere-key': KEY } });
+  const r = await fetch(at('/api/info'), { headers: { 'x-forwarded-proto': 'https', 'x-admin-key': ADMIN } });
   assert.match(r.headers.get('strict-transport-security') || '', /max-age=/);
   assert.equal((await r.json()).sphere.publicUrl, 'https://sphere-test.vercel.app');
   assert.equal((await fetch(at('/healthz'))).headers.get('strict-transport-security'), null, 'no HSTS over plain http');
@@ -74,8 +76,8 @@ test('streams end before the time limit; presence holds across the reconnect', a
   const lasted = await open();
   assert.ok(lasted >= 1000 && lasted < 3000, `ended on time (${lasted} ms)`);
   await open(); // the client reconnects at once, as EventSource and rep.mjs do
-  const agents = (await (await fetch(at('/api/agents'), { headers: { 'x-sphere-key': KEY } })).json()).agents;
-  const au = (await (await fetch(at('/api/audit', '&limit=1000'), { headers: { 'x-sphere-key': KEY } })).json()).events.filter((e) => e.actor === j.agent.id);
+  const agents = (await (await fetch(at('/api/agents'), { headers: { 'x-admin-key': ADMIN } })).json()).agents;
+  const au = (await (await fetch(at('/api/audit', '&limit=1000'), { headers: { 'x-admin-key': ADMIN } })).json()).events.filter((e) => e.actor === j.agent.id);
   assert.equal(au.filter((e) => e.type === 'online').length, 1, 'online once');
   assert.equal(au.filter((e) => e.type === 'offline').length, 0, 'no offline between reconnects');
   assert.ok(agents.find((a) => a.id === j.agent.id), 'listed');
@@ -102,7 +104,7 @@ test('a start that failed on a network error is tried again, not kept until the 
     const again = await fetch(url('/healthz'));
     assert.equal(again.status, 200, 'the next request after the pause starts it again');
     assert.deepEqual(await again.json(), { ok: true });
-    const info = await fetch(url('/api/info'), { headers: { 'x-sphere-key': KEY } });
+    const info = await fetch(url('/api/info'), { headers: { 'x-admin-key': ADMIN } });
     assert.equal((await info.json()).sphere.store, 'redis');
   } finally {
     f.kill();

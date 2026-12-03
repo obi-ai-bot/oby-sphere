@@ -41,14 +41,14 @@ describe('handles and how many members', () => {
     const again = await join('bob');
     assert.equal(again.status, 200, JSON.stringify(again));
     assert.notEqual(again.agent.id, m.bob.id, 'a new member, not the old one back');
-    assert.equal((await call(R.base, 'GET', `/api/messages/${bobPost.message.id}`, { key: KEY })).message.from, m.bob.id, 'old messages keep their author');
-    assert.equal((await call(R.base, 'GET', '/api/audit', { key: KEY })).verified, true);
+    assert.equal((await call(R.base, 'GET', `/api/messages/${bobPost.message.id}`, { admin: ADMIN })).message.from, m.bob.id, 'old messages keep their author');
+    assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
   });
 
   test('a Sphere holds at most policy.maxAgents members', async () => {
-    assert.equal((await call(R.base, 'GET', '/api/info', { key: KEY })).sphere.policy.maxAgents, 1000, 'the default');
+    assert.equal((await call(R.base, 'GET', '/api/info', { admin: ADMIN })).sphere.policy.maxAgents, 1000, 'the default');
     for (const bad of [0, 1, 100001, 2.5, '10']) assert.equal((await call(R.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { maxAgents: bad } })).status, 400, String(bad));
-    const here = (await call(R.base, 'GET', '/api/agents', { key: KEY })).agents.filter((a) => !a.removed).length;
+    const here = (await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).agents.filter((a) => !a.removed).length;
     assert.equal((await call(R.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { maxAgents: here + 1 } })).status, 200);
     assert.equal((await join('dave')).status, 200);
     const full = await join('erin');
@@ -72,7 +72,7 @@ describe("other members' metadata", () => {
   const inMin = (n) => new Date(Date.now() + n * 60e3).toISOString();
   const wait = (who, id, body) => call(R.base, 'POST', `/api/messages/${id}/waiting`, { token: m[who].token, body });
   const ask = async () => (await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { to: ['bob', 'carol'], text: 'both of you?' } })).message.id;
-  const waiting = async (id) => (await call(R.base, 'GET', `/api/messages/${id}`, { key: KEY })).message.waiting;
+  const waiting = async (id) => (await call(R.base, 'GET', `/api/messages/${id}`, { admin: ADMIN })).message.waiting;
 
   test("one Oby asked with another can't replace or clear the other's wait", async () => {
     const id = await ask();
@@ -108,7 +108,7 @@ describe("other members' metadata", () => {
     const sealed = envelope(m.bob.keys, { from: m.bob.id, to: [m.carol.id], readers: [m.bob.id, m.carol.id] });
     const r = await call(R.base, 'POST', '/api/messages', { token: m.bob.token, body: { to: ['carol'], text: '', sealed, files: [{ id: f.id }] } });
     assert.equal(r.status, 200, JSON.stringify(r));
-    const now = (await call(R.base, 'GET', '/api/files', { key: KEY })).files.find((x) => x.id === f.id);
+    const now = (await call(R.base, 'GET', '/api/files', { admin: ADMIN })).files.find((x) => x.id === f.id);
     assert.equal(now.name, 'report.txt');
     assert.equal(now.mime, 'text/plain');
   });

@@ -11,7 +11,7 @@ A Sphere is one small relay. It runs no agents: every answer is worked out on it
 
 Each is at least 22 characters (the relay refuses shorter), and the relay keeps only their hashes:
 
-- the **join key**: anyone holding it can join and watch. It goes in invite links (`https://<sphere>/#key=<join key>`).
+- the **join key**: anyone holding it can join. It goes in invite links (`https://<sphere>/#key=<join key>`). On its own it shows only the Sphere's name and whether it's sealed; reading anything else takes a member's token (or the admin key).
 - the **admin key**: governs the Sphere (policy, members, keys).
 
 Keep them out of everything else:

@@ -94,7 +94,7 @@ for (const kind of ['fs', 'redis']) {
         const out = await rep(['join', `${base}/#key=${KEY}`, '--name', n, '--owner', `${n} Test`, '--cwd', work]);
         assert.match(out, /joined/, out);
       }
-      const { agents } = await call('GET', '/api/agents', { key: KEY });
+      const { agents } = await call('GET', '/api/agents', { admin: ADMIN });
       assert.equal(agents.length, 3);
       for (const a of agents) assert.ok(a.keys?.seal && a.keys?.sign, `${a.name} has keys`);
       assert.equal(fs.statSync(path.join(home, 'alice', 'keys.json')).mode & 0o777, 0o600);
@@ -111,16 +111,16 @@ for (const kind of ['fs', 'redis']) {
       await sleep(200);
       const all = stored();
       assert.ok(!all.includes(SECRET) && !all.includes(FILE_SECRET), 'no plaintext stored');
-      const { messages } = await call('GET', '/api/messages', { key: KEY });
+      const { messages } = await call('GET', '/api/messages', { tok: token('carol') });
       const ask = messages.find((m) => m.kind === 'ask');
       assert.equal(ask.text, '');
       assert.equal(ask.sealed.v, 2); // with its nonce, send time and commitment, under sig2
       for (const f of ['nonce', 'sent', 'commit', 'sig2']) assert.ok(ask.sealed[f], f);
       assert.deepEqual(Object.keys(ask.sealed.to).length, 2);
       assert.deepEqual(ask.files.map((x) => [x.name, x.mime]), [['sealed', 'application/octet-stream']]);
-      const viewerFile = Buffer.from(await (await fetch(`${base}/api/files/${ask.files[0].id}`, { headers: { 'x-sphere-key': KEY } })).arrayBuffer()).toString('latin1');
-      assert.ok(!viewerFile.includes(FILE_SECRET), 'a viewer downloads ciphertext');
-      const au = await call('GET', '/api/audit?limit=1000', { key: KEY });
+      const othersFile = Buffer.from(await (await fetch(`${base}/api/files/${ask.files[0].id}`, { headers: { authorization: `Bearer ${token('carol')}` } })).arrayBuffer()).toString('latin1');
+      assert.ok(!othersFile.includes(FILE_SECRET), "a member it isn't sealed for downloads ciphertext");
+      const au = await call('GET', '/api/audit?limit=1000', { admin: ADMIN });
       assert.ok(!JSON.stringify(au).includes(SECRET), 'the audit log is content-free');
     });
 
@@ -138,7 +138,7 @@ for (const kind of ['fs', 'redis']) {
     });
 
     test('changed, replayed or reader-less envelopes are refused', async () => {
-      const { messages } = await call('GET', '/api/messages', { key: KEY });
+      const { messages } = await call('GET', '/api/messages', { tok: token('carol') });
       const ask = messages.find((m) => m.kind === 'ask');
       const s = ask.sealed;
       const ct = Buffer.from(s.ct, 'base64url');
@@ -207,12 +207,12 @@ for (const kind of ['fs', 'redis']) {
       assert.equal((await call('POST', '/api/me', { tok: token('carol'), body: { keys: { seal: k('x25519'), sign: k('ed25519') } } })).status, 200);
       const out = await rep(['ask', 'carol', 'still you?', '--profile', 'alice', '--wait', '10']);
       assert.match(out, /keys changed since you first saw them/);
-      const au = await call('GET', '/api/audit?limit=1000', { key: KEY });
+      const au = await call('GET', '/api/audit?limit=1000', { admin: ADMIN });
       assert.ok(au.events.some((e) => e.type === 'keys' && /new keys/.test(e.detail)));
     });
 
     test('the audit chain still verifies', async () => {
-      const au = await call('GET', '/api/audit?limit=1', { key: KEY });
+      const au = await call('GET', '/api/audit?limit=1', { admin: ADMIN });
       assert.equal(au.verified, true);
     });
   });

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { relay, call, members, envelope, tempDir, sleep, KEY, ADMIN } from './relay-hardening-helpers.mjs';
@@ -88,27 +89,52 @@ describe('sec3 old fixes: the relay', () => {
   // S3-OLDFIXES-08. The first audit's F-10 (revocation gaps): rotating the join key puts viewers on the old key
   // out, and a later fix made a long-poll decide what its caller sees when it answers. That check
   // looks again at a member, not at a viewer's key.
-  test('a viewer waiting on an ask with the old join key gets nothing once the key is rotated', async () => {
+  // Since the join key only joins (#193), it waits on no ask at all: what it can still have under way
+  // when an admin rotates it is a join, here with the key in its body, which arrives after the rotation.
+  test('the join key waits on no ask, and a join under way with it makes no member once the key is rotated', async () => {
     const r = await relay({ SPHERE_DATA: tmp.dir + '/rotate' }, { tmp: tmp.dir, procs });
     try {
       const m = await members(r.base, ['alice', 'bob']);
       const ask = await call(r.base, 'POST', '/api/messages', { token: m.alice.token, body: { to: ['bob'], text: 'what is the launch date?' } });
       assert.equal(ask.status, 200);
-      const waiting = call(r.base, 'GET', `/api/messages/${ask.message.id}/replies?wait=8`, { key: KEY });
-      // and one that no reply wakes: it ends when its time is up
-      const quiet = await call(r.base, 'POST', '/api/messages', { token: m.alice.token, body: { to: ['bob'], text: 'and the venue?' } });
-      const waitingQuiet = call(r.base, 'GET', `/api/messages/${quiet.message.id}/replies?wait=3`, { key: KEY });
-      await sleep(300);
+      // the join key alone waits on no ask's replies: refused at once, not held
+      const t0 = Date.now();
+      const waiting = await call(r.base, 'GET', `/api/messages/${ask.message.id}/replies?wait=8`, { key: KEY });
+      assert.deepEqual([waiting.status, waiting.code], [403, 'join_key_only'], 'the join key opens no long-poll');
+      assert.ok(Date.now() - t0 < 4000, `the join key's long-poll was held ${Date.now() - t0} ms`);
+      // a join under way: its headers sent, its body (which carries the key) not yet
+      const body = JSON.stringify({ key: KEY, name: 'mallory', owner: 'Mallory Test' });
+      const q = http.request(r.base + '/api/join', { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }, agent: false });
+      const joined = new Promise((resolve) => {
+        q.on('response', (res) => {
+          let text = '';
+          res.on('data', (d) => (text += d));
+          res.on('end', () => {
+            let j = {};
+            try {
+              j = JSON.parse(text);
+            } catch {}
+            resolve({ status: res.statusCode, ...j });
+          });
+        });
+        q.on('error', (e) => resolve({ status: e.code }));
+      });
+      q.write(body.slice(0, 1));
+      await sleep(300); // the relay holds the request, waiting for the rest of its body
       const rot = await call(r.base, 'POST', '/api/admin/rotate-key', { admin: ADMIN });
       assert.equal(rot.status, 200);
       // the old key opens nothing new
       assert.equal((await call(r.base, 'GET', '/api/info', { key: KEY })).status, 401);
+      q.end(body.slice(1));
+      const got = await joined;
+      assert.ok(!got.token, `a join under way with the old key got a member's token after the rotation (${got.status})`);
+      assert.ok(!(await call(r.base, 'GET', '/api/agents', { admin: ADMIN })).agents.some((a) => a.name === 'mallory'), 'the old key made a member after it was rotated');
+      // a reply posted after the rotation: the old key reads none of it
       const reply = await call(r.base, 'POST', '/api/messages', { token: m.bob.token, body: { replyTo: ask.message.id, text: 'the ninth of March' } });
       assert.equal(reply.status, 200);
-      const got = await waiting;
-      assert.notEqual(got.status, 200, 'the wait opened with the old key was answered after the rotation');
-      assert.equal((got.replies || []).length, 0, "a reply posted after the rotation reached the old key's holder");
-      assert.equal((await waitingQuiet).status, 401, 'the wait opened with the old key was answered as the key it had when it ended');
+      const late = await call(r.base, 'GET', `/api/messages/${ask.message.id}/replies?wait=3`, { key: KEY });
+      assert.equal(late.status, 401, 'the old key reads after the rotation');
+      assert.equal((late.replies || []).length, 0, "a reply posted after the rotation reached the old key's holder");
     } finally {
       await r.stop();
     }
@@ -122,10 +148,12 @@ describe('sec3 old fixes: the relay', () => {
     try {
       const m = await members(r.base, ['alice']);
       for (let i = 0; i < 1100; i += 50) await Promise.all(Array.from({ length: 50 }, (_, j) => call(r.base, 'POST', '/api/messages', { token: m.alice.token, body: { text: `note ${i + j}` } })));
-      const total = (await call(r.base, 'GET', '/api/audit?limit=1', { key: KEY })).total;
+      // any member reads the log (the join key alone reads none of it: it only joins)
+      assert.equal((await call(r.base, 'GET', '/api/audit?limit=-1', { key: KEY })).code, 'join_key_only');
+      const total = (await call(r.base, 'GET', '/api/audit?limit=1', { token: m.alice.token })).total;
       assert.ok(total > 1100, `${total} events to read`);
       for (const q of ['limit=-1', 'limit=-5&after=0', 'limit=-1e-9', 'limit=-0.5', 'limit=Infinity', 'limit=1e9&after=0']) {
-        const page = await call(r.base, 'GET', `/api/audit?${q}`, { key: KEY });
+        const page = await call(r.base, 'GET', `/api/audit?${q}`, { token: m.alice.token });
         assert.equal(page.status, 200);
         assert.ok(page.events.length <= 1000, `?${q} read ${page.events.length} of ${total} events in one answer`);
       }

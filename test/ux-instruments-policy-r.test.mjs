@@ -68,7 +68,7 @@ describe('the relay', () => {
     const r = await fetch(base + '/api/admin/policy', { method: 'POST', headers: { 'x-admin-key': ADMIN, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     return { status: r.status, ...(await r.json()) };
   };
-  const info = async () => (await (await fetch(base + '/api/info', { headers: { 'x-sphere-key': KEY } })).json()).sphere;
+  const info = async () => (await (await fetch(base + '/api/info', { headers: { 'x-admin-key': ADMIN } })).json()).sphere;
 
   before(async () => {
     dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sphere-policy-review-')));

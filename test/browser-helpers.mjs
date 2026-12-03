@@ -216,9 +216,10 @@ export class World {
     fs.writeFileSync(this.settingsPath(name), JSON.stringify(s, null, 2), { mode: 0o600 });
   }
 
-  // the Sphere's policy, as the relay has it (asked with the join key, as its own page asks)
+  // the Sphere's policy, as the relay has it (asked with the admin key: the join key learns only
+  // whether the Sphere is sealed)
   async policy() {
-    const r = await fetch(`${this.sphere.url}/api/info`, { headers: { 'x-sphere-key': this.sphere.key } });
+    const r = await fetch(`${this.sphere.url}/api/info`, { headers: { 'x-admin-key': this.sphere.admin } });
     return (await r.json()).sphere.policy;
   }
 

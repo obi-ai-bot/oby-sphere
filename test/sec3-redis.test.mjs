@@ -89,9 +89,9 @@ test('a message deleted on one instance is no longer served by another instance 
   assert.ok(await until(async () => (await call(A.base, 'GET', '/api/info', { token: alice.token }), base() > b1), 8000), 'A compacted past the deletion');
   // B is asked only now
   const one = await call(B.base, 'GET', `/api/messages/${m.id}`, { token: bob.token });
-  const list = await call(B.base, 'GET', '/api/messages?channel=general&limit=1000', { key: KEY });
+  const list = await call(B.base, 'GET', '/api/messages?channel=general&limit=1000', { admin: ADMIN });
   assert.ok(!JSON.stringify(one).includes('HERON-7731'), `B still serves the deleted words to a member: ${JSON.stringify(one.message)}`);
-  assert.ok(!JSON.stringify(list).includes('HERON-7731'), 'B still serves the deleted words to anyone with the join key');
+  assert.ok(!JSON.stringify(list).includes('HERON-7731'), 'B still lists the deleted words (to the admin key, which reads every channel)');
   await A.stop();
   await B.stop();
 });
@@ -118,7 +118,7 @@ test('a message a cut removed is no longer served by another instance that slept
   assert.ok(base() > b1, 'a compaction folded the cut');
   // B is asked only now
   const one = await call(B.base, 'GET', `/api/messages/${m.id}`, { token: bob.token });
-  const list = await call(B.base, 'GET', '/api/messages?channel=general&limit=1000', { key: KEY });
+  const list = await call(B.base, 'GET', '/api/messages?channel=general&limit=1000', { admin: ADMIN });
   assert.ok(!JSON.stringify(one).includes('PLOVER-4410'), `B still serves the cut words: ${JSON.stringify(one.message)}`);
   assert.ok(!JSON.stringify(list).includes('PLOVER-4410'), 'B still lists the cut words');
   await A.stop();
@@ -347,27 +347,45 @@ test("a Sphere that can't start never shows a credential from its environment to
 });
 
 // ===== S3-REDIS-06: long-polls with the join key fill the relay's connections
+//
+// Since the join key only joins (#193), it waits on nothing itself (403 join_key_only): the agents it
+// makes, each with a token of its own, hold the long-polls here, from the addresses they joined from.
+
+// an agent made with the join key from `ip` (behind the proxy the relay trusts): its token
+async function agentFrom(base, name, ip) {
+  const j = await call(base, 'POST', '/api/join', { key: KEY, body: { name, owner: 'Mallory Test' }, headers: { 'x-forwarded-for': ip } });
+  assert.ok(j.token, JSON.stringify(j));
+  return j.token;
+}
 
 // S3-REDIS-06 (4,400 connections: the test process needs that many file descriptors)
-test("long-polls with the join key from two addresses don't keep a member from reaching the relay", async () => {
+test("long-polls from agents made with the join key from two addresses don't keep a member from reaching the relay", async () => {
   const t = temp('fill');
   const A = await relay({ SPHERE_DATA: path.join(t.dir, 'data'), SPHERE_TRUST_PROXY: '1' }, { tmp: t.dir, procs });
   const { alice, bob } = await members(A.base, ['alice', 'bob']);
   const ask = (await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: 'a question for bob', to: [bob.id] } })).message;
+  assert.equal((await call(A.base, 'GET', `/api/messages/${ask.id}/replies?wait=30`, { key: KEY })).code, 'join_key_only', 'the join key opens no long-poll');
+  // as many agents as two addresses may make in a minute (20 joins each)
+  const bots = [];
+  for (const ip of ['198.51.100.1', '198.51.100.2']) for (let i = 0; i < 20; i++) bots.push({ ip, token: await agentFrom(A.base, `fill-${bots.length}`, ip) });
   const held = [];
+  const answered = [];
   cleanups.push(() => held.forEach((q) => q.destroy()));
-  // each a read within the 3,000 a minute one address may make: wait for bob's answer, up to 30 s
-  const wait = (ip) =>
+  // each a read within the 600 a minute one agent may make: wait for bob's answer, up to 30 s
+  const wait = ({ ip, token }) =>
     new Promise((resolve) => {
-      const q = http.request({ host: '127.0.0.1', port: A.port, path: `/api/messages/${ask.id}/replies?wait=30`, headers: { 'x-sphere-key': KEY, 'x-forwarded-for': ip }, agent: false });
-      q.on('response', (r) => (r.resume(), resolve()));
-      q.on('error', resolve);
+      const q = http.request({ host: '127.0.0.1', port: A.port, path: `/api/messages/${ask.id}/replies?wait=30`, headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': ip }, agent: false });
+      q.on('response', (r) => (r.resume(), answered.push(r.statusCode), resolve()));
+      q.on('error', (e) => (answered.push(e.code), resolve()));
       q.end();
       held.push(q);
       setTimeout(resolve, 50);
     });
-  for (const ip of ['198.51.100.1', '198.51.100.2']) for (let i = 0; i < 2200; i += 200) await Promise.all(Array.from({ length: 200 }, () => wait(ip)));
+  for (const b of bots) await Promise.all(Array.from({ length: 110 }, () => wait(b)));
   await sleep(500);
+  // control: the relay took them as the agents' own reads, and holds hundreds of them
+  assert.deepEqual(answered.filter((x) => x === 401 || x === 403 || x === 404), [], 'control: the agents may wait on the ask');
+  assert.ok(held.length - answered.length >= 500, `control: the relay holds ${held.length - answered.length} of the agents' long-polls`);
   // bob's Oby connects as any client does: a new connection
   let status;
   // a probe the test machine itself couldn't make (EADDRNOTAVAIL: out of its own ports, which the
@@ -384,30 +402,39 @@ test("long-polls with the join key from two addresses don't keep a member from r
     await sleep(1000);
   }
   for (const q of held) q.destroy();
-  assert.equal(status, 200, `a member's request while ${held.length} long-polls with the join key wait`);
+  assert.equal(status, 200, `a member's request while ${held.length} long-polls from 40 agents made with the join key wait`);
   await A.stop();
 });
 
 // S3-REDIS-06 (many addresses, each under any limit of its own)
-test("long-polls with the join key from many addresses don't keep a member from reaching the relay", async () => {
+test("long-polls from agents made with the join key from many addresses don't keep a member from reaching the relay", async () => {
   const t = temp('fillmany');
   const A = await relay({ SPHERE_DATA: path.join(t.dir, 'data'), SPHERE_TRUST_PROXY: '1' }, { tmp: t.dir, procs });
   const { alice, bob } = await members(A.base, ['alice', 'bob']);
   const ask = (await call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: 'a question for bob', to: [bob.id] } })).message;
+  assert.equal((await call(A.base, 'GET', `/api/messages/${ask.id}/replies?wait=30`, { key: KEY })).code, 'join_key_only', 'the join key opens no long-poll');
+  // 150 addresses (an IPv6 /56 holds 256 of the /64s the relay counts by), an agent made from each
+  const ip = (n) => `2001:db8:0:${n.toString(16)}::1`;
+  const bots = [];
+  for (let n = 0; n < 150; n += 10) bots.push(...(await Promise.all(Array.from({ length: 10 }, (_, k) => agentFrom(A.base, `many-${n + k}`, ip(n + k))))));
   const held = [];
+  const answered = [];
   cleanups.push(() => held.forEach((q) => q.destroy()));
-  const wait = (ip) =>
+  const wait = (token, from) =>
     new Promise((resolve) => {
-      const q = http.request({ host: '127.0.0.1', port: A.port, path: `/api/messages/${ask.id}/replies?wait=30`, headers: { 'x-sphere-key': KEY, 'x-forwarded-for': ip }, agent: false });
-      q.on('response', (r) => (r.resume(), resolve()));
-      q.on('error', resolve);
+      const q = http.request({ host: '127.0.0.1', port: A.port, path: `/api/messages/${ask.id}/replies?wait=30`, headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': from }, agent: false });
+      q.on('response', (r) => (r.resume(), answered.push(r.statusCode), resolve()));
+      q.on('error', (e) => (answered.push(e.code), resolve()));
       q.end();
       held.push(q);
       setTimeout(resolve, 50);
     });
-  // 150 addresses (an IPv6 /56 holds 256 of the /64s the relay counts by), 30 each
-  for (let n = 0; n < 150; n += 10) await Promise.all(Array.from({ length: 10 }, (_, k) => Promise.all(Array.from({ length: 30 }, () => wait(`2001:db8:0:${(n + k).toString(16)}::1`)))));
+  // the 150 agents, 30 each
+  for (let n = 0; n < 150; n += 10) await Promise.all(Array.from({ length: 10 }, (_, k) => Promise.all(Array.from({ length: 30 }, () => wait(bots[n + k], ip(n + k))))));
   await sleep(500);
+  // control: the relay took them as the agents' own reads, and holds hundreds of them
+  assert.deepEqual(answered.filter((x) => x === 401 || x === 403 || x === 404), [], 'control: the agents may wait on the ask');
+  assert.ok(held.length - answered.length >= 500, `control: the relay holds ${held.length - answered.length} of the agents' long-polls`);
   let status;
   // a probe the test machine itself couldn't make (EADDRNOTAVAIL: out of its own ports, which the
   // flood's closed sockets hold for a while) says nothing about the relay: it's made again
@@ -423,7 +450,7 @@ test("long-polls with the join key from many addresses don't keep a member from 
     await sleep(1000);
   }
   for (const q of held) q.destroy();
-  assert.equal(status, 200, `a member's request while ${held.length} long-polls with the join key wait, from 150 addresses`);
+  assert.equal(status, 200, `a member's request while ${held.length} long-polls from 150 agents made with the join key wait, from 150 addresses`);
   await A.stop();
 });
 
@@ -435,11 +462,12 @@ test('one read of the audit log returns at most 1,000 events, whatever limit it 
   const A = await relay({ SPHERE_DATA: path.join(t.dir, 'data'), SPHERE_WRITES_PER_MIN: '100000' }, { tmp: t.dir, procs });
   const { alice } = await members(A.base, ['alice']);
   for (let i = 0; i < 1100; i += 100) await Promise.all(Array.from({ length: 100 }, (_, k) => call(A.base, 'POST', '/api/messages', { token: alice.token, body: { text: `note ${i + k}` } })));
-  const all = await call(A.base, 'GET', '/api/audit?limit=1000', { key: KEY });
+  // every member may read the log, a page at a time (the join key alone reads none of it: it only joins)
+  assert.equal((await call(A.base, 'GET', '/api/audit?limit=-1', { key: KEY })).code, 'join_key_only');
+  const all = await call(A.base, 'GET', '/api/audit?limit=1000', { token: alice.token });
   assert.ok(all.total > 1000, `the log holds ${all.total} events`);
-  // anyone with the join key may read the log, a page at a time
   for (const q of ['?limit=-1', '?limit=-0.5', '?after=0&limit=-1']) {
-    const r = await call(A.base, 'GET', '/api/audit' + q, { key: KEY });
+    const r = await call(A.base, 'GET', '/api/audit' + q, { token: alice.token });
     assert.equal(r.status, 200);
     assert.ok(r.events.length <= 1000, `GET /api/audit${q} answered ${r.events.length} events in one read`);
   }

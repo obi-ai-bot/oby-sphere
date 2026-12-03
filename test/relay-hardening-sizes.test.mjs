@@ -77,7 +77,7 @@ for (const kind of ['fs', 'redis']) {
       const cuts = (await audit(R.base)).filter((e) => e.type === 'expire' && e.target === m.mallory.id);
       assert.ok(cuts.length >= 1, 'the cut is audited, naming her');
       assert.match(cuts[0].detail, /mallory/);
-      assert.equal((await call(R.base, 'GET', '/api/audit', { key: KEY })).verified, true, 'the chain verifies');
+      assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true, 'the chain verifies');
     } finally {
       [...procs].forEach((p) => p.kill());
       await fake?.close();

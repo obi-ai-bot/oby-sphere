@@ -82,8 +82,8 @@ describe('policy limits on the relay (fs store)', () => {
   let relay, dir;
   const call = caller(() => relay.base);
   const m = {}; // members by handle: { token, agent }
-  const policy = async () => (await call('GET', '/api/info', { key: KEY })).sphere.policy;
-  const policyEvents = async () => (await call('GET', '/api/audit?limit=1000', { key: KEY })).events.filter((e) => e.type === 'policy');
+  const policy = async () => (await call('GET', '/api/info', { admin: ADMIN })).sphere.policy;
+  const policyEvents = async () => (await call('GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'policy');
   const set = (body, as = { admin: ADMIN }) => call('POST', '/api/admin/policy', { ...as, body });
 
   before(async () => {
@@ -150,7 +150,7 @@ describe('policy limits on the relay (fs store)', () => {
   test("only admins change them, and a member's token is enough for an admin", async () => {
     for (const body of [{ retainMessages: 1000 }, { rate: { asksPerMin: 5 } }, { maxFilesPerMessage: 2 }]) {
       assert.equal((await set(body, { token: m.bob.token })).status, 403, JSON.stringify(body));
-      assert.equal((await set(body, { key: KEY })).status, 403, JSON.stringify(body));
+      assert.equal((await set(body, { key: KEY })).code, 'join_key_only', JSON.stringify(body));
     }
     const r = await set({ maxFilesPerMessage: 12 }, { token: m.alice.token });
     assert.equal(r.status, 200);
@@ -172,7 +172,7 @@ describe('policy limits on the relay (fs store)', () => {
       'status updates per minute 240 → 120 · by alice',
       'storage per member 200.0 MB → 300.0 MB · by alice',
     ]);
-    const au = (await call('GET', '/api/audit?limit=1000', { key: KEY })).events.filter((e) => e.type === 'policy').slice(before);
+    const au = (await call('GET', '/api/audit?limit=1000', { admin: ADMIN })).events.filter((e) => e.type === 'policy').slice(before);
     assert.ok(au.every((e) => e.actor === m.alice.agent.id), 'the actor is alice');
     // the same values again: nothing to audit
     r = await set({ retainMessages: 4000, rate: { asksPerMin: 45 } }, { token: m.alice.token });
@@ -192,7 +192,7 @@ describe('policy limits on the relay (fs store)', () => {
     r = await set({ maxDepth: 3, maxFileBytes: 5 * MB, maxFilesPerMessage: 10, maxAgentBytes: 200 * MB, retainMessages: 5000, rate: { asksPerMin: 30, writesPerMin: 120, joinsPerMinPerIp: 20, statusPerMin: 240, mePerMin: 30 } });
     assert.equal(r.status, 200);
     assert.deepEqual(r.policy.rate, { asksPerMin: 30, writesPerMin: 120, joinsPerMinPerIp: 20, statusPerMin: 240, mePerMin: 30 });
-    const verified = (await call('GET', '/api/audit?limit=1', { key: KEY })).verified;
+    const verified = (await call('GET', '/api/audit?limit=1', { admin: ADMIN })).verified;
     assert.equal(verified, true, 'the chain verifies');
   });
 
@@ -267,15 +267,15 @@ describe('policy limits on the relay (fs store)', () => {
     await set({ maxFileBytes: 5 * MB, maxAgentBytes: 200 * MB });
     // messages kept: the older ones go at once, from memory and from the log on disk
     for (let i = 0; i < 110; i++) assert.equal((await call('POST', '/api/messages', { token: m.frank.token, body: { text: `filler ${i}` } })).status, 200);
-    const all = (await call('GET', '/api/messages?limit=1000', { key: KEY })).messages;
+    const all = (await call('GET', '/api/messages?limit=1000', { admin: ADMIN })).messages;
     assert.ok(all.length > 120, String(all.length));
     await set({ retainMessages: 100 });
-    const kept = (await call('GET', '/api/messages?limit=1000', { key: KEY })).messages;
+    const kept = (await call('GET', '/api/messages?limit=1000', { admin: ADMIN })).messages;
     assert.equal(kept.length, 100);
     assert.deepEqual(kept.map((x) => x.id), all.slice(-100).map((x) => x.id), 'the newest are kept');
     const lines = fs.readFileSync(path.join(dir, 'messages.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     assert.equal(lines.filter((l) => l.id && !l.f).length, 100, 'the log on disk keeps the same 100');
-    assert.equal((await call('GET', '/api/audit?limit=1', { key: KEY })).verified, true, 'the chain still verifies');
+    assert.equal((await call('GET', '/api/audit?limit=1', { admin: ADMIN })).verified, true, 'the chain still verifies');
     // joins per minute per address (last: the bucket takes a while to fill again)
     await set({ rate: { joinsPerMinPerIp: 1 } });
     assert.equal((await call('POST', '/api/join', { body: { key: KEY, name: 'gina', owner: 'Gina' } })).status, 200);
@@ -292,8 +292,8 @@ describe('policy limits on the relay (fs store)', () => {
     assert.equal(now.retainMessages, 100);
     assert.deepEqual(now.rate, { asksPerMin: 30, writesPerMin: 3000, joinsPerMinPerIp: 50, statusPerMin: 90, mePerMin: 12 });
     // (a store goes a little past retainMessages, 20 here, before a request cuts it back: #139)
-    assert.equal((await call('GET', '/api/messages?limit=1000', { key: KEY })).messages.length <= 100 + 20, true);
-    assert.equal((await call('GET', '/api/audit?limit=1', { key: KEY })).verified, true);
+    assert.equal((await call('GET', '/api/messages?limit=1000', { admin: ADMIN })).messages.length <= 100 + 20, true);
+    assert.equal((await call('GET', '/api/audit?limit=1', { admin: ADMIN })).verified, true);
   });
 });
 
@@ -302,7 +302,7 @@ describe('policy limits on the Redis store', () => {
   const procs = [];
   const call = caller(() => A);
   const set = (at, body) => call('POST', '/api/admin/policy', { at, admin: ADMIN, body });
-  const policyAt = async (at) => (await call('GET', '/api/info', { at, key: KEY })).sphere.policy;
+  const policyAt = async (at) => (await call('GET', '/api/info', { at, admin: ADMIN })).sphere.policy;
   const instance = async () => {
     const r = await startRelay({ SPHERE_STORE: 'redis', UPSTASH_REDIS_REST_URL: fake.url, UPSTASH_REDIS_REST_TOKEN: fake.token, SPHERE_REDIS_PREFIX: 'p:', SPHERE_POLL_MS: '150' });
     procs.push(r.proc);
@@ -340,7 +340,7 @@ describe('policy limits on the Redis store', () => {
     assert.equal(pb.maxFilesPerMessage, 3);
     assert.equal(pb.retainMessages, 2000);
     assert.deepEqual(pb.rate, { asksPerMin: 30, writesPerMin: 3000, joinsPerMinPerIp: 40, statusPerMin: 50, mePerMin: 7 });
-    const [aa, ab] = [await call('GET', '/api/audit?limit=1000', { at: A, key: KEY }), await call('GET', '/api/audit?limit=1000', { at: B, key: KEY })];
+    const [aa, ab] = [await call('GET', '/api/audit?limit=1000', { at: A, admin: ADMIN }), await call('GET', '/api/audit?limit=1000', { at: B, admin: ADMIN })];
     assert.deepEqual(aa.head, ab.head);
     assert.equal(ab.verified, true);
     const details = ab.events.filter((e) => e.type === 'policy').map((e) => e.detail);
@@ -357,7 +357,7 @@ describe('policy limits on the Redis store', () => {
     // messages kept: fewer, and both instances let the older ones go
     for (let i = 0; i < 115; i++) assert.equal((await call('POST', '/api/messages', { at: i % 2 ? A : B, token: joined.token, body: { text: `m${i}` } })).status, 200);
     await set(A, { retainMessages: 100 });
-    const [ma, mb] = [(await call('GET', '/api/messages?limit=1000', { at: A, key: KEY })).messages, (await call('GET', '/api/messages?limit=1000', { at: B, key: KEY })).messages];
+    const [ma, mb] = [(await call('GET', '/api/messages?limit=1000', { at: A, admin: ADMIN })).messages, (await call('GET', '/api/messages?limit=1000', { at: B, admin: ADMIN })).messages];
     assert.equal(ma.length, 100);
     assert.deepEqual(mb.map((x) => x.id), ma.map((x) => x.id));
   });

@@ -1,6 +1,6 @@
 // Who reaches what (security audit, findings 7, 8, 9, 11 and 12): an admin's open stream stops
 // seeing closed channels once it's no longer an admin; tool counters count only the instruments
-// the relay knows, and reads are rate-limited per agent, and a viewer's per address; behind a trusted proxy
+// the relay knows, and reads are rate-limited per agent, and those with no token per address; behind a trusted proxy
 // the client's address is the proxy's entry (the rightmost), and IPv6 clients count by their /64;
 // a member taken out of a private channel can still delete its own messages there; and only on
 // Vercel does ?__path= choose the route. `npm test`.
@@ -66,7 +66,7 @@ describe('counters and reads', () => {
   test('only the instruments the relay knows are counted, whatever x-sphere-tool says', async () => {
     for (let i = 0; i < 40; i++) await call(R.base, 'GET', '/api/info', { token: m.mallory.token, headers: { 'x-sphere-tool': `sphere_junk_${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}` } });
     await call(R.base, 'GET', '/api/agents', { token: m.alice.token, headers: { 'x-sphere-tool': 'sphere_agents', 'x-sphere-call': 'c1' } });
-    const tools = (await call(R.base, 'GET', '/api/stats', { key: KEY })).tools;
+    const tools = (await call(R.base, 'GET', '/api/stats', { admin: ADMIN })).tools;
     assert.deepEqual(Object.keys(tools), ['sphere_agents']);
     assert.equal(tools.sphere_agents.calls, 1);
   });
@@ -79,7 +79,7 @@ describe('counters and reads', () => {
     assert.equal((await call(R.base, 'GET', '/api/info', { token: m.alice.token })).status, 200, 'another member still reads');
   });
 
-  test("and a viewer's per address; a member's reads don't count there", async () => {
+  test("and the join key's per address (its front door); a member's reads don't count there", async () => {
     const statuses = [];
     for (let i = 0; i < 40 && !statuses.includes(429); i++)
       statuses.push(...(await Promise.all(Array.from({ length: 100 }, () => fetch(R.base + '/api/info', { headers: { 'x-sphere-key': KEY } }).then((r) => (r.arrayBuffer(), r.status))))));
