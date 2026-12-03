@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { makeFakeRuntimes } from './fake-runtimes.mjs';
 import { startHostileRelay } from './hostile-relay.mjs';
 import { consoleAuth } from './console-auth-helpers.mjs';
+import { keysOnly, withoutEnvelopes } from './sealing-hostile-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -637,6 +638,9 @@ describe('a relay from before v2 envelopes', () => {
     }, 8000, 'the relay');
     h = await startHostileRelay(base);
     h.request = oldRelay;
+    // and it keeps a member's keys, nothing of the envelopes its Oby says it sends (#219)
+    h.json = (url, j) => withoutEnvelopes(j);
+    h.event = (ev, data) => (ev === 'agent' || ev === 'presence' ? keysOnly(data) : undefined);
     for (const n of ['alice', 'bob']) assert.match((await rep(['join', `${h.url}/#key=${KEY}`, '--name', n, '--owner', `${n[0].toUpperCase() + n.slice(1)} Test`, '--cwd', work])).out, /joined/);
     fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: fake.claude }), { mode: 0o600 });
     const s = JSON.parse(fs.readFileSync(path.join(home, 'bob', 'settings.json'), 'utf8'));

@@ -46,6 +46,9 @@ describe('sec3 crypto: answers and replays, against a relay that turned hostile'
     s = await sealedSphere('sec3crypto', { members: ['alice', 'bob', 'carol'] });
     s.settingsFor('bob', { alice: 'trust', carol: 'trust' });
     s.withFakeBins('bob');
+    // carol's Oby is an older rep.mjs (S3-CRYPTO-02): it says nothing of the envelopes it sends, so a
+    // v1 envelope from it is an older Oby's, not one the relay stripped (#219)
+    await s.olderOby('carol');
     bob = await s.serve('bob');
   });
   after(async () => {

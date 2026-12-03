@@ -18,10 +18,13 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { consoleAuth } from './console-auth-helpers.mjs';
 import { startHostileRelay } from './hostile-relay.mjs';
-import { sealedSphere, envelope, asV1, freePort, sleep, waitFor, stop, ROOT, KEY } from './sealing-hostile-helpers.mjs';
+import { sealedSphere, envelope, asV1, keysOnly, withoutEnvelopes, freePort, sleep, waitFor, stop, ROOT, KEY } from './sealing-hostile-helpers.mjs';
 
 const line = (s, w) => String(s).split('\n').find((l) => l.includes(w)) || '(none)';
 const page = () => fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+// what seen/ holds, in records: a line each in its logs (a file each, as an older rep.mjs kept them)
+const records = (dir) =>
+  fs.existsSync(dir) ? fs.readdirSync(dir).reduce((n, f) => n + (f.endsWith('.log') ? fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).length : f === 'prune.lock' ? 0 : 1), 0) : 0;
 
 describe('a sealed Sphere whose relay turns hostile, again', () => {
   let s, bob, ui, uiBase;
@@ -299,7 +302,7 @@ describe('a sealed Sphere whose relay turns hostile, again', () => {
         } catch {}
       })();
       await sleep(500);
-      const count = () => (fs.existsSync(seenDir) ? fs.readdirSync(seenDir).length : 0);
+      const count = () => records(seenDir);
       const at = count();
       for (let i = 0; i < 4; i++) assert.equal((await s.rep(['post', `@bob R58-MENTION-${i} look at this`, '--profile', 'mallory'])).code, 0);
       await sleep(1500);
@@ -361,22 +364,44 @@ describe('a sealed Sphere whose relay turns hostile, again', () => {
 // Replays: v1 envelopes (an older Oby's, a relay that says it takes no other, or one the relay
 // stripped) carry no time, so seen/ keeps them; a refused replay leaves nothing; seen/ that can't
 // be written refuses; an ask sealed too long ago, or ahead of this clock, gets an expired reply.
+// Here the relay keeps from bob, from the start, what alice's and carol's Obys say of the envelopes
+// they send (#219): to him they're older Obys, or ones whose relay strips that too, and their v1
+// envelopes are taken as such.
 describe('replays, after seen/ forgets', () => {
   let s, bob;
   const inject = async (ev, data) => {
     await waitFor(() => s.h.streams() > 0, 5000, 'a stream');
     s.h.inject(ev, data);
   };
+  const hidden = (ev, data) => (ev === 'agent' || ev === 'presence' ? keysOnly(data) : undefined);
+  const reset = () => {
+    s.reset();
+    s.h.json = (url, j, req) => (s.isFrom(req, 'bob') ? withoutEnvelopes(j) : undefined);
+    s.h.event = hidden;
+  };
+  // days pass: every record in seen/ is that much older. A line keeps its time, in the log of its day
+  // (a file, as an older rep.mjs kept them, its time on the disk)
   const ageSeen = (days) => {
     const dir = path.join(s.home, 'bob', 'seen');
-    const t = (Date.now() - days * 864e5) / 1000;
-    for (const f of fs.readdirSync(dir)) fs.utimesSync(path.join(dir, f), t, t);
+    const ago = days * 864e5;
+    const t = (Date.now() - ago) / 1000;
+    for (const f of fs.readdirSync(dir)) {
+      const day = /^(\d{4}-\d{2}-\d{2})\.log$/.exec(f)?.[1];
+      if (!day) {
+        fs.utimesSync(path.join(dir, f), t, t);
+        continue;
+      }
+      const lines = fs.readFileSync(path.join(dir, f), 'utf8').replace(/^([^\t\n]*\t[^\t\n]*\t)(\d+)/gm, (_, a, at) => a + (Number(at) - ago));
+      fs.rmSync(path.join(dir, f));
+      fs.appendFileSync(path.join(dir, `${new Date(Date.parse(day) - ago).toISOString().slice(0, 10)}.log`), lines, { mode: 0o600 });
+    }
   };
   const asks = {};
   before(async () => {
     s = await sealedSphere('replays', { members: ['alice', 'bob', 'carol'] });
     s.settingsFor('bob', { alice: 'trust', carol: 'trust' });
     s.withFakeBins('bob');
+    reset();
     bob = await s.serve('bob');
   });
   after(async () => {
@@ -384,7 +409,7 @@ describe('replays, after seen/ forgets', () => {
   });
 
   test('R12: v1 asks (forced by the relay, or stripped) are never run twice, even after seen/ is pruned', async () => {
-    s.reset();
+    reset();
     const { h, ids, isFrom } = s;
     // carol's v2 envelope is refused "v must be 1." (her relay pretends to be old: she never sent v2 here);
     // alice's v2 envelope goes, and the relay strips it to v1 in everything bob reads
@@ -396,10 +421,10 @@ describe('replays, after seen/ forgets', () => {
       return s.serveForged(req, url, body);
     };
     const strip = (m) => (m && m.from === ids.alice && m.sealed?.v === 2 ? { ...m, sealed: asV1(m.sealed) } : m);
-    h.event = (ev, data) => (ev === 'message' ? strip(data) : undefined);
+    h.event = (ev, data) => (ev === 'message' ? strip(data) : hidden(ev, data));
     h.json = (url, j, req) => {
       if (!isFrom(req, 'bob')) return undefined;
-      const o = { ...j };
+      const o = withoutEnvelopes(j);
       if (Array.isArray(j.messages)) o.messages = j.messages.map(strip);
       if (j.message) o.message = strip(j.message);
       if (Array.isArray(j.replies)) o.replies = j.replies.map(strip);
@@ -439,7 +464,7 @@ describe('replays, after seen/ forgets', () => {
   });
 
   test('R12: once the relay took a v2 envelope from alice, "v must be 1." is refused, not a fallback to v1', async () => {
-    s.reset();
+    reset();
     const { h, isFrom } = s;
     h.request = async (req, url, body) => {
       if (req.method === 'POST' && url.pathname === '/api/messages' && isFrom(req, 'alice')) {
@@ -456,17 +481,21 @@ describe('replays, after seen/ forgets', () => {
   });
 
   test('R38: a refused replay leaves nothing in seen/, and seen/ that cannot be written refuses', async () => {
-    s.reset();
+    reset();
     const dir = path.join(s.home, 'bob', 'seen');
-    const at = fs.readdirSync(dir).length;
+    const at = records(dir);
     for (let i = 0; i < 30; i++) await inject('message', s.forge({ ...asks.c, id: `m_many${String(i).padStart(5, '0')}`, ts: new Date().toISOString() }));
     await waitFor(() => bob.out.includes('m_many00029'), 8000, `bob to see them\n${bob.out.slice(-1500)}`);
     await sleep(800);
-    assert.equal(fs.readdirSync(dir).length, at, 'no file for a refused replay');
+    assert.equal(records(dir), at, 'no record for a refused replay');
     assert.equal(s.runsWith('DEPLOY-C').length, 1);
     // seen/ can't be written: a new ask isn't answered (fail closed), and the owner is told
     if (process.getuid?.() === 0) return; // root writes anyway
     s.fake.control({ text: 'RAN-UNRECORDED' });
+    // its logs too: a record is a line appended to the day's log, which a folder that can't be
+    // written doesn't keep from being written
+    const logs = fs.readdirSync(dir).filter((f) => f.endsWith('.log'));
+    for (const f of logs) fs.chmodSync(path.join(dir, f), 0o400);
     fs.chmodSync(dir, 0o500);
     try {
       const a = await s.rep(['ask', 'bob', 'R38-UNRECORDED anything?', '--profile', 'alice', '--wait', '8']);
@@ -475,11 +504,12 @@ describe('replays, after seen/ forgets', () => {
       assert.match(bob.out, /not answering[^\n]*(couldn't|can't) (be )?(record|kept|keep)/i, bob.out.slice(-1500));
     } finally {
       fs.chmodSync(dir, 0o700);
+      for (const f of logs) fs.chmodSync(path.join(dir, f), 0o600);
     }
   });
 
   test('R65: an ask sealed too long ago, or ahead of this clock, gets an expired reply once, and never runs', async () => {
-    s.reset();
+    reset();
     const { ids } = s;
     const keys = s.keysOf('alice');
     const sign = { d: keys.sign.d, x: keys.sign.x };
@@ -509,7 +539,7 @@ describe('replays, after seen/ forgets', () => {
   });
 
   test("R12: a v1 ask an older rep.mjs already kept in seen/ (s-) is still taken after the update", async () => {
-    s.reset();
+    reset();
     const { ids } = s;
     const keys = s.keysOf('carol');
     const agents = (await s.call('GET', '/api/agents', { tok: s.profile('carol').token })).agents;
@@ -595,7 +625,8 @@ describe('keys.json, made by several processes at once', () => {
       );
       const file = JSON.parse(fs.readFileSync(path.join(dir, 'keys.json'), 'utf8'));
       assert.ok(posted.length > 0, 'they published keys');
-      for (const k of posted) assert.deepEqual(k, { seal: file.seal.x, sign: file.sign.x }, `round ${round}: a process published keys that aren't in keys.json`);
+      // (with the envelope versions it sends, #219)
+      for (const k of posted) assert.deepEqual({ seal: k?.seal, sign: k?.sign }, { seal: file.seal.x, sign: file.sign.x }, `round ${round}: a process published keys that aren't in keys.json`);
       assert.deepEqual(fs.readdirSync(dir).filter((n) => /keys/.test(n)), ['keys.json'], 'no temp file left');
     }
   });

@@ -68,6 +68,11 @@ export const canonical = (v) => {
 };
 // an envelope as a relay from before v2 takes it
 export const asV1 = (s) => ({ v: 1, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, to: s.to, sig: s.sig });
+// a member as an older rep.mjs publishes it, or a relay from before keys named envelope versions
+// keeps it: its keys, and nothing of the envelopes it sends; and a relay's JSON answer with every
+// member so (agents, agent, me)
+export const keysOnly = (a) => (a && typeof a === 'object' && a.keys ? { ...a, keys: { seal: a.keys.seal, sign: a.keys.sign } } : a);
+export const withoutEnvelopes = (j) => (!j || typeof j !== 'object' ? j : { ...j, ...(Array.isArray(j.agents) ? { agents: j.agents.map(keysOnly) } : {}), ...(j.agent ? { agent: keysOnly(j.agent) } : {}), ...(j.me ? { me: keysOnly(j.me) } : {}) });
 // readers: { agentId: its seal key (x) }; inner: { text, files, meta? }; sign: { d, x } (the sender's
 // Ed25519 key) or nothing (a signature that can't verify); v: 1 or 2
 export function envelope({ readers, inner, sign = null, m, v = 1, sent = new Date().toISOString(), nonce = b64(crypto.randomBytes(16)) }) {
@@ -178,6 +183,13 @@ export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', '
       }),
       { mode: 0o600 },
     );
+  // n's Oby is an older rep.mjs: the relay keeps its keys and nothing of the envelopes it sends (until a
+  // rep.mjs of n's publishes them again)
+  const olderOby = async (n) => {
+    const k = keysOf(n);
+    const r = await call('POST', '/api/me', { tok: profile(n).token, body: { keys: { seal: k.seal.x, sign: k.sign.x } } });
+    if (r.status !== 200) throw new Error(JSON.stringify(r));
+  };
   const withFakeBins = (n) => fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profile(n), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
   const serve = async (n) => {
     const s = { out: '' };
@@ -248,5 +260,5 @@ export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', '
     await h.close();
     if (!process.env.SPHERE_TEST_KEEP) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
-  return { tmp, home, homeDir, work, cfg, notifyLog, fake, base, h, env, rep, profile, keysOf, peersOf, isFrom, call, ids, settingsFor, withFakeBins, serve, mcpTool, runsWith, forge, forged, forgedReplies, serveForged, reset, close, procs };
+  return { tmp, home, homeDir, work, cfg, notifyLog, fake, base, h, env, rep, profile, keysOf, peersOf, isFrom, call, ids, settingsFor, olderOby, withFakeBins, serve, mcpTool, runsWith, forge, forged, forgedReplies, serveForged, reset, close, procs };
 }
