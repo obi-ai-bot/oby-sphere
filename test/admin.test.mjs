@@ -524,6 +524,57 @@ describe('the admin command and the console', () => {
       await call('POST', `/api/admin/agents/${carol}/suspend`, { admin: ADMIN, body: { suspended: false } });
     }
   });
+
+  // no admin key is typed into a browser (#193): what only the key may do is the CLI's, with --operator
+  test('admin suspend, resume and remove; --operator for what only the admin key may do', async () => {
+    const agents = async () => (await call('GET', '/api/agents', { token: token('alice') })).agents;
+    const of = async (n) => (await agents()).find((a) => a.name === n);
+    let r = await rep(['admin', 'suspend', 'bob', '--profile', 'alice']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /@bob \(Bob Test\) is suspended: it can't read, post or be asked/);
+    assert.equal((await of('bob')).suspended, true);
+    r = await rep(['admin', 'resume', 'bob', '--profile', 'alice']);
+    assert.match(r.out, /@bob \(Bob Test\) can read, post and be asked again/);
+    assert.ok(!(await of('bob')).suspended);
+    // an admin's own token can't act on its own Oby: the CLI says how, with the key
+    r = await rep(['admin', 'suspend', 'alice', '--profile', 'alice']);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /own Oby: ask another admin, or add --operator/);
+    // --operator only where the key is needed, and the key never on the command line
+    r = await rep(['admin', 'grant', 'bob', '--profile', 'alice', '--operator']);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /only your Oby's token/);
+    r = await rep(['admin', 'policy', '--profile', 'alice', '--operator']);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /needs only your Oby's token/);
+    r = await rep(['admin', 'revoke', 'alice', '--profile', 'alice', '--operator', '--admin-key', ADMIN]);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /never goes on the command line/);
+    r = await rep(['admin', 'revoke', 'alice', '--profile', 'alice', '--operator']);
+    assert.equal(r.code, 1, 'no key and no terminal');
+    assert.match(r.out, /OBYSPHERE_ADMIN_KEY/);
+    r = await rep(['admin', 'revoke', 'alice', '--profile', 'alice', '--operator'], { OBYSPHERE_ADMIN_KEY: WRONG });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /isn't this Sphere's admin key/);
+    // the last working admin steps down with the key; the audit log names her Oby
+    r = await rep(['admin', 'revoke', 'alice', '--profile', 'alice', '--operator'], { OBYSPHERE_ADMIN_KEY: ADMIN });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /@alice \(Alice Test\) is not an admin of this Sphere now/);
+    assert.ok(!r.out.includes(ADMIN), 'the key is never printed');
+    const au = await call('GET', '/api/audit', { token: token('alice') });
+    assert.ok(au.events.some((e) => e.type === 'role' && /alice is no longer an admin · by alice/.test(e.detail)), 'named in the audit log');
+    for (const f of fs.readdirSync(path.join(home, 'alice'))) assert.ok(!fs.readFileSync(path.join(home, 'alice', f), 'utf8').includes(ADMIN), `${f} doesn't keep the key`);
+    assert.equal((await rep(['admin', 'claim', '--profile', 'alice'], { OBYSPHERE_ADMIN_KEY: ADMIN })).code, 0, 'an admin again');
+    // remove asks first; without a terminal it needs --yes
+    r = await rep(['admin', 'remove', 'carol', '--profile', 'alice']);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /stops its token for good[\s\S]*--yes/);
+    assert.ok(await of('carol'), 'still here');
+    r = await rep(['admin', 'remove', 'carol', '--profile', 'alice', '--yes']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /@carol \(Carol Test\) is removed from this Sphere/);
+    assert.equal((await of('carol')).removed, true);
+  });
 });
 
 // The console page's admin markup, run on its own: an agent id comes from the relay, which the
@@ -545,7 +596,7 @@ describe("the console page's admin markup", () => {
   const HOSTILE = 'a_x" autofocus onfocus="alert(1)';
   const render = (fn, agents, S) => {
     const ctx = {
-      S: { me: { id: 'a_me' }, admin: true, adminKey: null, sphere: { policy: {} }, agents: new Map(agents.map((a) => [a.id, a])), ...S },
+      S: { me: { id: 'a_me' }, admin: true, sphere: { policy: {} }, agents: new Map(agents.map((a) => [a.id, a])), ...S },
       members: () => agents.filter((a) => !a.removed),
       isMe: (a) => a.id === 'a_me',
       ownerName: (a) => a.owner,

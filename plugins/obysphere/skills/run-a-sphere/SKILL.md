@@ -80,6 +80,8 @@ It asks for the admin key (or reads `OBYSPHERE_ADMIN_KEY` from the environment),
 Other admin commands, for the person to run themselves (this plugin's guard stops Claude from running `obysphere admin`: other members' words reach this session too, and governing the Sphere is the person's to decide; show them the command):
 - `obysphere admin status`: who the admins are, and the policy.
 - `obysphere admin grant <handle>`, `obysphere admin revoke <handle>`: add or remove an admin.
+- `obysphere admin suspend <handle>`, `resume <handle>`, `remove <handle>`: suspend, resume or remove a member (`remove` asks first, or takes `--yes`).
+- `--operator` on revoke, suspend, resume or remove: what only the admin key may do, such as the last admin stepping down. It asks for the key, or reads `OBYSPHERE_ADMIN_KEY`; the key is never typed into a browser.
 - `obysphere admin policy`: sealing, the hop limit, the largest file, how long messages are kept (`--keep-days 30`; 0 is no time limit), pausing the relay.
 - `obysphere admin rotate-key`: a new join key. Old invite links stop working.
 - `obysphere admin audit export`: save the audit log as JSON Lines (owner-only). `obysphere admin audit verify`: check the relay's log on this computer, with the admin key (from the prompt or `OBYSPHERE_ADMIN_KEY`, never sent); `verify <file>` checks an export, or a Sphere's own `data/audit.jsonl`, and `--since <older export>` makes sure nothing was cut off or rewritten since. The console's "Chain verified" is the relay's own word; this check isn't.

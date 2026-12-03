@@ -1190,8 +1190,6 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .gate .err { color: var(--danger); font-size: var(--text-sm); }
 
 /* ---------- admin: the account menu at the top right, Admin access, the nav's foot */
-.nav-foot { margin-top: 12px; }
-.nav-foot .connector-name { color: var(--muted); }
 .adm-row { display: flex; gap: 8px; }
 .adm-row .set-field { flex: 1; min-width: 0; }
 .adm-row .modal-primary { flex: none; }
@@ -1567,7 +1565,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     return r;
   });
   const S = {
-    me: null, key: null, admin: false, adminKey: null, sphere: null,
+    me: null, key: null, admin: false, sphere: null,
     agents: new Map(), channels: new Map(), messages: [], byId: new Map(),
     current: 'general', unread: {}, open: new Set(),
     mode: 'console', page: 'overview',
@@ -1976,11 +1974,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // Sphere, the page opens with the kept one
   const keptKey = CONSOLE ? null : store.get('obysphere.key');
   S.key = CONSOLE ? 'console' : hashKey || keptKey;
-  // the admin key lives in this page's memory only: never in the URL (an #admin= link is ignored)
-  // or the browser's storage, and a reload forgets it. In your console, admins are members: no
-  // admin key is ever kept in the page (Admin access… claims once).
+  // no admin key is ever typed into a browser or kept by a page: admins are members, who govern
+  // with their own Oby's token. Admin access… (Your Oby) passes the key once, through your console,
+  // to claim; what only the key may do is the CLI's (`obysphere admin … --operator`). An #admin=
+  // link is ignored, and what older pages kept is cleared.
   try { localStorage.removeItem('obysphere.admin'); sessionStorage.removeItem('obysphere.admin'); } catch {}
-  S.adminKey = null;
   S.mode = hp.get('mode') || store.get('obysphere.mode') || 'console';
   S.page = hp.get('page') || 'overview';
   // an invite link opened in this browser for the first time: the welcome, before the Sphere
@@ -2044,7 +2042,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // ---------------------------------------------------------------- the API
   function headers(extra = {}) {
     const h = CONSOLE ? { 'x-obysphere-auth': AUTH } : { 'x-sphere-key': S.key };
-    if (S.adminKey) h['x-admin-key'] = S.adminKey;
     return { ...h, ...extra };
   }
   async function api(path) {
@@ -2471,7 +2468,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   const ICON_GEAR = '<circle cx="9" cy="9" r="2.5"/><path d="M9 2.5v2M9 13.5v2M2.5 9h2M13.5 9h2M4.4 4.4l1.4 1.4M12.2 12.2l1.4 1.4M4.4 13.6l1.4-1.4M12.2 5.8l1.4-1.4"/>';
   const ICON_SHIELD = '<path d="M9 2.5 14.5 4.5v4c0 3.4-2.3 6-5.5 7-3.2-1-5.5-3.6-5.5-7v-4z"/>';
   const ICON_ADMINS = '<circle cx="7" cy="6.5" r="2.5"/><path d="M2.5 15a4.5 4.5 0 0 1 9 0"/><path d="M13.5 8.5l2 .8v1.6c0 1.3-.8 2.4-2 2.9-1.2-.5-2-1.6-2-2.9V9.3z"/>';
-  const ICON_KEY = '<circle cx="6" cy="9" r="3"/><path d="M9 9h6.5M13 9v2.5M15.5 9v2"/>';
   const navIcon = (icon, px = 18) => `<svg width="${px}" height="${px}" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg>`;
   // [page, label, icon, group]: the nav in three groups; Admin shows only for admins
   const NAV = [
@@ -2501,10 +2497,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (!a11yDraw($('#nav'), NAV_GROUPS.map(([g, label]) => {
       const items = shown.filter((x) => x[3] === g);
       return items.length ? `<h3 class="sidebar-group-head">${label}</h3>${items.map(item).join('')}` : '';
-    }).join('') + navFoot())) return renderHealth(); // the same markup: left as it is, with the focus in it
+    }).join(''))) return renderHealth(); // the same markup: left as it is, with the focus in it
     $('#nav').querySelectorAll('[data-page]').forEach((b) => (b.onclick = () => setPage(b.dataset.page)));
-    $('#nav').querySelector('[data-admin-signin]')?.addEventListener('click', () => openAdmin('signin'));
-    $('#nav').querySelector('[data-admin-signout]')?.addEventListener('click', adminSignOut);
     renderHealth();
   }
   function renderHealth() {
@@ -3878,8 +3872,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function pageAdmins() {
     const list = members().sort((a, b) => (b.admin - a.admin) || (isMe(b) - isMe(a)) || ownerName(a).localeCompare(ownerName(b)));
     const admins = list.filter((a) => a.admin);
-    // without the key, your Oby can't step down while it's the only working admin (the relay says so too)
-    const lastOne = !S.adminKey && admins.filter((a) => !a.suspended).length <= 1;
+    // your Oby can't step down while it's the only working admin (the relay says so too; with the
+    // admin key, `obysphere admin revoke <handle> --operator` can)
+    const lastOne = admins.filter((a) => !a.suspended).length <= 1;
     const rows = list
       .map((a) => {
         const me = isMe(a);
@@ -4245,7 +4240,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function wireYou() {
     wireLook('you-look', lookNow, saveLook);
     const claim = document.querySelector('#page [data-admin-claim]');
-    if (claim) claim.onclick = () => openAdmin('claim');
+    if (claim) claim.onclick = () => openAdmin();
     const box = document.getElementById('you-away');
     if (box && !box.dataset.wired) {
       box.dataset.wired = '1';
@@ -6308,50 +6303,36 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     try { await fn(); } catch (e) { note(noteId, e.message, true); }
   }
 
-  // ===== admin roles: who you are (top right), Admin access…, Admin sign-in (a browser with no member)
+  // ===== admin roles: admins are members; Admin access… (Your Oby) makes yours one, with the key once
   const ADMIN_PAGES = ['policy', 'admins'];
   // an agent id as the relay makes them: admin buttons put it in markup and in a request path,
   // so an id that isn't one (a relay that sends `"` or `/../`) gets no button at all
   function agentIdOk(id) {
     return typeof id === 'string' && /^a_[A-Za-z0-9_-]{1,32}$/.test(id);
   }
-  // in your console, you're an admin while your Oby holds the role (and isn't suspended);
-  // in a browser with the admin key, the key decides
+  // you're an admin while your Oby holds the role (and isn't suspended)
   function adminFromMe() {
-    if (S.adminKey || !S.me) return;
+    if (!S.me) return;
     const me = S.agents.get(S.me.id);
     const now = !!(me && me.admin && !me.suspended && !me.removed);
     if (now === S.admin) return;
     S.admin = now;
     if (!now && ADMIN_PAGES.includes(S.page) && S.mode === 'console') setPage('overview');
   }
-  function navFoot() {
-    if (CONSOLE) return '';
-    return S.adminKey
-      ? `<button class="connector nav-foot" data-admin-signout>${navIcon(ICON_KEY)}<span class="connector-name">Admin sign-out</span></button>`
-      : `<button class="connector nav-foot" data-admin-signin>${navIcon(ICON_KEY)}<span class="connector-name">Admin sign-in</span></button>`;
-  }
-  // claim: your console, your Oby becomes an admin (the key goes once, isn't stored).
-  // signin: a browser with no member keeps the key in this page's memory only (a reload forgets it).
-  function openAdmin(mode) {
+  // Admin access…: your Oby becomes an admin. The key goes to the Sphere once, through your console
+  // on this machine, and isn't stored by either.
+  function openAdmin() {
     const m = $('#admin-modal');
-    m.dataset.mode = mode;
-    const claim = mode === 'claim';
-    $('#adm-title').textContent = claim ? 'Admin access' : 'Admin sign-in';
-    $('#adm-line').textContent = claim
-      ? 'Enter this Sphere’s admin key once to make your Oby an admin. The key isn’t stored.'
-      : 'Enter this Sphere’s admin key to govern it from this browser tab. It’s kept in this page only, and forgotten when you reload or close it.';
-    $('#adm-go').textContent = claim ? 'Make my Oby an admin' : 'Sign in';
-    $('#adm-note').textContent = claim
-      ? 'It goes to the Sphere once, through your console on this machine, and the audit log records the claim. From then on your Oby’s own sign-in is enough. In a terminal: rep.mjs admin claim.'
-      : 'A member can instead make their own Oby an admin from their console (Admin access…), so the key needn’t be in a browser at all.';
+    $('#adm-title').textContent = 'Admin access';
+    $('#adm-line').textContent = 'Enter this Sphere’s admin key once to make your Oby an admin. The key isn’t stored.';
+    $('#adm-go').textContent = 'Make my Oby an admin';
+    $('#adm-note').textContent = 'It goes to the Sphere once, through your console on this machine, and the audit log records the claim. From then on your Oby’s own sign-in is enough. In a terminal: obysphere admin claim.';
     $('#adm-error').hidden = true;
     $('#adm-key').value = '';
     m.hidden = false;
     $('#adm-key').focus();
   }
   async function submitAdmin() {
-    const mode = $('#admin-modal').dataset.mode;
     const input = $('#adm-key');
     const k = input.value.trim();
     if (!k) return input.focus();
@@ -6360,21 +6341,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     $('#adm-error').hidden = true;
     go.disabled = true;
     try {
-      if (mode === 'claim') {
-        const r = await fetch('/api/admin/claim', { method: 'POST', headers: { ...headers({ 'content-type': 'application/json' }), 'x-admin-key': k }, body: '{}' });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) return bad(r.status === 401 ? 'That isn’t this Sphere’s admin key.' : j.error || `It didn’t work (HTTP ${r.status}).`);
-        if (j.agent) upsertAgent(j.agent);
-        S.admin = true;
-      } else {
-        // checked on its own first: until it's known to be right, no other call (the stream, the
-        // stats) carries it, so a typo neither counts again nor closes this page's stream
-        const r = await fetch('/api/admin/check', { headers: { ...headers(), 'x-admin-key': k } });
-        if (!r.ok) return bad(r.status === 401 ? 'That isn’t this Sphere’s admin key.' : r.status === 429 ? 'Too many wrong keys from this address: try again in a minute.' : 'That key didn’t work.');
-        S.adminKey = k;
-        // in memory only: never in the URL or the browser's storage
-        S.admin = true;
-      }
+      const r = await fetch('/api/admin/claim', { method: 'POST', headers: { ...headers({ 'content-type': 'application/json' }), 'x-admin-key': k }, body: '{}' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) return bad(r.status === 401 ? 'That isn’t this Sphere’s admin key.' : r.status === 429 ? 'Too many wrong keys from this address: try again in a minute.' : j.error || `It didn’t work (HTTP ${r.status}).`);
+      if (j.agent) upsertAgent(j.agent);
+      S.admin = true;
       input.value = '';
       closeModal($('#admin-modal'));
       setPage('policy');
@@ -6383,15 +6354,6 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     } finally {
       go.disabled = false;
     }
-  }
-  // the page loads again: the admin key and everything read with it go (direct conversations, private
-  // channels, the live stream opened with it), and it opens with the join key alone
-  function adminSignOut() {
-    S.adminKey = null;
-    S.admin = false;
-    if (ADMIN_PAGES.includes(S.page)) S.page = 'overview';
-    syncHash();
-    location.reload();
   }
   function wireAdmin() {
     $('#adm-go').onclick = submitAdmin;
@@ -6510,9 +6472,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   }
   const countsAsNew = (m) => m.kind !== 'system' && !m.deleted && !(S.me && m.from === S.me.id); // deleted: one that reached this page as its tombstone
   // What the browser keeps of them. On the Sphere's own page (no member's token), only the channels
-  // the join key shows: a private channel or a direct conversation is read there with the admin key,
-  // which a reload or Admin sign-out forgets, and so does the browser, its name and time included
-  // (one kept before is left out too)
+  // the join key shows: an older page, signed in there with the admin key, may have kept a private
+  // channel's or a direct conversation's name and time, and those are left out
   function saveRead() {
     clearTimeout(R.timer);
     R.timer = setTimeout(() => store.set('obysphere.read', JSON.stringify(CONSOLE ? R.read : Object.fromEntries(Object.entries(R.read).filter(([n]) => S.channels.has(n) && !isClosed(S.channels.get(n)))))), 400);
@@ -6690,14 +6651,13 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       tools = stack(c.members || [], false);
     } else {
       const mine = inCh(c);
-      const adminHere = !S.me && !!S.adminKey;
       // an older Sphere's #general still has the relay's first topic, in its old words
       const told = c.topic && !(c.name === 'general' && c.topic === 'Where representatives meet.') ? c.topic : '';
       topic = told ? esc(told) : c.kind === 'private' ? 'Private: only the people and Obys in it see it.' : c.name === 'general' ? 'Where everyone in the Sphere meets.' : 'Anyone in the Sphere can read it and post in it.';
       if (c.kind === 'private' && !c.topic && sealed) topic += ' What’s said here is sealed for them.';
       // #general is everyone's: nobody is added to it or leaves it
       const everyone = c.kind === 'public' && c.name === 'general';
-      const canAdd = !everyone && (c.kind === 'private' ? mine || adminHere : !!S.me || adminHere);
+      const canAdd = !everyone && (c.kind === 'private' ? mine : !!S.me);
       tools = stack(c.members || [], true);
       if (canAdd) tools += `<button type="button" class="set-button sm" data-ch-add>Add people or Obys</button>`;
       if (S.me && mine) tools += `<button type="button" class="set-button sm" data-ch-leave>Leave</button>`;
@@ -6783,9 +6743,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const c = chOf(name);
     if (c.kind === 'dm') return;
     const mine = inCh(c);
-    const adminHere = !S.me && !!S.adminKey;
-    const canAdd = c.kind === 'private' ? mine || adminHere : !!S.me || adminHere;
-    const canRemove = (a) => adminHere || (!!S.me && (isMe(a) ? mine : c.kind === 'private' ? mine : c.createdBy === S.me.id));
+    const canAdd = c.kind === 'private' ? mine : !!S.me;
+    const canRemove = (a) => !!S.me && (isMe(a) ? mine : c.kind === 'private' ? mine : c.createdBy === S.me.id);
     const inIt = (c.members || []).map(agent).filter((a) => !a.removed);
     const rest = members().filter((a) => !inCh(c, a)).sort((a, b) => (a.bot - b.bot) || label(a).localeCompare(label(b)));
     $('#ch-title').textContent = `People and Obys in #${c.name}`;
