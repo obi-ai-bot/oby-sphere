@@ -273,30 +273,39 @@ const STOPPED = '(I stopped here: this answer reached the time limit my owner se
 const CLAUDE_TOO_OLD = "this Claude Code is too old to answer safely (it can't keep settings files and their hooks out): update it with claude update";
 const READ_ONLY_COMMANDS = ['ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'find', 'git log', 'git show', 'git diff', 'git status', 'git blame'];
 // flags that would make those commands run a program, write a file or read outside the folders
-const SHELL_READ_DENY = ['Bash(rg *--pre*)', 'Bash(rg *--hostname-bin*)', 'Bash(find *-exec*)', 'Bash(find *-ok*)', 'Bash(find *-delete*)', 'Bash(find *-fprint*)', 'Bash(find *-fls*)', 'Bash(git *--output*)', 'Bash(git *--ext-diff*)', 'Bash(git *--no-index*)', 'Bash(git *--contents*)', ...gitDiffPathDeny()];
+const GIT_PATH_COMMANDS = ['git diff', 'git blame']; // the ones that read a file their words name (below)
+const SHELL_READ_DENY = ['Bash(rg *--pre*)', 'Bash(rg *--hostname-bin*)', 'Bash(find *-exec*)', 'Bash(find *-ok*)', 'Bash(find *-delete*)', 'Bash(find *-fprint*)', 'Bash(find *-fls*)', 'Bash(git *--output*)', 'Bash(git *--ext-diff*)', 'Bash(git *--no-index*)', 'Bash(git *--contents*)', ...GIT_PATH_COMMANDS.flatMap(gitDiffPathDeny), ...gitBlameFileDeny()];
 // git diff with two paths, one outside its repository (or outside any repository), compares them as two
-// files, wherever they are: --no-index without the flag. These rules are matched against the command as
-// written, before the shell rewrites it, so they don't list spellings of "outside" (quotes or a
-// backslash can split any of them: .''./ is ../). They keep git diff's words to ones the shell takes
-// as written: none of the characters it rewrites a word with (quotes, a backslash, $, backquotes,
-// braces, the globs ? and [, ( < > for substitutions, !), and no word, or part after a slash or =,
-// that starts with /, ~ or a dot. Every path left is then plain, relative and under the folder (a
-// glob like * never matches . or ..), while revisions stay: HEAD~1, HEAD^, main..feature, origin/main.
-function gitDiffPathDeny() {
+// files, wherever they are: --no-index without the flag. git blame prints the file its -S names (each
+// line, as "bad graft data"), its --ignore-revs-file (the first) and its --contents (all of it), git
+// taking any start of a long option that's one's alone (--ignore-revs=, --conten=). These rules are
+// matched against the command as written, before the shell rewrites it, so they don't list spellings
+// of "outside" (quotes or a backslash can split any of them: .''./ is ../). They keep both commands'
+// words to ones the shell takes as written: none of the characters it rewrites a word with (quotes, a
+// backslash, $, backquotes, braces, the globs ? and [, ( < > for substitutions, !), and no word, or
+// part after a slash or =, that starts with /, ~ or a dot. Every path left is then plain, relative and
+// under the folder (a glob like * never matches . or ..), while revisions stay: HEAD~1, HEAD^,
+// main..feature, origin/main.
+function gitDiffPathDeny(cmd) {
   const anywhere = ["'", '"', '$', '`', '?', '[', '(', '<', '>', '!'];
   const starts = ['/', '~', '.', '='];
   return [
-    ...anywhere.map((c) => `Bash(git diff *${c}*)`),
+    ...anywhere.map((c) => `Bash(${cmd} *${c}*)`),
     // a backslash: matched as itself, whether or not the matcher reads \ as an escape
-    'Bash(git diff *\\*)', 'Bash(git diff *\\\\*)',
-    ...starts.flatMap((c) => [`Bash(git diff ${c}*)`, `Bash(git diff * ${c}*)`]),
-    'Bash(git diff */.*)', 'Bash(git diff *=/*)', 'Bash(git diff *=~*)', 'Bash(git diff *=.*)', 'Bash(git diff *:~*)',
+    `Bash(${cmd} *\\*)`, `Bash(${cmd} *\\\\*)`,
+    ...starts.flatMap((c) => [`Bash(${cmd} ${c}*)`, `Bash(${cmd} * ${c}*)`]),
+    `Bash(${cmd} */.*)`, `Bash(${cmd} *=/*)`, `Bash(${cmd} *=~*)`, `Bash(${cmd} *=.*)`, `Bash(${cmd} *:~*)`,
   ];
+}
+// git blame's -S glued to its file, alone (-S/etc/hosts) or after flags that take no value (-wS../x):
+// the word starts with a dash, so the rules above don't see the file start with /, ~ or a dot
+function gitBlameFileDeny() {
+  return [...'-bceflnpstw'].flatMap((x) => ['/', '~', '.'].map((c) => `Bash(git blame *${x}S${c}*)`));
 }
 // in the settings file only, beside the allow rules they guard (never on the command line): braces
 // that expand to paths ({/etc/hosts,x}, .{.,}), which --disallowedTools could split at a comma, and a
 // tab where a space would be (a word after it starting with / ~ or a dot, as above)
-const GIT_DIFF_FILE_ONLY = ['Bash(git diff *{*)', 'Bash(git diff *}*)', 'Bash(git diff *\t*)'];
+const GIT_DIFF_FILE_ONLY = GIT_PATH_COMMANDS.flatMap((cmd) => [`Bash(${cmd} *{*)`, `Bash(${cmd} *}*)`, `Bash(${cmd} *\t*)`]);
 // places in your home folder the read-only shell's sandbox never reads, besides the secrets: what holds
 // other conversations and your own words (Claude Code's transcripts and prompt history, Codex's and
 // Cursor's sessions, shell histories), a deployed Sphere's keys, and macOS's Library (mail, messages,
@@ -1011,11 +1020,13 @@ async function ui() {
     }
     keysOf.delete(id);
   };
-  // a verified message's file keys (the page's reads and search's index both keep them here)
+  // a verified message's file keys (the page's reads and search's index both keep them here). A
+  // message's key for a file is kept once: another under the same id is a conflict, never opened
   const keepKeys = (id, files) => {
     for (const f of files) {
       if (!fileKeys.has(f.id)) fileKeys.set(f.id, new Map());
-      fileKeys.get(f.id).set(id, f);
+      const had = fileKeys.get(f.id).get(id);
+      fileKeys.get(f.id).set(id, had && (had.conflict || `${had.key}.${had.iv}.${had.tag}` !== `${f.key}.${f.iv}.${f.tag}`) ? { conflict: true } : f);
     }
     keysOf.set(id, files.map((f) => f.id));
   };
@@ -1027,10 +1038,11 @@ async function ui() {
   // message with another message's key
   const fileKeyOf = (id, shownWith = null, first = null) => {
     const by = fileKeys.get(id);
-    if (shownWith) return by?.get(shownWith) ?? null; // under a message, only that message's key
+    const one = (f) => (f?.conflict ? 'conflict' : f ?? null);
+    if (shownWith) return one(by?.get(shownWith)); // under a message, only that message's key
     if (!by?.size) return null;
-    const ways = new Set([...by.values()].map((f) => `${f.key}.${f.iv}.${f.tag}`));
-    return ways.size === 1 ? [...by.values()][0] : (first && by.get(first)) || 'conflict';
+    const ways = new Set([...by.values()].map((f) => (f.conflict ? 'conflict' : `${f.key}.${f.iv}.${f.tag}`)));
+    return ways.size === 1 ? one([...by.values()][0]) : (first && by.has(first) && one(by.get(first))) || 'conflict';
   };
   const pending = new Map(); // file id -> encrypted by this console, waiting for its message
   let agentsAt = 0;
@@ -1164,6 +1176,12 @@ async function ui() {
       }
       // ---- only with this start's secret, in its header (never a cookie)
       if (!authed(req)) return noAuth();
+      // and still with it when the answer goes: a code used twice changes the secret while one is
+      // made (a search waits up to 90 s for the index, a file or a read for the relay), and whoever it
+      // signed out gets none of it (sendJson looks, and every other answer below); nor, once a body it
+      // held back comes, or the relay answered what came before, does anything it asked for (localApi's
+      // json() looks, and the proxy before each write). Its 401 goes once, however often it's asked
+      res.signedOut = () => !authed(req) && (res.headersSent || noAuth(), true);
       // ---- this machine's own API: your Oby's settings, what waits for you, today's usage.
       // Answered here and never sent to the relay.
       if (url.pathname.startsWith('/local/')) {
@@ -1190,12 +1208,17 @@ async function ui() {
       // it in your profile (the relay's answer would hand the page a live token, and leave your
       // profile, your background Oby and this console with the dead one). Nor a join's.
       url.searchParams.delete('__path'); // a Vercel relay reads its route from it
+      // the relay's paths need no %-escapes, and one a relay may decode (on Vercel, %2F is a slash
+      // there) could reach another route than the one read here: none passes
+      if (url.pathname.includes('%')) return sendJson(res, 400, { error: "That path isn't one the Sphere knows.", code: 'bad_request' });
       const route = url.pathname.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '');
       if (route === '/api/me/token' || route === '/api/join') return sendJson(res, 403, { error: route === '/api/join' ? 'Your console joins nothing: it is your Oby already.' : `A new token for your Oby goes through this console's Settings (POST /local/token), or ${meCmd()} token rotate, so your profile keeps it.`, code: 'forbidden' });
       url.searchParams.delete('key');
       // the owner watching: counts as their session, and sees what a viewer sees
       if (url.pathname === '/api/stream') url.searchParams.set('role', 'console');
       const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await readBody(req);
+      // a body held back until a code used twice signed its sender out: nothing it asks for is done
+      if (body && res.signedOut()) return;
 
       // ---- what the page sends, sealed here when the Sphere says so
       if (req.method === 'POST' && url.pathname === '/api/files' && (await sphereSealed(api, p))) {
@@ -1203,6 +1226,7 @@ async function ui() {
         try {
           name = decodeURIComponent(String(req.headers['x-file-name'] || 'file'));
         } catch {}
+        if (res.signedOut()) return;
         const prepared = await sec.encryptFile(api, { bytes: body, name: safeName(name), mime: String(req.headers['content-type'] || guessMime(name)) });
         pending.set(prepared.id, prepared);
         return sendJson(res, 200, { file: { id: prepared.id, name: prepared.name, mime: prepared.mime, size: prepared.size, sha256: prepared.sha256 } });
@@ -1223,6 +1247,7 @@ async function ui() {
           if (!ID.m.test(String(b.replyTo))) die2(400, 'replyTo is a message id.');
           replyToFrom = amap.get((await api.get(`/api/messages/${b.replyTo}`)).message?.from) || null;
         }
+        if (res.signedOut()) return; // signed out while the relay was asked who's who
         const m = await sendMessage(api, p, { channel: b.channel, text: String(b.text ?? ''), to, replyTo: b.replyTo || null, replyToFrom, files, agents: all, everyone: !to.length && !b.replyTo });
         for (const f of files) if (f.prepared) pending.delete(f.prepared.id);
         return sendJson(res, 200, { message: openForPage(m, await agentsMap()) });
@@ -1252,6 +1277,7 @@ async function ui() {
           if (!r.ok) return sendJson(res, r.status, { error: 'There is no such file.', code: 'not_found' });
           // read only up to the size its message's sender signed, never past MAX_FILE
           const plain = decryptFile(inner, await readUpTo(r, Math.min(MAX_FILE, Number(inner.size) || 0)));
+          if (res.signedOut()) return;
           res.writeHead(200, {
             'content-type': safeMime(inner.mime),
             'content-length': plain.length,
@@ -1279,8 +1305,13 @@ async function ui() {
       res.on('close', gone);
       if (res.destroyed || req.socket?.destroyed) gone();
       const relay = () => fetch(p.sphere + url.pathname + url.search, { method: req.method, headers: { ...headers, authorization: `Bearer ${p.token}` }, body, signal: ac.signal, redirect: 'error' });
+      // the call goes, and goes again, only for a secret that still opens this console
+      if (res.signedOut()) return;
       let r = await relay();
-      if (r.status === 401 && tokenChanged(p)) r = await relay(); // a new token, from token rotate
+      if (r.status === 401 && tokenChanged(p)) {
+        if (res.signedOut()) return;
+        r = await relay(); // a new token, from token rotate
+      }
       // a code used twice changed the secret while the relay answered (a long poll waits up to
       // 55 s): whoever was signed out gets none of it
       if (!authed(req)) {
@@ -1519,7 +1550,7 @@ async function openCmd() {
   let code;
   try {
     const r = await fetch(`http://127.0.0.1:${port}/local/open-code`, { method: 'POST', headers: { [CONSOLE_AUTH_HEADER]: secret, 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000), redirect: 'error' });
-    code = r.ok ? (await r.json()).code : null;
+    code = r.ok ? (await jsonUpTo(r, 64 * 1024)).code : null;
   } catch {}
   if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(code)) die(`${p.agent.name}'s console at ${where} made no link: it may be older than this rep.mjs (start it again).`);
   const link = `${where}#code=${code}${hash ? `&${hash}` : ''}`;
@@ -1547,7 +1578,7 @@ async function consoleProves(port, secret) {
   const nonce = randomBytes(18).toString('base64url');
   try {
     const r = await fetch(`http://127.0.0.1:${port}/console-hello?nonce=${nonce}`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
-    const proof = r.ok ? (await r.json())?.proof : null;
+    const proof = r.ok ? (await jsonUpTo(r, 64 * 1024))?.proof : null; // read with a bound: it isn't known yet who answers
     return sameSecret(proof, consoleProof(secret, nonce));
   } catch {
     return false;
@@ -1579,10 +1610,14 @@ async function localApi(req, res, url, p) {
   const m = req.method;
   const route = url.pathname;
   const json = async () => {
+    let v;
     try {
-      const v = JSON.parse((await readBody(req, 256 * 1024)).toString('utf8') || '{}');
-      if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+      v = JSON.parse((await readBody(req, 256 * 1024)).toString('utf8') || '{}');
     } catch {}
+    // a body held back until a code used twice signed its sender out (the request began with the old
+    // secret): nothing it asks for is done, and the answer is the 401 (sendJson, in the catch below)
+    if (res.signedOut?.()) die2(401, 'signed out');
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v;
     die2(400, 'Send a JSON object.');
   };
   try {
@@ -1781,6 +1816,7 @@ async function localInvite(res, m, p, json) {
     const opens = await keyOpens(p, key);
     if (opens === false) return sendJson(res, 400, { error: "invite: that link doesn't open this Sphere (its key may have been rotated): ask its admin for the current one", field: 'invite' });
     if (opens === null) return sendJson(res, 502, { error: `can't check that link with the Sphere at ${p.sphere} now: try again in a minute`, code: 'proxy' });
+    if (res.signedOut?.()) return; // signed out while the Sphere was asked: nothing kept
     return sendJson(res, 200, { invite: rememberInvite(p, key), current: true });
   }
   return sendJson(res, 405, { error: 'GET or PUT.', code: 'bad_request' });
@@ -1805,6 +1841,7 @@ function readBody(req, max = 16 * 1024 * 1024) {
 }
 
 function sendJson(res, status, obj) {
+  if (res.signedOut?.()) return; // a console's answer to a secret signed out meanwhile: a 401, sent
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
   res.end(JSON.stringify(obj));
 }
@@ -2182,6 +2219,10 @@ function auditCheck(items, k, { full = false, after = null } = {}) {
       r.partial = e.seq !== 1;
       if (!r.partial && e.prev !== AUDIT_ZERO) return stop(1, 'prev', `Event ${auditWhat(e)} doesn't start the chain: its prev isn't 64 zeros. ${lost(1)}`);
     } else if (e.prev !== prev.hash) return stop(e.seq, 'prev', `Event ${auditWhat(e)} doesn't follow #${auditN(prev.seq)}: its prev isn't that event's hash. ${lost(e.seq)}`);
+    // a refused credential's event a relay of 0.5 or before wrote with the client's address: the relay
+    // gives it whole only to an admin, and without the address its hash can't check
+    if (e.redacted === true && auditHash(e, k) !== e.hash)
+      return stop(e.seq, 'redacted', `Event ${auditWhat(e)} came without the address an older relay wrote in it, which the relay gives only to an admin, so it can't be checked here. Check the log with an admin's Oby (${meCmd()} admin claim makes yours one), or an export an admin made. ${lost(e.seq)}`);
     if (auditHash(e, k) !== e.hash) return stop(e.seq, 'hash', `Event ${auditWhat(e)} doesn't check with this key: it was changed, or the key is wrong. ${lost(e.seq)}`);
     prev = e;
     r.count++;
@@ -2567,7 +2608,7 @@ function auditReport(res, relay) {
     if (['content', 'head', 'kept-head', 'since'].includes(res.failure.kind)) {
       if (res.events) lines.push(`  The chain itself checks: #${auditN(res.from)} to #${auditN(res.to)}.`);
     } else if (res.events) lines.push(`  #${auditN(res.from)} to #${auditN(res.to)} check.`);
-    if (relay?.says) lines.push("  The relay says its chain is verified: that's its own word, and this check, on your machine, says otherwise.");
+    if (relay?.says && res.failure.kind !== 'redacted') lines.push("  The relay says its chain is verified: that's its own word, and this check, on your machine, says otherwise.");
     if (res.failure.kind === 'kept-head') lines.push(dim(`  Only if this Sphere was started afresh on purpose: delete ${printable(res.keptHead.file)}, and the next check keeps a new head.`));
   }
   for (const n of res.notes) lines.push(`  ${n}`);
@@ -2603,6 +2644,7 @@ function auditReport(res, relay) {
 // console.log.1 (the one before goes) and emptied where it is, so it never grows without end
 const LOG_MAX_BYTES = Math.max(1024, Number(process.env.OBYSPHERE_LOG_MAX_BYTES) || 5 * 1024 * 1024);
 const LOG_CHECK_MS = Math.max(50, Number(process.env.OBYSPHERE_LOG_CHECK_MS) || 60e3);
+const logsKept = new Set(); // the log files this process watches
 function keepLogSmall(p) {
   const file = path.join(p.dir, 'logs', 'console.log');
   const look = () => {
@@ -2616,6 +2658,8 @@ function keepLogSmall(p) {
     } catch {}
   };
   look();
+  if (logsKept.has(file)) return; // watched once per process, however many times it starts
+  logsKept.add(file);
   setInterval(look, LOG_CHECK_MS).unref();
 }
 
@@ -2655,6 +2699,10 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     return s;
   };
   const s0 = await declare();
+  // every read that can fail is made before anything is left running: a start that fails (it's
+  // tried again, serveWhenReachable) leaves no watcher of its own behind
+  await refreshAgents();
+  await sphereSealed(api, p);
   let stamp = fileStamp(settingsFile(p));
   setInterval(async () => {
     const now = fileStamp(settingsFile(p));
@@ -2700,8 +2748,6 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
     declare().catch((e) => log(yellow("  couldn't update what the Sphere shows about you: ") + printable(e.message)));
   }, LOCK_WATCH_MS).unref();
   watchInstruments(p, declare); // instruments: a file added, changed or removed is offered (or not) within seconds
-  await refreshAgents();
-  await sphereSealed(api, p);
   sweepAsks(p);
   setInterval(() => sweepAsks(p), 3600e3).unref();
   sec.tidy(); // seen/: what's past keeping goes, a step at a time
@@ -4737,7 +4783,7 @@ function readCursor(p) {
 }
 
 // ---- the console: GET /local/held { held: [{ id, from, channel, ts, heldAt, until, tries, kind, words }] }
-// (words: the ask's first 200 characters, opened here); POST { id, action: retry | drop }. Retry: tried
+// (words: the ask's first 200 characters, opened here, as its sender sent them, or none); POST { id, action: retry | drop }. Retry: tried
 // at the next look; drop: the asker reads "I can't answer this one right now".
 async function heldLocalApi(m, res, p, json) {
   const api = client(p);
@@ -4751,7 +4797,11 @@ async function heldLocalApi(m, res, p, json) {
           const { message } = await api.get(`/api/messages/${h.id}`);
           if (validMessage(message) && message.id === h.id) {
             const o = openFor(p, message, message.sealed ? await agentsOnce() : []);
-            if (o.readable) words = printable(o.text).slice(0, 200);
+            // its words only from the ask as your Oby held it (its sender, the same words: heldAgain
+            // answers no other), sealed and signed by its sender where this profile seals: the relay's
+            // own words, or another's message under its id, show none
+            const same = (!h.fromId || message.from === h.fromId) && (!h.env || envHash(message) === h.env);
+            if (o.readable && same && (o.sealed ? o.verified : !plainInSealed(p, message))) words = printable(o.text).slice(0, 200);
           }
         } catch {}
         return { id: h.id, from: h.from, channel: h.channel, ts: h.ts, heldAt: h.heldAt, until: h.until, tries: h.tries, kind: h.kind, words };
@@ -4779,6 +4829,7 @@ async function heldLocalApi(m, res, p, json) {
     } catch (e) {
       if (!/\[not_found\]/.test(e.message)) throw e; // gone from the Sphere: nothing to tell anyone
     }
+    if (res.signedOut?.()) return; // signed out while the relay was asked: nothing done, the ask stays held
     if (validMessage(msg) && msg.id === h.id) {
       // claimed as the process that held it, so the reply is this one's alone
       const claim = await api.post(`/api/messages/${h.id}/claim`, { instance: h.instance || randomBytes(6).toString('hex') });
@@ -5352,13 +5403,15 @@ async function toolAsk(api, p, a, depth, progress, { allowFiles = false } = {}) 
   const passed = new Set(); // replies looked at and not taken: not opened again
   while (Date.now() < deadline) {
     const left = Math.ceil((deadline - Date.now()) / 1000);
+    const asked = Date.now();
     const { replies } = await api.get(`/api/messages/${msg.id}/replies?wait=${Math.min(looked ? 25 : 5, Math.max(1, left))}`);
     const got = replyFor(p, replies, msg, target, here, strict, passed);
     if (got.text) return got.text;
     doubted ||= got.doubt;
     // the relay answers at once while the ask has any reply, so one not taken (or another Oby's)
-    // would have this read it again and again: a pause instead, a real reply is seen after it
-    if ((replies || []).length) await new Promise((r) => setTimeout(r, Math.min(ASK_PASS_MS, Math.max(0, deadline - Date.now()))));
+    // would have this read it again and again; and at once with none when it holds as many long-polls
+    // as it takes (or doesn't hold them): a pause instead, a real reply is seen after it
+    if ((replies || []).length || Date.now() - asked < ASK_PASS_MS) await askPause(asked, replies, deadline);
     // its owner's settings say "Ask me first": they've been told, so don't keep the asker waiting
     if (Date.now() - looked >= 3000) {
       looked = Date.now();
@@ -5375,6 +5428,12 @@ async function toolAsk(api, p, a, depth, progress, { allowFiles = false } = {}) 
 
 // the pause between reads of an ask's replies while the relay holds only ones not taken
 const ASK_PASS_MS = 2000;
+// ASK_PASS_MS after a read that gave replies not taken; after one that came back with none, what's
+// left of ASK_PASS_MS since it began (a long-poll that waited goes on at once); never past the wait
+function askPause(asked, replies, deadline) {
+  const until = Math.min((replies || []).length ? Date.now() + ASK_PASS_MS : asked + ASK_PASS_MS, deadline);
+  return new Promise((r) => setTimeout(r, Math.max(0, until - Date.now())));
+}
 // The answer to your ask (sphere_ask) or use (sphere_use) among its replies: { text } (formatReply),
 // or { doubt } (why a reply that says it's the answer isn't taken: replyDoubt), or {}. Only a
 // reply to that very message, from the Oby asked; strict: the ask was sealed, or this profile seals.
@@ -5536,7 +5595,9 @@ async function toolInbox(api, p) {
     const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(m.ts)) ? String(m.ts).slice(0, 16).replace('T', ' ') : '?';
     const how = q.sealed ? (q.readable && !q.verified ? ` (sealed, ⚠ not verified: ${q.why || 'bad signature'})` : ' (sealed)') : plainInSealed(p, m, pinned) ? ' (⚠ not sealed: the relay could have written it)' : '';
     const byOwner = (a?.sealed ? a.meta?.answeredBy : mine?.meta?.answeredBy) === 'owner'; // a sealed reply: what your Oby put inside it
-    lines.push(`- [${at}] ${name(m.from)} asked${how}: ${clip(printable(q.readable ? q.text : '[not readable]'), 300)}\n  ${mine ? `you answered${byOwner ? ' (yourself)' : ''}${plainInSealed(p, mine, pinned) ? ' (⚠ not sealed: the relay could have written it)' : ''}: ${clip(printable(a.readable ? a.text : '[not readable]'), 400)}` : 'not answered yet'}`);
+    // the answer's marked as the ask is: what your Oby said is only what it sealed and signed
+    const said = !mine ? '' : a.sealed && a.readable && !a.verified ? ` (sealed, ⚠ not verified: ${a.why || 'bad signature'})` : plainInSealed(p, mine, pinned) ? ' (⚠ not sealed: the relay could have written it)' : '';
+    lines.push(`- [${at}] ${name(m.from)} asked${how}: ${clip(printable(q.readable ? q.text : '[not readable]'), 300)}\n  ${mine ? `you answered${byOwner ? ' (yourself)' : ''}${said}: ${clip(printable(a.readable ? a.text : '[not readable]'), 400)}` : 'not answered yet'}`);
   }
   return quoted('What others asked your representative, and its answers', lines.join('\n'));
 }
@@ -7453,12 +7514,14 @@ async function toolUse(api, p, a, depth, progress, { pairs = [] } = {}) {
   const passed = new Set(); // replies looked at and not taken: not opened again
   while (Date.now() < deadline) {
     const left = Math.ceil((deadline - Date.now()) / 1000);
+    const asked = Date.now();
     const { replies } = await api.get(`/api/messages/${msg.id}/replies?wait=${Math.min(25, Math.max(1, left))}`);
     const got = replyFor(p, replies, msg, target, here, strict, passed);
     if (got.text) return got.text;
     doubted ||= got.doubt;
-    // as for sphere_ask: the relay answers at once while the use has any reply, so a pause
-    if ((replies || []).length) await new Promise((r) => setTimeout(r, Math.min(ASK_PASS_MS, Math.max(0, deadline - Date.now()))));
+    // as for sphere_ask: the relay answers at once while the use has any reply, or when it holds as
+    // many long-polls as it takes, so a pause
+    if ((replies || []).length || Date.now() - asked < ASK_PASS_MS) await askPause(asked, replies, deadline);
     progress?.(`@${slug(target.name)} is working on ${name} on its owner's machine (${Math.round((Date.now() - t0) / 1000)}s)`);
   }
   return `No result from @${slug(target.name)}'s ${name} after ${waitS}s${inst.kind === 'command' ? ' (a command instrument waits for its owner unless they trust you)' : ''}.${doubted ? ` ${doubtWords(target, doubted)}` : ''} Check later with sphere_check message_id "${msg.id}".`;
@@ -8044,6 +8107,13 @@ const SEEN_KEEP_MS = SEAL_WINDOW_MS + 864e5; // seen/ keeps a little past the wi
 // newest this many
 const SEEN_V1_MAX = 100000;
 const SEEN_IDS_MAX = 20000; // asks a representative remembers taking, in memory
+// what seen/shown.log keeps of the messages a profile's processes opened (shownBefore), at most: past
+// it, nothing more is kept there (a process remembers what it opens itself) until older lines pass
+// their time, and nothing kept is given up for what comes after
+const SHOWN_MAX = 100000;
+// a sealed message the relay says was sent this long after its sender sealed it: a copy shown as new
+// (an honest one is posted as it's sealed, seconds apart)
+const SEAL_LATE_MS = 864e5;
 const secs = new Map();
 function getSec(p) {
   if (secs.has(p.profile)) return secs.get(p.profile);
@@ -8105,9 +8175,11 @@ function getSec(p) {
   // is the Sphere its pins belong to: pins from another are never used here
   const peersFile = path.join(p.dir, 'peers.json');
   const warned = new Set();
-  // signed messages this process opened -> the relay id each was first shown under (the newest
-  // SEEN_IDS_MAX): the same one under another id is the relay showing it again, an old one as new
-  const shown = new Map();
+  // signed messages this process opened -> the relay id each was first shown under, and relay ids
+  // -> the signed message first shown under each (the newest SEEN_IDS_MAX of both): the same message
+  // under another id is the relay showing it again, an old one as new; another under the same id is
+  // the relay putting it in that one's place (a file shown under a message opens with its key)
+  const bound = new Map();
   const readPeers = () => {
     const peers = readJsonFile(peersFile, {});
     if (peers._sphere !== undefined && peers._sphere !== p.sphere) {
@@ -8158,12 +8230,148 @@ function getSec(p) {
     }
   };
   const ageOf = (name) => {
+    if (shown.has(name)) return Date.now() - shown.get(name)[1];
     try {
       return Date.now() - fs.statSync(path.join(seenDir, name)).mtimeMs;
     } catch {
       return 0;
     }
   };
+  // What this profile's processes opened of sealed messages (shownBefore): <its key> -> the relay id
+  // it came under, and i-<relay id> -> its key, a line each in seen/shown.log, about a hundred bytes a
+  // message (a file each took a disk block and an inode, on every member's machine, for every post any
+  // member made). Each made under seen/shown.lock, so of two processes only one is first (replay()
+  // makes its records under it too), and read into memory as the file grows, through a descriptor held
+  // open on it, so a file put in its place is never read as it. Kept SEEN_KEEP_MS, and at most
+  // SHOWN_MAX lines: past that, nothing more until lines pass their time. A line is never given up for
+  // another's: a relay that lists members of its own making, each sending a little, would otherwise
+  // push out what was kept for everyone else, and a console started again would then open another's
+  // message (and its file) under the id of one it showed.
+  const shownFile = path.join(seenDir, 'shown.log');
+  const shownLock = path.join(seenDir, 'shown.lock');
+  const shown = new Map(); // name -> [value, when, sender]: its first line
+  const shownAt = { fd: null, off: 0, lines: 0 };
+  const shownSync = () => {
+    try {
+      const st = fs.statSync(shownFile, { throwIfNoEntry: false });
+      if (shownAt.fd !== null) {
+        const o = fs.fstatSync(shownAt.fd);
+        if (!st || o.ino !== st.ino || o.dev !== st.dev) {
+          fs.closeSync(shownAt.fd);
+          shownAt.fd = null;
+        }
+      }
+      if (!st) {
+        shown.clear();
+        shownAt.off = shownAt.lines = 0;
+        return true;
+      }
+      if (shownAt.fd === null) {
+        shownAt.fd = fs.openSync(shownFile, 'r');
+        shown.clear();
+        shownAt.off = shownAt.lines = 0;
+      }
+      const size = fs.fstatSync(shownAt.fd).size;
+      if (size <= shownAt.off) return true;
+      const buf = Buffer.alloc(size - shownAt.off);
+      const n = fs.readSync(shownAt.fd, buf, 0, buf.length, shownAt.off);
+      const end = buf.subarray(0, n).lastIndexOf(10); // a line still being written waits
+      if (end < 0) return true;
+      for (const line of buf.toString('utf8', 0, end).split('\n')) {
+        const [name, v, at, from = ''] = line.split('\t');
+        shownAt.lines++;
+        if (name && v && !shown.has(name)) shown.set(name, [v, Number(at) || 0, from]);
+      }
+      shownAt.off += end + 1;
+      return true;
+    } catch (e) {
+      seenErr = e.code || e.message;
+      return false;
+    }
+  };
+  // what seen/ holds under a name, shown.log first: null when nothing, undefined when it can't be read
+  const lookAll = (name) => (!shownSync() ? undefined : shown.has(name) ? shown.get(name)[0] : look(name));
+  // fn, with seen/shown.lock held (a holder whose process is gone, or this pid in another start of
+  // it, left it, or it's 30 s old, which no write takes, whatever it holds: moved aside under a name of
+  // its own first, so of two that found it so only one breaks it); null when it can't be had in 2 s
+  const underShownLock = (fn) => {
+    const until = Date.now() + 2000;
+    for (;;) {
+      try {
+        fs.mkdirSync(seenDir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(shownLock, `${process.pid} ${REP_INSTANCE}`, { flag: 'wx', mode: 0o600 });
+        break;
+      } catch (e) {
+        if (e.code !== 'EEXIST') {
+          seenErr = e.code || e.message;
+          return null;
+        }
+      }
+      // what it holds, as it was read: a lock whose write never came (a full disk, or a process
+      // ended between making it and writing it) holds nothing, and is broken by its age alone
+      let held = null;
+      let age = 0;
+      try {
+        held = fs.readFileSync(shownLock, 'utf8');
+        age = Date.now() - fs.statSync(shownLock).mtimeMs;
+      } catch {}
+      const [w, by] = String(held).split(' ');
+      const pid = Number(w);
+      if (held !== null && (age > 30e3 || (Number.isInteger(pid) && pid > 0 && (!processAlive(pid) || (pid === process.pid && by !== REP_INSTANCE))))) {
+        const aside = `${shownLock}.${process.pid}.${randomBytes(3).toString('hex')}.stale`;
+        let moved = false;
+        try {
+          fs.renameSync(shownLock, aside);
+          moved = true;
+          if (fs.readFileSync(aside, 'utf8') !== held) fs.linkSync(aside, shownLock); // a fresh one, taken meanwhile: put back
+        } catch (e) {
+          if (e.code === 'ENOENT') moved = true; // another broke it first
+        }
+        fs.rmSync(aside, { force: true });
+        if (moved) continue;
+      }
+      if (Date.now() > until) {
+        seenErr = 'another process holds seen/shown.lock';
+        return null;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+    try {
+      return fn();
+    } catch (e) {
+      seenErr = e.code || e.message;
+      return null;
+    } finally {
+      fs.rmSync(shownLock, { force: true });
+    }
+  };
+  // shown.log written again with what's kept (the lock held): each name's first line, younger than
+  // SEEN_KEEP_MS
+  const rewriteShown = () => {
+    if (!shownSync()) return;
+    const now = Date.now();
+    const lines = [...shown].filter(([, [, at]]) => now - at <= SEEN_KEEP_MS);
+    const tmp = `${shownFile}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, lines.map(([name, [v, at, from]]) => `${name}\t${v}\t${at}\t${from}\n`).join(''), { mode: 0o600 });
+    fs.renameSync(tmp, shownFile);
+    shownSync();
+  };
+  // what seen/ holds under a name (shown.log, or a file of replay()'s or an older rep.mjs's), else this
+  // value, kept in shown.log with its sender: null when it can't be (seen/ can't be written, or
+  // shown.log holds SHOWN_MAX lines: the hourly prune makes room as they pass their time). A v1
+  // envelope addressed to someone (s1-) carries no time, so it's a file, as replay() makes it, which
+  // the prune keeps whatever its age (the newest SEEN_V1_MAX): seen again under another id, however
+  // much later, it isn't taken as new
+  const firstShown = (name, value, from) =>
+    underShownLock(() => {
+      const had = lookAll(name);
+      if (had !== null) return had ?? null;
+      if (name.startsWith('s1-')) return first(name, value);
+      if (shownAt.lines >= SHOWN_MAX) return null;
+      fs.appendFileSync(shownFile, `${name}\t${value}\t${Date.now()}\t${ID.a.test(String(from)) ? from : ''}\n`, { mode: 0o600 });
+      if (!shownSync()) return null;
+      return shown.has(name) ? shown.get(name)[0] : null;
+    });
   // at most hourly, a step at a time (it never holds up the representative): what's past keeping
   // goes; of the v1 keys, and of the ids given this Oby's messages, kept whatever their age, the
   // newest SEEN_V1_MAX of each stay
@@ -8183,10 +8391,64 @@ function getSec(p) {
         } catch {}
       }
       for (const kept of [lasting, own]) if (kept.length > SEEN_V1_MAX) for (const [, f] of kept.sort((a, b) => b[0] - a[0]).slice(0, kept.length - SEEN_V1_MAX)) await fs.promises.rm(f, { force: true }).catch(() => {});
+      if (fs.existsSync(shownFile)) underShownLock(rewriteShown);
     })()
       .catch(() => {})
       .finally(() => (pruning = null));
     return pruning;
+  };
+
+  // the name seen/ keeps a sealed message's envelope under (replay's first: its sender and nonce, a
+  // v1 one's signature), and whether another name is the same envelope's (as an older rep.mjs kept it)
+  const envName = (m, v2) => {
+    const sig = sha(b64(unb64(m.sealed.sig)));
+    const k = v2 ? `n-${sha(`${m.from}\0${m.sealed.nonce}`)}` : `${Array.isArray(m.to) && m.to.length ? 's1' : 's'}-${sig}`;
+    return { k, same: (x) => x === k || (!v2 && (x === `s-${sig}` || x === `s1-${sig}`)) };
+  };
+  const keep = (name, value) => {
+    bound.set(name, value);
+    if (bound.size > SEEN_IDS_MAX) bound.delete(bound.keys().next().value);
+    return value;
+  };
+  // whom this profile declines, as its settings say now (read again when they change)
+  let declines = { at: null, s: null };
+  const declined = (handle) => {
+    const at = fileStamp(settingsFile(p));
+    if (at !== declines.at) {
+      let s = null;
+      try {
+        s = loadSettings(p);
+      } catch {}
+      declines = { at, s };
+    }
+    return !declines.s || accessFor(declines.s, handle) === 'decline';
+  };
+  // A signed message shown before under another id, by this process or (seen/: shown.log, and the
+  // records replay() keeps for asks) any other of this profile, or another one shown before under its
+  // id: why it isn't taken as what it says, or null, and then it's remembered both ways (<its key> ->
+  // the id, i-<id> -> its key): here, and in seen/shown.log (made under its lock, so of two processes
+  // only one is first) unless its sender is an Oby this profile declines, whose messages leave nothing
+  // on the disk (as for notifications). One refused leaves nothing.
+  const shownBefore = (m, v2, handle) => {
+    const { k, same } = envName(m, v2);
+    const read = (name) => (bound.has(name) ? bound.get(name) : lookAll(name));
+    const other = `another message was shown before as ${m.id}: the relay may have put this one in its place`;
+    const again = (was) => `it's the message shown before as ${ID.m.test(was) ? was : 'another message'}, shown again under another id: the relay may have replayed it`;
+    let had = read(`i-${m.id}`);
+    if (typeof had === 'string' && !same(had)) return other;
+    let was = read(k);
+    if (typeof was === 'string' && was !== m.id) return again(keep(k, was));
+    if ((typeof had !== 'string' || typeof was !== 'string') && (m.from === p.agent.id || !declined(handle))) {
+      prune();
+      // null: seen/ can't be written, and this process alone remembers it
+      if (typeof was !== 'string') was = firstShown(k, m.id, m.from);
+      if (typeof was === 'string' && was !== m.id) return again(keep(k, was));
+      if (typeof had !== 'string') had = firstShown(`i-${m.id}`, k, m.from);
+      if (typeof had === 'string' && !same(had)) return other;
+    }
+    keep(k, m.id);
+    keep(`i-${m.id}`, typeof had === 'string' ? had : k);
+    return null;
   };
 
   const sec = {
@@ -8292,26 +8554,30 @@ function getSec(p) {
       const seenAs = (was) => ({ why: `it was seen before, as ${ID.m.test(was) ? was : 'another message'}: the relay replayed it` });
       // the same words under this id: its key, or (v1) the one an older rep.mjs kept it under
       const same = (x) => x === keys[0] || (o.v !== 2 && (x === `s-${sig}` || x === `s1-${sig}`));
-      // looked at first, so a replay that's refused leaves nothing behind
-      const had = look(`i-${m.id}`);
-      if (had === undefined) return unkept();
-      if (had !== null && !same(had)) return { why: `the relay showed other words under ${m.id} before` };
-      for (const k of new Set([...keys, `s-${sig}`, `s1-${sig}`])) {
-        const was = look(k);
-        if (was === undefined) return unkept();
-        if (was !== null && was !== m.id) return seenAs(was);
-        if (was === m.id && k.startsWith('s1-') && ageOf(k) > SEEN_KEEP_MS) return { why: `it was seen under this id ${spanWords(ageOf(k))} ago, longer ago than an ask is taken: the relay replayed it` };
-      }
-      // then kept, each made with O_EXCL: of two processes only one is first
-      const id = first(`i-${m.id}`, keys[0]);
-      if (id === null) return unkept();
-      if (!same(id)) return { why: `the relay showed other words under ${m.id} before` };
-      for (const k of keys) {
-        const was = first(k, m.id);
-        if (was === null) return unkept();
-        if (was !== m.id) return seenAs(was);
-      }
-      return stale;
+      // looked at first (shown.log too), so a replay that's refused leaves nothing behind; then kept,
+      // each made with O_EXCL: of two processes only one is first. Under shown.log's lock, so what
+      // another process opens meanwhile isn't kept between the two
+      const r = underShownLock(() => {
+        const had = lookAll(`i-${m.id}`);
+        if (had === undefined) return unkept();
+        if (had !== null && !same(had)) return { why: `the relay showed other words under ${m.id} before` };
+        for (const k of new Set([...keys, `s-${sig}`, `s1-${sig}`])) {
+          const was = lookAll(k);
+          if (was === undefined) return unkept();
+          if (was !== null && was !== m.id) return seenAs(was);
+          if (was === m.id && k.startsWith('s1-') && ageOf(k) > SEEN_KEEP_MS) return { why: `it was seen under this id ${spanWords(ageOf(k))} ago, longer ago than an ask is taken: the relay replayed it` };
+        }
+        const id = first(`i-${m.id}`, keys[0]);
+        if (id === null) return unkept();
+        if (!same(id)) return { why: `the relay showed other words under ${m.id} before` };
+        for (const k of keys) {
+          const was = first(k, m.id);
+          if (was === null) return unkept();
+          if (was !== m.id) return seenAs(was);
+        }
+        return { kept: true, stale };
+      });
+      return r === null ? unkept() : r.kept ? r.stale : r;
     },
     // the relay gave this id to a message this Oby sent (o-<id>, made with O_EXCL, kept whatever its
     // age): true the first time; false when it gave it to another before, or it can't be recorded
@@ -8365,7 +8631,8 @@ function getSec(p) {
     // { sealed, readable, verified, why, text, files, readers, v, sent, nonce, meta, signed, old }.
     // signed: the signature checks against the sender's pinned keys; verified: that, and the sender
     // is the Oby first seen under its handle, a v1 envelope isn't a newer Oby's stripped of its
-    // replay protection, and this process didn't open the same one under another id before (shown).
+    // replay protection, no process of this profile opened the same one under another id or another
+    // under its id before (shownBefore), and the relay doesn't say it was sent long after it was sealed.
     // meta: what the sender itself said about it, inside the envelope (null when
     // it said nothing, or it doesn't verify). Plain messages are readable as they are. text is
     // printable: the relay never sees sealed words to clean them, so they're cleaned here, by its rule
@@ -8407,17 +8674,13 @@ function getSec(p) {
             }
           }
         }
-        // the same signed message (its sender and nonce; a v1 one, its signature) under another id
+        // the same signed message (its sender and nonce; a v1 one, its signature) under another id,
+        // or another under its id, as any process of this profile saw them; and one the relay says
+        // was sent long after its sender sealed it (a copy no process here saw first, shown as new)
         if (verified && ID.m.test(String(m.id))) {
-          const k = v2 ? `n\0${m.from}\0${s.nonce}` : `s\0${b64(unb64(s.sig))}`;
-          const was = shown.get(k);
-          if (was === undefined) {
-            shown.set(k, m.id);
-            if (shown.size > SEEN_IDS_MAX) shown.delete(shown.keys().next().value);
-          } else if (was !== m.id) {
-            verified = false;
-            why = `it's the message shown before as ${was}, shown again under another id: the relay may have replayed it`;
-          }
+          const late = v2 && Date.parse(m.ts) - Date.parse(s.sent) > SEAL_LATE_MS;
+          why = late ? `its sender sealed it ${shortTime(s.sent) || 'long before'}, long before the relay says it was sent: the relay may have replayed it` : shownBefore(m, v2, who.pinned || slug(sender?.name));
+          if (why) verified = false;
         }
         // a sender's file list is data too: ids checked, names made plain
         const files = (Array.isArray(inner.files) ? inner.files : [])
@@ -8805,18 +9068,23 @@ function validateSettings(input, { disk = true, mcp = false } = {}) {
   };
 }
 
-// why a folder can't be given to an Oby, or null
+// why a folder can't be given to an Oby, or null. By its path, and by what it is (idOf, idsUp: of
+// it and of each folder above it): macOS reaches a folder by other paths too (any letter case on its
+// usual disk, /System/Volumes/Data/…), which realpath keeps as given
 function folderProblem(abs) {
   const home = realOr(os.homedir());
-  if (abs === path.parse(abs).root) return "can't be the whole disk: your Oby could read everything on it";
-  if (abs === home) return "can't be your home folder: your Oby could read everything in it";
-  if (home.startsWith(abs + path.sep)) return `can't be ${abs}: your home folder is inside it`;
+  const at = idOf(abs);
+  const up = idsUp(abs);
+  const is = (x) => abs === x || (!!at && at === idOf(x));
+  // abs is x or inside it; x is inside abs
+  const within = (x) => abs === x || abs.startsWith(x + path.sep) || up.includes(idOf(x));
+  const holds = (x) => x.startsWith(abs + path.sep) || (!!at && !is(x) && idsUp(x).includes(at));
+  if (abs === path.parse(abs).root || is(path.parse(abs).root)) return "can't be the whole disk: your Oby could read everything on it";
+  if (is(home)) return "can't be your home folder: your Oby could read everything in it";
+  if (holds(home)) return `can't be ${abs}: your home folder is inside it`;
   const profiles = realOr(HOME);
-  if (abs === profiles || abs.startsWith(profiles + path.sep) || profiles.startsWith(abs + path.sep)) return `can't hold your Obysphere profiles (${profiles}: your token, keys, settings and waiting asks)`;
-  for (const d of PRIVATE_DIRS) {
-    const x = path.join(home, d);
-    if (abs === x || abs.startsWith(x + path.sep)) return `can't be inside ~/${d}: it holds keys, tokens or credentials`;
-  }
+  if (within(profiles) || holds(profiles)) return `can't hold your Obysphere profiles (${profiles}: your token, keys, settings and waiting asks)`;
+  for (const d of PRIVATE_DIRS) if (within(path.join(home, d))) return `can't be inside ~/${d}: it holds keys, tokens or credentials`;
   if (isSecretPath(abs + path.sep)) return 'looks like a folder of keys or credentials';
   return null;
 }
@@ -10347,7 +10615,7 @@ async function notifySend(p, way, note, n, link) {
   }
   if ((NOTIFY_LOG || NOTIFY_DRY) && !here) return `recorded in the notification log, not sent (${NOTIFY_LOG ? 'OBYSPHERE_NOTIFY_LOG' : 'running under node --test'})`;
   const r = await fetch(url, { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS) });
-  await r.arrayBuffer().catch(() => {});
+  await readUpTo(r, 64 * 1024).catch(() => {});
   if (!r.ok) throw new Error(`the address answered HTTP ${r.status}`);
   return `sent (${full ? 'full text' : 'summary'}${way === 'phone' && note.type === 'waiting' ? ', high priority' : ''})`;
 }
@@ -11673,7 +11941,10 @@ function readText(f, max = 65536) {
 // (each folder's own repository, or the one it's in, up to your home folder, and those of the
 // folders right inside it). Read from their .git/config files: no git runs. The look stops at a
 // folder another user may have put a .git in (othersMayWrite): /tmp, /Users/Shared, a shared team
-// folder, a drive without permissions, or a folder someone else owns.
+// folder, a drive without permissions, or a folder someone else owns. Nor is a config read that
+// another user may write: the .git folder and its config, and the git folder a .git file names (a
+// worktree, a submodule) and its commondir, with every folder above them up to your home folder (or
+// /), are yours alone, or nothing is named.
 function gitConfigFor(dir) {
   const home = realOr(os.homedir());
   let d = dir;
@@ -11684,18 +11955,36 @@ function gitConfigFor(dir) {
     try {
       st = fs.statSync(g);
     } catch {}
-    if (st?.isDirectory()) return path.join(g, 'config');
+    if (st?.isDirectory()) return othersMayWrite(g) ? null : ownConfig(g);
     if (st?.isFile()) {
       // a worktree or a submodule: .git names its git folder; a worktree's config is the main one's
       const m = /^gitdir:\s*(.+)$/m.exec(readText(g, 4096) || '');
       if (!m) return null;
-      const gd = path.resolve(d, m[1].trim());
+      const gd = realOr(path.resolve(d, m[1].trim()));
+      if (!ownedUp(gd, home)) return null;
       const common = (readText(path.join(gd, 'commondir'), 4096) || '').trim();
-      return path.join(common ? path.resolve(gd, common) : gd, 'config');
+      const at = common ? realOr(path.resolve(gd, common)) : gd;
+      return ownedUp(at, home) ? ownConfig(at) : null;
     }
     d = path.dirname(d);
   }
   return null;
+}
+// a git folder's config, when no other user may write it
+function ownConfig(gitDir) {
+  const f = path.join(gitDir, 'config');
+  return othersMayWrite(f) ? null : f;
+}
+// a folder, and each one above it up to your home folder (or /), that no other user may write
+function ownedUp(d, home) {
+  for (let i = 0; i < 64; i++) {
+    if (d === home) return true;
+    if (othersMayWrite(d)) return false;
+    const up = path.dirname(d);
+    if (up === d) return true;
+    d = up;
+  }
+  return false;
 }
 // a folder other users may write: owned by someone else (root aside), writable by everyone, or by
 // a group other than your own (any group on macOS, where every user is in staff). Windows keeps
@@ -12137,10 +12426,11 @@ function githubCheck(p, a) {
   return { s, g, repo, number, owner };
 }
 
-// the commit each pull request was at when github_pr read it, kept per ask (github-read/<ask id>.json in
-// the profile, 0600), not per process: an approval, a request for changes or a merge covers what your Oby
-// read while answering this ask (in any run of it: a held ask tried again, one you let try again), never a
-// read from another ask or a conversation resumed, and nothing without one. Gone when the ask ends.
+// the commit each pull request was at when github_pr read it, and the branch it was into, kept per ask
+// (github-read/<ask id>.json in the profile, 0600), not per process: an approval, a request for changes or
+// a merge covers what your Oby read while answering this ask (in any run of it: a held ask tried again, one
+// you let try again), never a read from another ask or a conversation resumed, and nothing without one.
+// Gone when the ask ends. { head, base } (a read kept before the branch was: its commit alone)
 const githubKey = (repo, number) => `${repo.toLowerCase()}#${number}`;
 const githubReadFile = (p, askId) => path.join(p.dir, 'github-read', `${askId}.json`);
 function githubReadsOf(p, askId) {
@@ -12151,13 +12441,15 @@ function githubReadsOf(p, askId) {
 function githubRead(p, repo, number) {
   const r = githubReadsOf(p, process.env.SPHERE_CAUSE);
   const k = githubKey(repo, number);
-  return Object.hasOwn(r, k) ? ghSha(r[k]) : null;
+  const x = Object.hasOwn(r, k) ? r[k] : null;
+  const head = ghSha(typeof x === 'string' ? x : x?.head);
+  return head ? { head, base: typeof x?.base === 'string' ? cleanLine(x.base, 200) : null } : null;
 }
-function githubKeepRead(p, repo, number, head) {
+function githubKeepRead(p, repo, number, head, base) {
   const askId = process.env.SPHERE_CAUSE;
   if (!ID.m.test(String(askId)) || !ghSha(head)) return;
   fs.mkdirSync(path.dirname(githubReadFile(p, askId)), { recursive: true, mode: 0o700 });
-  writeSecret(githubReadFile(p, askId), { ...githubReadsOf(p, askId), [githubKey(repo, number)]: ghSha(head) });
+  writeSecret(githubReadFile(p, askId), { ...githubReadsOf(p, askId), [githubKey(repo, number)]: { head: ghSha(head), base: cleanLine(base, 200) } });
 }
 function githubReadGone(p, askId) {
   if (ID.m.test(String(askId))) fs.rmSync(githubReadFile(p, askId), { force: true });
@@ -12221,7 +12513,7 @@ async function githubPr(p, a) {
     reviews: arr(j.reviews).slice(-30).map((r) => ({ by: ghLogin(r?.author?.login), state: ghWord(r?.state), at: cleanLine(r?.submittedAt, 30), text: ghText(r?.body, 3000) })),
     comments: arr(j.comments).slice(-30).map((x) => ({ by: ghLogin(x?.author?.login), at: cleanLine(x?.createdAt, 30), text: ghText(x?.body, 3000) })),
   };
-  if (pinned && diff.code === 0) githubKeepRead(p, repo, number, headAt); // the commit whose diff it read
+  if (pinned && diff.code === 0) githubKeepRead(p, repo, number, headAt, pr.base); // the commit whose diff it read, into that branch
   let d = diff.code === 0 ? diff.out : '';
   const bytes = Buffer.byteLength(d);
   let cut = '';
@@ -12277,15 +12569,17 @@ async function githubAct(p, action, a) {
   const pr = await githubPrHead(repo, number);
   if (!pr.ok) return `Couldn't read ${ref}: ${pr.why}. Nothing was posted.`;
   if (pr.state !== 'OPEN') return `${ref} is ${pr.state.toLowerCase()}, so there's nothing to ${w.verb.replace(/ on$/, '')}. Nothing was posted.`;
-  // an approval, a request for changes or a merge covers one commit: the one github_pr read in this ask,
-  // and none without a read; a review that only comments covers the read one, else the one it's at now
+  // an approval, a request for changes or a merge covers one commit into one branch: those github_pr read
+  // in this ask, and none without a read; a review that only comments covers the read one, else the one
+  // it's at now
   const read = action === 'comment' ? null : githubRead(p, repo, number);
   if (action !== 'comment') {
     if (!pr.head) return `Couldn't tell which commit ${ref} is at, so nothing was posted.`;
     if (!read && req.event !== 'COMMENT') return `You haven't read ${ref} in this ask: read it with github_pr first (${w.noun} covers only the commit you read). Nothing was posted.`;
-    if (read && read !== pr.head) return `${ref} has new commits since you read it (${read.slice(0, 7)} then, ${pr.head.slice(0, 7)} now), so nothing was posted. Read it again with github_pr before you ${w.verb} it.`;
+    if (read && read.head !== pr.head) return `${ref} has new commits since you read it (${read.head.slice(0, 7)} then, ${pr.head.slice(0, 7)} now), so nothing was posted. Read it again with github_pr before you ${w.verb} it.`;
+    if (read?.base && read.base !== pr.base) return `${ref} was moved to another branch since you read it (into ${read.base} then, ${pr.base || 'another'} now), so nothing was posted. Read it again with github_pr before you ${w.verb} it.`;
   }
-  Object.assign(req, { title: pr.title, author: pr.author, base: pr.base, head: read || pr.head });
+  Object.assign(req, { title: pr.title, author: pr.author, base: read?.base || pr.base, head: read?.head || pr.head });
   // on its own: only for the Oby you trust, asking for itself (the representative says so: SPHERE_GITHUB_TRUST)
   if (level === 'trusted' && process.env.SPHERE_GITHUB_TRUST === '1') {
     const r = await githubRun(p, s, req, { prId: pr.id });
@@ -12446,9 +12740,11 @@ async function githubCarryOut(p, w, d) {
   const now = await githubPrHead(g.repo, g.number);
   if (!now.ok) return { ok: false, text: `Nothing was posted on ${ref}: ${now.why}.` };
   if (now.state !== 'OPEN') return { ok: false, text: `${ref} is ${now.state.toLowerCase()} now, so nothing was posted.` };
-  // an approval, a request for changes or a merge covers the commit your Oby read
+  // an approval, a request for changes or a merge covers the commit your Oby read, into the branch
+  // Waiting for you named
   if (req.action !== 'comment' && !g.head) return { ok: false, text: `Nothing was posted on ${ref}: which commit ${owner}'s Oby read isn't known.` };
   if (req.action !== 'comment' && now.head !== g.head) return { ok: false, text: `${ref} has new commits since ${owner}'s Oby read it, so nothing was posted: ask again for a fresh look.` };
+  if (req.action !== 'comment' && g.base && now.base !== g.base) return { ok: false, text: `${ref} was moved to another branch since ${owner}'s Oby read it (into ${g.base} then, ${now.base || 'another'} now), so nothing was posted: ask again for a fresh look.` };
   const r = await githubRun(p, s, req, { approved: true, prId: now.id });
   if (!r.ok) return { ok: false, text: `${owner} said yes, but GitHub didn't take it: ${r.why}. Nothing was posted on ${ref}.` };
   return { ok: true, text: d.decision === 'comment' ? `${owner} posted the review on ${ref} as a comment, not as ${words.noun}.` : `${owner} ${words.done} ${ref} on GitHub.` };
@@ -12583,7 +12879,8 @@ function tokenChanged(p) {
 }
 // What the relay sends, read only up to the most it can be (MAX_FILE, a sealed file's size,
 // MAX_ANSWER): more is refused, whether the relay says so first (content-length) or just sends it,
-// and the rest is left unread
+// and the rest is left unread. Every other answer rep.mjs reads (a console's port, GitHub, a
+// notification's address) is read so too, with a bound of its own.
 async function readUpTo(res, max) {
   const over = () => new Error(`The Sphere sent more than the ${fmtSize(max)} it could be: it wasn't read.`);
   if (Number(res.headers.get('content-length')) > max) {
@@ -12600,8 +12897,8 @@ async function readUpTo(res, max) {
     }
   return Buffer.concat(parts, n);
 }
-async function jsonUpTo(res) {
-  return JSON.parse((await readUpTo(res, MAX_ANSWER)).toString('utf8'));
+async function jsonUpTo(res, max = MAX_ANSWER) {
+  return JSON.parse((await readUpTo(res, max)).toString('utf8'));
 }
 function client(p, tool = null) {
   const tag = tool ? { 'x-sphere-tool': tool, 'x-sphere-call': randomBytes(8).toString('hex') } : {};
@@ -13075,7 +13372,7 @@ async function checkLatestVersion(appHome, file) {
     if (test ? !isLoopback(u.hostname) || !/^https?:$/.test(u.protocol) : u.protocol !== 'https:' || u.hostname !== 'api.github.com') return;
     const r = await fetch(u, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'obysphere' }, signal: AbortSignal.timeout(10e3) });
     if (!r.ok && r.status !== 404) return; // try again at the next look
-    const tag = r.ok ? String((await r.json().catch(() => ({}))).tag_name || '') : '';
+    const tag = r.ok ? String((await jsonUpTo(r, 1024 * 1024).catch(() => ({}))).tag_name || '') : '';
     const rec = { latest: VERSION_RE.test(tag.replace(/^v/, '')) ? tag.replace(/^v/, '') : null, checkedAt: new Date().toISOString() };
     versionKnown = rec;
     if (fs.existsSync(appHome)) writeSecret(file, rec);

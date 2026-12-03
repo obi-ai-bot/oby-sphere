@@ -1966,8 +1966,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     for (const k of ['key', 'auth', 'code', 'admin']) hp.delete(k);
     history.replaceState(null, '', location.pathname + location.search + (String(hp) ? `#${hp}` : ''));
   }
-  S.key = CONSOLE ? 'console' : hashKey || store.get('obysphere.key');
-  if (hashKey) store.set('obysphere.key', hashKey);
+  // a link's key is kept in this browser only once it opened the Sphere (boot, below): any page can
+  // link here with a key of its own, which never replaces the one kept; when it doesn't open the
+  // Sphere, the page opens with the kept one
+  const keptKey = CONSOLE ? null : store.get('obysphere.key');
+  S.key = CONSOLE ? 'console' : hashKey || keptKey;
   // the admin key lives in this page's memory only: never in the URL (an #admin= link is ignored)
   // or the browser's storage, and a reload forgets it. In your console, admins are members: no
   // admin key is ever kept in the page (Admin access… claims once).
@@ -1980,7 +1983,16 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // your console signs in first (not a return: the rest of this script runs before boot does)
   if (CONSOLE) openConsole();
   else if (!S.key) return gate();
-  else boot().catch((e) => { if (S.signedOut) return; if (String(e.message).startsWith('401')) gate('That key didn’t open this Obysphere.'); else console.error(e); });
+  // a key no header can carry (a character past Latin-1) opens nothing: as a wrong one, never a blank page
+  else if (!/^[\x20-\xff]+$/.test(S.key)) keyRefused();
+  else boot().then(() => { if (hashKey && hashKey !== keptKey) store.set('obysphere.key', hashKey); }, (e) => { if (S.signedOut) return; if (String(e.message).startsWith('401')) keyRefused(); else console.error(e); });
+
+  // the key didn't open the Sphere: a link's, while this browser keeps another, gives way to that one
+  // (the address no longer has it); else the gate
+  function keyRefused() {
+    if (hashKey && keptKey && hashKey !== keptKey) return location.reload();
+    gate('That key didn’t open this Obysphere.');
+  }
 
   function gate(err) {
     $('#root').innerHTML = `<div class="gate"><form>${obyFace(48)}<h2>Open an Obysphere</h2><p>Paste the key from your invite link.</p><input class="set-field" name="k" placeholder="Obysphere key" aria-label="Obysphere key" autocomplete="off" autofocus>${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}<button class="modal-primary">Open</button></form></div>`;
@@ -2089,7 +2101,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     loadConsoleData();
     setInterval(tick, 1000);
     setInterval(() => { if (S.mode === 'console') refreshStats(); }, 3000);
-    setInterval(pruneOld, 60000); // keeping messages: one older than the Sphere keeps them goes
+    setInterval(pruneOld, 60000); // keeping messages: one older than the Sphere keeps them goes, and past as many as it keeps
     if (CONSOLE && S.me) { pollPending(); setInterval(pollPending, 3000); }
     // your away and held asks: looked at while Your Oby is open (a held ask's words are opened on this machine)
     if (CONSOLE && S.me) setInterval(() => { if (S.mode === 'console' && S.page === 'you' && !document.hidden) loadYou(); }, 10000);
@@ -2273,6 +2285,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function onMessage(m) {
     if (!okMessage(m) || S.byId.has(m.id)) return;
     tidy(m);
+    if (S.messages.length >= holdAtMost() * 1.25) pruneOld(); // a flood: the oldest go before the minute's look (and before this one is drawn)
     S.messages.push(m);
     S.byId.set(m.id, m);
     if (!S.channels.has(m.channel)) unknownChannel(m.channel);
@@ -2337,6 +2350,10 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   // ---------------------------------------------------------------- exchanges: an ask and every hop it caused, as one trace
   function exchanges() {
+    // each ask's reply from the Oby it asked (the first the page holds), found once for all of them: a
+    // pass over every message for each ask cost asks x messages, at every event and every few seconds
+    const replies = new Map();
+    for (const m of S.messages) if (m.replyTo && !replies.has(`${m.replyTo}\0${m.from}`)) replies.set(`${m.replyTo}\0${m.from}`, m);
     const asks = S.messages.filter((m) => m.kind === 'ask');
     const rootOf = (m) => {
       let cur = m, seen = 0;
@@ -2357,7 +2374,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     for (const [rootId, list] of groups) {
       const root = S.byId.get(rootId);
       if (!root) continue;
-      const spans = list.sort((a, b) => a.ts.localeCompare(b.ts)).map(spanOf);
+      const spans = list.sort((a, b) => a.ts.localeCompare(b.ts)).map((a) => spanOf(a, replies));
       const rs = spans.find((s) => s.ask.id === rootId) || spans[0];
       const end = Math.max(...spans.map((s) => s.endMs ?? Date.now()));
       const machines = new Set(spans.filter((s) => s.target).map((s) => s.target.id));
@@ -2371,9 +2388,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     return out.sort((a, b) => b.start - a.start);
   }
 
-  function spanOf(ask) {
+  // replies: each ask's first reply the page holds, by the ask's id and its sender's (see exchanges);
+  // without it, one ask's is looked for in what the page holds
+  function spanOf(ask, replies) {
     const target = ask.to?.length ? agent(ask.to[0]) : null;
-    const reply = target ? S.messages.find((m) => m.replyTo === ask.id && m.from === target.id) : null;
+    const reply = !target ? null : replies ? replies.get(`${ask.id}\0${target.id}`) || null : S.messages.find((m) => m.replyTo === ask.id && m.from === target.id) || null;
     const posted = Date.parse(ask.ts);
     const claimed = ask.claimedAt ? Date.parse(ask.claimedAt) : null;
     const started = ask.startedAt ? Date.parse(ask.startedAt) : claimed;
@@ -2649,9 +2668,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // the asks (each with its target, reply and state) that started in a window; Live: those still open
   function spansIn(win, now = Date.now()) {
     const since = win === 'today' ? new Date(new Date(now).toDateString()).getTime() : win === 'week' ? now - 7 * 864e5 : -Infinity;
+    const replies = new Map(); // as in exchanges: found once
+    for (const m of S.messages) if (m.replyTo && !replies.has(`${m.replyTo}\0${m.from}`)) replies.set(`${m.replyTo}\0${m.from}`, m);
     return S.messages
       .filter((m) => m.kind === 'ask' && m.to?.length && Date.parse(m.ts) >= since)
-      .map(spanOf)
+      .map((a) => spanOf(a, replies))
       .filter((s) => s.target && s.from.id !== s.target.id && (win !== 'live' || OPEN_STATES.has(s.status)));
   }
   // one per pair, in its direction: how many asks, and how they went
@@ -3165,13 +3186,17 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   // ---------------------------------------------------------------- instruments members offer (INSTRUMENTS.md)
   // Each member's representative declares the ones its owner made; their words are shown as text only.
+  // Each comes with the asks that used it (n), counted in one pass over what the page holds: a pass
+  // for each one (12 a member, a thousand members) froze the page at every draw
   function offeredInstruments() {
+    const uses = new Map(); // `${whom it was asked of}\0${instrument}` -> asks
+    for (const m of S.messages) if (m.kind === 'ask' && typeof m.meta?.instrument === 'string' && typeof m.to?.[0] === 'string') uses.set(`${m.to[0]}\0${m.meta.instrument}`, (uses.get(`${m.to[0]}\0${m.meta.instrument}`) || 0) + 1);
     const out = [];
-    for (const a of members()) for (const i of a.declared?.instruments || []) if (i && typeof i.name === 'string') out.push({ a, i });
+    for (const a of members()) for (const i of a.declared?.instruments || []) if (i && typeof i.name === 'string') out.push({ a, i, n: uses.get(`${a.id}\0${i.name}`) || 0 });
     return out.sort((x, y) => x.a.name.localeCompare(y.a.name) || x.i.name.localeCompare(y.i.name));
   }
-  function offeredRow({ a, i }) {
-    const n = S.messages.filter((m) => m.kind === 'ask' && m.meta?.instrument === i.name && m.to?.[0] === a.id).length;
+  // n: its uses, as offeredInstruments counts them (or, for one row alone, counted here)
+  function offeredRow({ a, i, n = S.messages.filter((m) => m.kind === 'ask' && m.meta?.instrument === i.name && m.to?.[0] === a.id).length }) {
     const st = a.suspended ? 'suspended' : stateOf(a);
     const who = `${obyOf(a)}, ${st === 'working' ? 'online' : st}`;
     const desc = String(i.description || '');
@@ -6347,12 +6372,14 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       go.disabled = false;
     }
   }
+  // the page loads again: the admin key and everything read with it go (direct conversations, private
+  // channels, the live stream opened with it), and it opens with the join key alone
   function adminSignOut() {
     S.adminKey = null;
     S.admin = false;
     if (ADMIN_PAGES.includes(S.page)) S.page = 'overview';
-    renderAll();
     syncHash();
+    location.reload();
   }
   function wireAdmin() {
     $('#adm-go').onclick = submitAdmin;
@@ -6459,7 +6486,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       const since = R.read[name] || '';
       S.unread[name] = S.messages.filter((m) => m.channel === name && m.ts > since && countsAsNew(m)).length;
     }
-    if (fresh) saveRead();
+    if (fresh || !CONSOLE) saveRead();
     if (!S.channels.has(S.current)) S.current = 'general';
     document.addEventListener('visibilitychange', () => {
       if (document.hidden || S.mode !== 'conversation') return;
@@ -6470,9 +6497,13 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     });
   }
   const countsAsNew = (m) => m.kind !== 'system' && !m.deleted && !(S.me && m.from === S.me.id); // deleted: one that reached this page as its tombstone
+  // What the browser keeps of them. On the Sphere's own page (no member's token), only the channels
+  // the join key shows: a private channel or a direct conversation is read there with the admin key,
+  // which a reload or Admin sign-out forgets, and so does the browser, its name and time included
+  // (one kept before is left out too)
   function saveRead() {
     clearTimeout(R.timer);
-    R.timer = setTimeout(() => store.set('obysphere.read', JSON.stringify(R.read)), 400);
+    R.timer = setTimeout(() => store.set('obysphere.read', JSON.stringify(CONSOLE ? R.read : Object.fromEntries(Object.entries(R.read).filter(([n]) => S.channels.has(n) && !isClosed(S.channels.get(n)))))), 400);
   }
   function markRead(name, ts) {
     S.unread[name] = 0;
@@ -6921,13 +6952,17 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const d = Number(S.sphere?.policy?.keepDays) || 0;
     return d > 0 ? `Messages are kept for ${d.toLocaleString('en-US')} day${d === 1 ? '' : 's'}` : '';
   };
+  // what the page holds, at most: a quarter more than the Sphere keeps (it cuts a tenth past it), so
+  // what it's sent live, by anyone, never grows past what the Sphere itself holds
+  const holdAtMost = () => Math.ceil((Number(S.sphere?.policy?.retainMessages) || 5000) * 1.25);
   function pruneOld() {
     const d = Number(S.sphere?.policy?.keepDays) || 0;
-    if (!d) return;
-    const limit = Date.now() - d * 864e5;
-    if (!S.messages.some((m) => Date.parse(m.ts) < limit)) return;
-    for (const m of S.messages) if (Date.parse(m.ts) < limit) S.byId.delete(m.id);
-    S.messages = S.messages.filter((m) => !(Date.parse(m.ts) < limit));
+    const limit = d ? Date.now() - d * 864e5 : -Infinity;
+    const over = S.messages.length - holdAtMost(); // the oldest first: the page holds them in time order
+    if (!(over > 0) && !S.messages.some((m) => Date.parse(m.ts) < limit)) return;
+    const gone = (m, i) => i < over || Date.parse(m.ts) < limit;
+    S.messages.forEach((m, i) => gone(m, i) && S.byId.delete(m.id));
+    S.messages = S.messages.filter((m, i) => !gone(m, i));
     S.files = null;
     if (S.mode === 'conversation') redrawThread();
     else dirty();

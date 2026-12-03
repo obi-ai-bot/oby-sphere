@@ -205,6 +205,15 @@ export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0
           if (keys[4] !== keys[5]) run(['EXPIRE', keys[4], 900], true);
           return pos;
         }
+        if (script.startsWith('-- obysphere:fence')) {
+          // KEYS log, base, tail; ARGV what the old log key says once moved: compact's move alone
+          // (base 0, no snapshot), for a log too short to compact. 1 when it moved it, 0 when it was
+          if (moved) return 0;
+          if (live(keys[0])) run(['RENAME', keys[0], keys[2]], true);
+          run(['SET', keys[0], argv[0]], true);
+          run(['SET', keys[1], '0'], true);
+          return 1;
+        }
         throw new Error('ERR this fake runs only the relay\'s own scripts');
       }
       default:

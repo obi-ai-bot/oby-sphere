@@ -19,10 +19,11 @@
 //     and a sign-in link to your console is yours alone.
 // What it matches is what the call would reach, not how it's spelled: an address as the web reads
 // it (dot segments, %-escapes, 127.1 and the other forms of this machine), a path with its `..`
-// resolved, its links followed and, on macOS and Windows, in any letter case, a profiles folder by
-// what it is as well (its device and inode), so any other path to it names it (macOS's
-// /System/Volumes/Data/…, /.vol/…), in a command too, and a command with its quotes, escapes and
-// the variables it sets taken out, globs and braces that could name a profiles folder included.
+// resolved (in a command, from each folder it changes into too), its links followed and, on macOS
+// and Windows, in any letter case, a profiles folder by what it is as well (its device and inode),
+// so any other path to it names it (macOS's /System/Volumes/Data/…, /.vol/…), in a command too, and
+// a command with its quotes, escapes and the variables it sets taken out, globs and braces that
+// could name a profiles folder included.
 //
 // The reason it gives tells Claude to ask you. It's a guard, not the lock: your console asks for
 // you as well. It can't follow what's assembled while a command runs (a name built by a program or
@@ -126,16 +127,31 @@ const statOf = (p) => {
 const idOf = (s) => (s ? `${s.dev}:${s.ino}` : null);
 let rootIds;
 const roots = () => (rootIds ??= new Set([PROFILES && path.resolve(PROFILES), path.join(HOME, '.obysphere'), path.join(HOME, '.obysphere-mvp')].filter(Boolean).map((r) => idOf(statOf(r))).filter(Boolean)));
-// [path, id] of a path's folder (or the path itself, a folder) and each one up to /
+// [path, id] of the nearest folder a path is in that's there (the path itself, a folder) and each
+// one up to /; and `below`, the names from that folder down to the path (a file's own, and those of
+// folders not made yet: what isn't there is inside whatever it's under)
+// (each folder's own walk up is kept: a command over many files of one project walks a few)
+const upFrom = new Map(); // folder id -> [path, id] of it and each one up to /
 function foldersUp(p) {
   const out = [];
+  const below = [];
   let d = p;
   let s = statOf(d);
-  if (!s?.isDirectory()) s = statOf((d = path.dirname(p)));
-  for (; s && out.length < 256; s = statOf((d += path.sep + '..'))) {
-    if (idOf(s) === out.at(-1)?.[1]) break;
-    out.push([d, idOf(s)]);
+  for (let i = 0; i < 256 && !s?.isDirectory() && path.dirname(d) !== d; i++) {
+    below.unshift(path.basename(d));
+    s = statOf((d = path.dirname(d)));
   }
+  for (; s && out.length < 256; s = statOf((d += path.sep + '..'))) {
+    const id = idOf(s);
+    if (id === out.at(-1)?.[1]) break;
+    if (upFrom.has(id)) {
+      out.push(...upFrom.get(id));
+      break;
+    }
+    out.push([d, id]);
+  }
+  for (let i = 0; i < out.length && !upFrom.has(out[i][1]); i++) upFrom.set(out[i][1], out.slice(i));
+  out.below = below;
   return out;
 }
 // in a profiles folder as the disk has it, and not in a profile's instruments/
@@ -144,8 +160,11 @@ function physicallyClosed(p) {
   const up = foldersUp(p);
   const k = up.findIndex(([, id]) => roots().has(id));
   if (k < 0) return false;
-  if (k < 2) return true; // the folder itself, a profile, or a file in either
-  return idOf(statOf(up[k - 1][0] + path.sep + 'instruments')) !== up[k - 2][1];
+  if (k >= 2) return idOf(statOf(up[k - 1][0] + path.sep + 'instruments')) !== up[k - 2][1];
+  // the profiles folder or a profile is the nearest that's there: open only under a profile's
+  // instruments/ not made yet (a file in either, or a new profile's own files, are closed)
+  const names = up.below.slice(k === 0 ? 1 : 0);
+  return !(names.length && fold(names[0]) === 'instruments');
 }
 // on macOS, a path that's there with no real path (/.vol/<volume>/<inode>, /.resolve/…): it could be anything
 function unknowable(p) {
@@ -218,10 +237,13 @@ function profilesName(seg) {
   return !!re && ['.obysphere', '.obysphere-mvp'].some((n) => re.test(n));
 }
 
-// a word's brace expansions, as the shell makes them ({a,b}, nested too); null past 256 of them
+// a word's brace expansions, as the shell makes them ({a,b}, nested too); null past 256 of them.
+// Each group it expands at least doubles them, so it never goes more than a few groups deep: past
+// 64 it stops (null) before its own depth could overflow the stack, which would let the call through
 function braces(s) {
   const out = [];
-  const go = (w) => {
+  const go = (w, depth = 0) => {
+    if (depth > 64) return false;
     // each { matched to its } in one pass, and the first one with a comma at its own level
     const open = [];
     let at = -1;
@@ -238,7 +260,7 @@ function braces(s) {
     }
     if (at < 0) return out.push(w) <= 256;
     const bounds = [at, ...cuts, end];
-    for (let k = 0; k + 1 < bounds.length; k++) if (!go(w.slice(0, at) + w.slice(bounds[k] + 1, bounds[k + 1]) + w.slice(end + 1))) return false;
+    for (let k = 0; k + 1 < bounds.length; k++) if (!go(w.slice(0, at) + w.slice(bounds[k] + 1, bounds[k + 1]) + w.slice(end + 1), depth + 1)) return false;
     return true;
   };
   return go(s) ? out : null;
@@ -350,6 +372,19 @@ function touchesProfiles(text, cwd) {
   const paths = new Set(); // and any other path it names, as the disk has it (another spelling of a profile's file)
   let fromAbove = false;
   let named = false;
+  // the folders the command changes into (cd, pushd, -C, --directory, --chdir), each as written, from
+  // the session's folder or one changed into before: a relative path is read from each of them too
+  // (cd <a profile's instruments/> && cat ../profile.json), wherever the change ends
+  const dirs = [];
+  for (let i = 0; i < runs.length; i++) {
+    if (!/^(?:cd|pushd|-C|--directory|--chdir)$/.test(runs[i])) continue;
+    const to = runs.slice(i + 1).find((w) => !/^-/.test(w) || runs[i].startsWith('-'));
+    for (const t of (to && braces(to)) || []) {
+      const s = slash(tilde(t));
+      for (const d of s.startsWith('/') ? [s] : [s, ...dirs.map((x) => `${x}/${s}`)]) if (!dirs.includes(d)) dirs.push(d);
+    }
+    if (dirs.length > 16) return true; // more than it reads in time
+  }
   for (const word of runs) {
     const forms = braces(word);
     if (!forms) return true; // more than it reads in time
@@ -364,6 +399,18 @@ function touchesProfiles(text, cwd) {
         if (abs && (rest !== null || inside)) links.set(abs, rest !== null);
         else if (abs && s.includes('/')) paths.add(abs);
         if (inside && glob && !r.startsWith('-')) return true;
+        // and read from each folder the command changes into
+        if (s.startsWith('/') || r.startsWith('-')) continue;
+        for (const d of dirs) {
+          const s2 = path.posix.normalize(`${d}/${s}`);
+          const abs2 = glob || /[*?[{$]/.test(d) ? null : path.resolve(cwd, s2);
+          const rest2 = writtenInProfiles(s2, abs2);
+          if (rest2 !== null && !OPEN.test(rest2)) return true;
+          // on the disk too: one that leaves the folder (..) or is there (a link in it)
+          if (!abs2 || !(s.split('/').includes('..') || fs.existsSync(abs2))) continue;
+          if (rest2 !== null) links.set(abs2, true);
+          else paths.add(abs2);
+        }
       }
       const base = slash(run).split('/').pop();
       if (/^console-auth\.json$/i.test(base) && run.includes('/')) return true;
@@ -372,8 +419,9 @@ function touchesProfiles(text, cwd) {
     }
   }
   if (named && fromAbove) return true;
-  // read where a link leads: a few at most, so a command can't be made too long to judge in time
-  if (links.size > 64 || paths.size > 256) return true;
+  // read where a link leads: a few at most, and other paths by the thousand (a command over a
+  // project's files), so a command can't be made too long to judge in time
+  if (links.size > 64 || paths.size > 4096) return true;
   return [...links].some(([abs, named]) => (named || fs.existsSync(abs)) && closed(abs)) || [...paths].some((abs) => closed(abs));
 }
 

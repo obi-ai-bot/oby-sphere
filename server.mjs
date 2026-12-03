@@ -91,9 +91,11 @@ const KEY_MIN = 22; // characters in a join or admin key: about 128 bits when ra
 const ZERO = '0'.repeat(64);
 const CLAIM_MS = 15 * 60e3; // a claim holds this long (a representative gives up on an ask after 10 min)
 const STATUS_MS = 20 * 60e3; // "working" older than this is stale
-const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, held: 3584 };
+const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, polls: 1024, held: 3584, kept: 1024 };
 // held: streams and waiting long-polls together, at most, of the 4,096 connections the relay takes
-// (maxConnections), so the rest are always there for everything else, an admin's calls included
+// (maxConnections), so the rest are always there for everything else, an admin's calls included.
+// polls: long-polls waiting, all readers together. kept: of `held`, one for each member that may
+// still open its Oby's first live stream here (see slotsKept), up to this many
 const PAGE_BYTES = 8 * 1024 * 1024; // a read of messages, at most (GET /api/messages; see msgBytes)
 const COMPACT_GAP_MS = 5000; // fs: deletions rewrite messages.jsonl at most this often (see compactSoon)
 const FORCED_GAP_MS = 60e3; // redis: deletions and cuts by time bring a compaction forward at most this often, per instance
@@ -228,6 +230,14 @@ let pollsOpen = 0; // long-polls waiting, all readers (streams: streams.size)
 
 const ALL = () => true;
 const WATCHERS = (st) => st.role === 'viewer' || st.role === 'console';
+// A refused credential's event as a relay of 0.5 or before wrote it: `unauthorized: <kind> from
+// <address>` (this version writes no address). The audit log is kept for good and its chain can't be
+// rewritten, so whoever isn't an admin (the admin key, or an admin's token) reads such an event, and
+// gets it live, without the address, marked `redacted` (its hash then no longer checks: an admin's
+// copy does)
+const OLD_DENY = /^(unauthorized: (?:an unknown agent token|a wrong admin key|a wrong Sphere key)) from .*?(?=, now rate-limited| · |$)/;
+const auditFor = (e, admin) => (admin || e?.type !== 'deny' || typeof e.detail !== 'string' || !OLD_DENY.test(e.detail) ? e : { ...e, detail: e.detail.replace(OLD_DENY, '$1'), redacted: true });
+const ADMIN_STREAM = (st) => !!st.keyAll || (!!st.agentId && isAdmin(S.agents[st.agentId]));
 const NOT_REPS = (st) => st.role !== 'rep';
 
 // ================================================================ apply: the one place state changes
@@ -252,7 +262,25 @@ function apply(op, liveEvents = true) {
       break;
     case 'sphere': {
       const before = S.sphere.keyHash;
-      Object.assign(S.sphere, sphereRecord({ ...S.sphere, ...op.fields }));
+      const f = op.fields || {};
+      const retired = S.sphere.retiredKeyHashes || [];
+      // A join key the Sphere had and replaced, set again by an older relay starting on this store,
+      // isn't taken. 0.3 writes its SPHERE_KEY back as the join key at every start, unaudited: refused
+      // once a relay that knows envKeyHash has started here (before that, it was the rule). 0.4 and 0.5
+      // write theirs, with it as envKeyHash, whenever it differs from the value they last applied, and on
+      // Vercel an earlier deployment keeps the value it was deployed with and starts on any request:
+      // refused once this version has started here (envKeyHashes), and with it the earlier value they'd
+      // make the environment's (a new one is kept with the others). This version's own operations are
+      // taken: a rotation's key is new, and the environment's value one never applied before
+      const v3 = !f.envKeyHash && !f.envKeyHashes;
+      const v45 = !!f.envKeyHash && !f.envKeyHashes && !!S.sphere.envKeyHashes;
+      const back = (v3 ? !!S.sphere.envKeyHash : v45) && !!f.keyHash && f.keyHash !== before && retired.includes(f.keyHash);
+      const envBack = v45 && f.envKeyHash !== S.sphere.envKeyHash && (back || retired.includes(f.envKeyHash) || S.sphere.envKeyHashes.includes(f.envKeyHash));
+      const { keyHash: _k, envKeyHash: _e, ...rest } = f;
+      const kept = { ...(f.keyHash && !back ? { keyHash: f.keyHash } : {}), ...(f.envKeyHash && !envBack ? { envKeyHash: f.envKeyHash } : {}) };
+      if (v45 && kept.envKeyHash && kept.envKeyHash !== S.sphere.envKeyHash) kept.envKeyHashes = [...S.sphere.envKeyHashes, kept.envKeyHash];
+      Object.assign(S.sphere, sphereRecord({ ...S.sphere, ...rest, ...kept }));
+      if (S.sphere.keyHash !== before && before) S.sphere.retiredKeyHashes = [...(S.sphere.retiredKeyHashes || []).filter((h) => h !== before), before].slice(-RETIRED_KEYS_KEPT);
       // a new join key: viewers who came in with the old one are out
       if (liveEvents && S.sphere.keyHash !== before) for (const st of [...streams]) if (st.role === 'viewer' && !st.admin && st.keyHash !== S.sphere.keyHash) endStream(st);
       break;
@@ -324,7 +352,8 @@ function apply(op, liveEvents = true) {
       auditEvents.push(op.e);
       auditHead = { seq: op.e.seq, hash: op.e.hash };
       if (op.e.type === 'deny') counts.denials++;
-      ev.push(['audit', op.e, WATCHERS]);
+      if (auditFor(op.e, false) === op.e) ev.push(['audit', op.e, WATCHERS]);
+      else ev.push(['audit', op.e, (st) => WATCHERS(st) && ADMIN_STREAM(st)], ['audit', auditFor(op.e, false), (st) => WATCHERS(st) && !ADMIN_STREAM(st)]);
       break;
     case 'claim':
       S.claims.set(op.key, { instance: op.instance, ts: op.ts });
@@ -362,9 +391,17 @@ function apply(op, liveEvents = true) {
 }
 
 // keys are kept only as hashes (a record from an older version gets hashed here). envKeyHash: the
-// hash of the SPHERE_KEY last applied at a start (see init), so a key an admin rotated stays rotated
+// hash of the SPHERE_KEY last applied at a start (see init), so a key an admin rotated stays rotated;
+// envKeyHashes: of every one applied (the newest ENV_KEYS_KEPT), so an earlier deployment's value,
+// once replaced, isn't applied again; retiredKeyHashes: of the join keys replaced (the newest
+// RETIRED_KEYS_KEPT), so an older relay's start can't set one again (see apply)
+const ENV_KEYS_KEPT = 64;
+const RETIRED_KEYS_KEPT = 256;
+const hashList = (l, max) => (Array.isArray(l) ? l.filter((h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h)).slice(-max) : []);
 function sphereRecord(s) {
-  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}) };
+  const envKeys = hashList(s.envKeyHashes, ENV_KEYS_KEPT);
+  const retired = hashList(s.retiredKeyHashes, RETIRED_KEYS_KEPT);
+  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}), ...(envKeys.length ? { envKeyHashes: envKeys } : {}), ...(retired.length ? { retiredKeyHashes: retired } : {}) };
   if (s.key) out.keyHash = sha(String(s.key));
   if (s.adminKey) out.adminKeyHash = sha(String(s.adminKey));
   return out;
@@ -431,6 +468,14 @@ function pushTo(map, key, value) {
   const list = map.get(key);
   if (list) list.push(value);
   else map.set(key, [value]);
+}
+// one message out of an index's list (kept in the order it came), and the list when it's empty
+function dropFrom(map, key, value) {
+  const list = map.get(key);
+  const i = list ? list.indexOf(value) : -1;
+  if (i < 0) return;
+  list.splice(i, 1);
+  if (!list.length) map.delete(key);
 }
 
 function index(m) {
@@ -657,6 +702,7 @@ function fsStore() {
   const AUDIT = path.join(CFG.data, 'audit.jsonl');
   const KEYS = path.join(CFG.data, 'keys.txt');
   const FILES = path.join(CFG.data, 'files');
+  const OPS = path.join(CFG.data, 'ops.jsonl'); // changes to members and channels sphere.json doesn't hold yet (see saveOp)
   let msgOut = null;
   let auditOut = null;
   let msgLines = 0;
@@ -664,6 +710,7 @@ function fsStore() {
   let snapDirty = false;
   let compactedAt = 0; // when messages.jsonl was last rewritten
   let compactTimer = null; // a rewrite a deletion asked for, waiting its turn (see compactSoon)
+  let cutDue = false; // a cut in the commit being written: messages.jsonl is rewritten once, at its end
   const buckets = new Map();
   const reserved = new Map(); // member id -> Map(upload id -> bytes): uploads under way
 
@@ -676,17 +723,30 @@ function fsStore() {
     snapDirty = false;
     fs.writeFileSync(SNAP + '.tmp', JSON.stringify(snapshot(), null, 1), { mode: 0o600 });
     fs.renameSync(SNAP + '.tmp', SNAP);
+    fs.rmSync(OPS, { force: true }); // what it held is in sphere.json now
   }
   function save(urgent = false) {
     snapDirty = true;
     if (urgent) return saveNow();
     if (!snapTimer) snapTimer = setTimeout(saveNow, 1000);
   }
+  // A change to a member or a channel that must survive a crash (who is in a private channel, a
+  // member suspended or removed, a token replaced): a line in ops.jsonl at once, and sphere.json,
+  // which holds every member and channel whole, rewritten on the timer, never for each request
+  // (members with the join key change channels 120 times a minute each, and can make it megabytes).
+  // A start replays what sphere.json didn't hold yet
+  function saveOp(op) {
+    fs.appendFileSync(OPS, JSON.stringify(op) + '\n', { mode: 0o600 });
+    save();
+  }
+  // a line in the log; once it holds twice what's kept, it's rewritten (logGrown), when the commit
+  // that wrote the line ends: counting every file record for each line a cut writes (one for each
+  // member a fair cut takes from) cost members x files
   function appendLog(o) {
     msgOut.write(JSON.stringify(o) + '\n');
     msgLines++;
-    if (msgLines > 2 * S.policy.retainMessages + Object.keys(S.files).length) compact();
   }
+  const logGrown = () => msgLines > 2 * S.policy.retainMessages + Object.keys(S.files).length;
   // the log as memory holds it: every file record, the messages (a cut removed the older ones,
   // and a deleted one is its tombstone), then the counts as they are (a tally: messages cut
   // still count after a restart). Written a piece at a time, never as one string: a log of any
@@ -751,9 +811,10 @@ function fsStore() {
         appendLog({ d: op.id, at: op.at, by: op.by, files: op.files || [] });
         compactSoon();
         return removeFiles(op.files);
-      case 'expire': // a cut: the messages and files it removed leave the disk at once
+      case 'expire': // a cut: the messages and files it removed leave the disk at once, the messages
+        // with one rewrite at the end of its commit (a fair cut is one operation for each member it takes from)
         appendLog({ x: op.upto ?? null, ...(op.ids ? { ids: op.ids, who: op.who ?? null } : {}), why: op.why, at: op.at, files: op.files || [] });
-        compact();
+        cutDue = true;
         return removeFiles(op.files);
       case 'audit':
         return auditOut.write(JSON.stringify(op.e) + '\n');
@@ -765,9 +826,9 @@ function fsStore() {
       case 'role':
         return save(true);
       case 'agent':
-        return save(!!op.urgent);
+        return op.urgent ? saveOp(op) : save();
       case 'channel':
-        return save(true); // who is in a private channel must survive a crash
+        return saveOp(op); // who is in a private channel must survive a crash
       default:
         return; // claims, status and presence live in this process only
     }
@@ -848,7 +909,7 @@ function fsStore() {
         const key = CFG.key || token(16);
         const adminKey = CFG.adminKey || 'adm_' + token(24);
         if (!CFG.key || !CFG.adminKey) generated = { key, adminKey };
-        snap = { sphere: { name: CFG.name || 'Obysphere', key, adminKey, createdAt: now(), ...(CFG.key ? { envKeyHash: sha(String(CFG.key)) } : {}) } };
+        snap = { sphere: { name: CFG.name || 'Obysphere', key, adminKey, createdAt: now(), ...(CFG.key ? { envKeyHash: sha(String(CFG.key)), envKeyHashes: [sha(String(CFG.key))] } : {}) } };
       }
       if (legacyKeys && !fs.existsSync(KEYS) && !CFG.adminKey) writeKeysFile(KEYS, snap.sphere.key, snap.sphere.adminKey);
       const plainAdmin = snap.sphere.adminKey;
@@ -859,6 +920,13 @@ function fsStore() {
       for (const a of Object.values(snap.agents || {})) apply({ t: 'agent', a }, false);
       for (const id of [].concat(snap.admins || [])) if (typeof id === 'string') apply({ t: 'role', id, admin: true }, false);
       for (const ch of Object.values(snap.channels || {})) apply({ t: 'channel', ch }, false);
+      // changes to members and channels made after sphere.json was last written (a crash before the timer's rewrite)
+      readLog(OPS, (line) => {
+        try {
+          const op = JSON.parse(line);
+          if ((op?.t === 'agent' && op.a?.id) || (op?.t === 'channel' && op.ch?.name)) apply(op, false);
+        } catch {}
+      });
       const oldFiles = Object.values(snap.files || {}); // an older version kept file records in the snapshot
       for (const f of oldFiles) apply({ t: 'file', f }, false);
 
@@ -943,7 +1011,7 @@ function fsStore() {
       }
       // past retainMessages: the first cut, at start (init); or a deletion or a cut a crash kept the
       // words of: they leave the disk now
-      if (pending || msgLines > 2 * S.policy.retainMessages + Object.keys(S.files).length) compact();
+      if (pending || logGrown()) compact();
       setInterval(() => snapDirty && saveNow(), 15000).unref();
       setInterval(() => {
         const old = Date.now() - 120000;
@@ -967,9 +1035,17 @@ function fsStore() {
         }
         throw e;
       }
-      for (const op of b.ops) {
-        apply(op);
-        persist(op);
+      const lines = msgLines;
+      try {
+        for (const op of b.ops) {
+          apply(op);
+          persist(op);
+        }
+      } finally {
+        if (cutDue || (msgLines > lines && logGrown())) {
+          cutDue = false;
+          compact();
+        }
       }
       return b;
     },
@@ -1144,6 +1220,14 @@ redis.call('SET', KEYS[4], ARGV[3])
 redis.call('PERSIST', KEYS[6])
 if KEYS[5] ~= KEYS[6] then redis.call('EXPIRE', KEYS[5], 900) end
 return pos`;
+// The same move, alone (base 0, no snapshot), for a log that isn't long enough to compact: once the
+// wait is over (maybeFence), a relay of 0.3 started on it fails too. 1 when it moved it, 0 when it was
+const FENCE_LUA = `-- obysphere:fence
+if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('RENAME', KEYS[1], KEYS[3]) end
+redis.call('SET', KEYS[1], ARGV[1])
+redis.call('SET', KEYS[2], '0')
+return 1`;
 
 function redisStore() {
   const K = {
@@ -1202,10 +1286,16 @@ function redisStore() {
     // the words. Every instance brings the next compaction forward, not only that one (it may be
     // gone before it compacts)
     if (op.t === 'delete' && !op.soon && (msgAt.get(op.id) < base || [].concat(op.files || []).some((id) => (fileAt.get(id) || []).some((p) => p < base)))) forceAt = Math.max(forceAt, pos + 1);
-    if (op.t === 'expire') {
-      for (const id of msgAt.keys()) if (!byId.has(id)) msgAt.delete(id);
-      for (const id of fileAt.keys()) if (!Object.hasOwn(S.files, id)) fileAt.delete(id);
-    }
+    if (op.t === 'expire') cutsNoted = true;
+  };
+  // what cuts removed leaves msgAt and fileAt once the operations read or written together are
+  // noted (a fair cut is one operation for each member it takes from: never a pass over both each)
+  let cutsNoted = false;
+  const notedCuts = () => {
+    if (!cutsNoted) return;
+    cutsNoted = false;
+    for (const id of msgAt.keys()) if (!byId.has(id)) msgAt.delete(id);
+    for (const id of fileAt.keys()) if (!Object.hasOwn(S.files, id)) fileAt.delete(id);
   };
   // deletion position -> its message's position, until a snapshot covers the deletion
   const folding = new Map();
@@ -1317,6 +1407,7 @@ function redisStore() {
         }
         applied++;
       }
+      notedCuts();
       if (items.length < 200) {
         knownSeq = r[2] === undefined || r[2] === null ? null : String(r[2]); // the counter as of this read, atomically
         break;
@@ -1388,6 +1479,7 @@ function redisStore() {
       apply(b.ops[i]);
       noteAt(b.ops[i], applied + i);
     }
+    notedCuts();
     applied += b.ops.length;
     if (skipped) forceAt = Math.max(forceAt, applied); // compacted between this instance's read and the deletion
     // the bytes of the files a deletion or a cut removed
@@ -1473,6 +1565,7 @@ function redisStore() {
           console.error('a snapshot entry failed to apply:', e.message);
         }
       }
+      notedCuts();
       if (applied) {
         const ids = messages.filter((m) => !held.has(m.id)).map((m) => m.id);
         const files = Object.keys(S.files).filter((id) => !held.has(id));
@@ -1502,9 +1595,23 @@ function redisStore() {
     }
     return { raw: raw || '', ptr, entries };
   }
+  // 0.3: the log moves off <prefix>log once the wait is over, whether or not it's long enough to
+  // compact (a small Sphere never is): a 0.3 relay started on it after (an old deployment, a rollback)
+  // fails, instead of serving from it, and writing its SPHERE_KEY back as the join key at its start
+  let fenced = false;
+  let fencing = null;
+  function maybeFence() {
+    if (fenced || fencing || CFG.compactEvery === Infinity || !compactionReady()) return;
+    const note = `obysphere: this log moved to ${K.tail}, where it's compacted after the snapshot ${K.snap}. Relays of 0.3 and before can't read it.`;
+    fencing = call(['EVAL', FENCE_LUA, ...LOG_KEYS, note])
+      .then(() => (fenced = true))
+      .catch((e) => console.error('moving the log:', e.message))
+      .finally(() => (fencing = null));
+  }
   // rarely: when the tail is longer than both SPHERE_COMPACT_EVERY and the snapshot; sooner when a
   // deletion or a cut must leave the snapshot (forceAt), or a cut by count the log (countAt, hourly)
   function maybeCompact() {
+    maybeFence();
     if (compacting || CFG.compactEvery === Infinity || Date.now() < compactAfter || !compactionReady()) return;
     const forced = forceAt > base && Date.now() - forcedAt >= FORCED_GAP_MS;
     if (!forced && !(countAt > base && Date.now() >= countWait) && applied - base < Math.max(CFG.compactEvery, snapCount)) return;
@@ -1631,7 +1738,7 @@ function redisStore() {
             if (S.sphere) return;
             b.push({
               t: 'init',
-              sphere: { name: CFG.name || 'Obysphere', keyHash: sha(String(CFG.key)), envKeyHash: sha(String(CFG.key)), adminKeyHash: sha(String(CFG.adminKey)), createdAt: now() },
+              sphere: { name: CFG.name || 'Obysphere', keyHash: sha(String(CFG.key)), envKeyHash: sha(String(CFG.key)), envKeyHashes: [sha(String(CFG.key))], adminKeyHash: sha(String(CFG.adminKey)), createdAt: now() },
               policy: { ...DEFAULT_POLICY, sealed: CFG.sealedDefault },
               paused: false,
             });
@@ -1766,7 +1873,8 @@ function setTally(op) {
 // SPHERE_COMPACT_WAIT_MS (an hour) old, so a 0.3 instance still running from before
 // the deploy has finished its last request (Vercel ends a function within 5
 // minutes). One that runs later anyway (a rollback, an old preview on the same
-// database) fails on the moved log instead of misreading it (see COMPACT_LUA).
+// database) fails on the moved log instead of misreading it: the log moves once the
+// wait is over, at the first compaction or on its own (COMPACT_LUA, FENCE_LUA).
 const compactionMark = { since: null };
 function noteCompactionMark(op) {
   const t = Date.parse(op.since);
@@ -2618,7 +2726,10 @@ function applyCut(op) {
   dropMessages(new Set(messages.slice(0, messages.indexOf(to) + 1)));
 }
 
-// messages leave memory (a cut): the indexes are made again from those that stay
+// messages leave memory (a cut): a few are taken out of the indexes one by one (a fair cut is one
+// operation for each member it takes from, its oldest: the indexes made again for each would cost a
+// commit of 500 of them about 200 ms on every instance), more and the indexes are made again from
+// those that stay
 function dropMessages(gone) {
   if (!gone.size) return;
   let w = 0;
@@ -2628,6 +2739,14 @@ function dropMessages(gone) {
     byId.delete(m.id);
     nOf.delete(m.id);
     holding(m, -1);
+  }
+  if (gone.size <= 64) {
+    for (const m of gone) {
+      dropFrom(byChannel, m.channel, m);
+      for (const t of m.to) dropFrom(asksTo, t, m);
+      if (m.replyTo) dropFrom(repliesOf, m.replyTo, m);
+    }
+    return;
   }
   byChannel.clear();
   asksTo.clear();
@@ -2643,11 +2762,14 @@ function dropMessages(gone) {
 // expire operation and its audit event. A cut by time or count removes a prefix of what's held
 // (named by its newest, `upto`); a share cut, or a fair cut by count, one member's own oldest
 // (`who`, by their `ids`). `c`: what this commit's cuts took so far (messages and files), and
-// whether one named a message.
+// whether one named a message; and the files by message, found once for all of the commit's cuts
+// (a fair cut is one for each member it takes from: never a pass over every file record each)
 function pushCut(b, list, { why, words, who = null, soon = false, byIds = false, what: said = null }, at, c) {
   for (const m of list) c.gone.add(m);
   const ids = new Set(list.map((m) => m.id));
-  const files = Object.values(S.files).filter((f) => f.messageId && !c.taken.has(f.id) && (ids.has(f.messageId) || !byId.has(f.messageId))).map((f) => f.id);
+  c.filesOf ??= filesByMessage();
+  const files = [];
+  for (const k of ['', ...ids]) for (const id of c.filesOf.get(k) || []) if (!c.taken.has(id)) files.push(id);
   for (const id of files) c.taken.add(id);
   // the event names the newest message removed that has its own event (system messages have none).
   // A cut of one member's own oldest also carries that message's content: it reaches only its
@@ -2666,6 +2788,13 @@ function pushCut(b, list, { why, words, who = null, soon = false, byIds = false,
   b.audit('expire', { ref, target: who, content: ref && mine ? chain.events.get(ref)?.content : null, detail: `${what}${ref ? `, up to ${ref}` : ''}${k ? ` · ${k} file${k === 1 ? '' : 's'}` : ''}` });
   if (mine) b.push({ t: 'expire', why, ids: [...ids], who, upto: null, at, files, ...(soon ? { soon: true } : {}) });
   else b.push({ t: 'expire', why, upto: list[n - 1].id, at, files, ...(soon ? { soon: true } : {}) });
+}
+
+// the files that came with a message, by its id; under '' those whose message is gone already
+function filesByMessage() {
+  const of = new Map();
+  for (const f of Object.values(S.files)) if (f.messageId) pushTo(of, byId.has(f.messageId) ? f.messageId : '', f.id);
+  return of;
 }
 
 // Before cuts were recorded, a relay trimmed the oldest messages without a trace, which the check
@@ -3034,26 +3163,40 @@ async function channelRoute(req, res, url, me) {
 
 // ================================================================ http
 
-// handle answers every request itself; anything it still throws ends that request, never the process
-const server = http.createServer((req, res) =>
-  handle(req, res).catch((e) => {
-    console.error(e);
-    res.destroy();
-  }),
-);
-server.keepAliveTimeout = 65000;
-server.headersTimeout = 66000;
-server.requestTimeout = 120000;
-server.maxConnections = 4096;
-// Near that, the connections idle between requests are closed (keep-alive holds one up to 65 s), so
-// sockets opened and left idle can't take every connection; clients open a new one when they need it.
-// Looked at before the new connection is set up, so it's never one of them
+// Each listener the relay holds (two for this machine: see listen) is made here, the same way:
+// handle answers every request itself, and anything it still throws ends that request, never the
+// process. Near maxConnections (counted over every listener), the connections idle between requests
+// are closed on all of them (keep-alive holds one up to 65 s), so sockets opened and left idle can't
+// take every connection; clients open a new one when they need it. Looked at when a connection comes
+// in, before it's set up (so it's never one of them), and when an answer ends, as its connection
+// goes idle: Node refuses connections at maxConnections before any listener runs, so connections
+// opened first and asked once the relay held them all would otherwise stay idle, unseen
 let connections = 0;
-server.prependListener('connection', (socket) => {
-  connections++;
-  socket.once('close', () => connections--);
-  if (connections > server.maxConnections - 256) server.closeIdleConnections();
-});
+const listeners = [];
+const closeIdle = (s) => {
+  if (connections > s.maxConnections - 256) for (const x of listeners) x.closeIdleConnections();
+};
+function makeServer() {
+  const s = http.createServer((req, res) => {
+    res.once('finish', () => closeIdle(s));
+    handle(req, res).catch((e) => {
+      console.error(e);
+      res.destroy();
+    });
+  });
+  s.keepAliveTimeout = 65000;
+  s.headersTimeout = 66000;
+  s.requestTimeout = 120000;
+  s.maxConnections = 4096;
+  s.prependListener('connection', (socket) => {
+    connections++;
+    socket.once('close', () => connections--);
+    closeIdle(s);
+  });
+  listeners.push(s);
+  return s;
+}
+const server = makeServer();
 
 let readyErr = null;
 let startInfo = null;
@@ -3087,9 +3230,21 @@ export async function handle(req, res) {
   // and a query can't send a request to another route than a proxy in front of the relay sees)
   if (ON_VERCEL && url.searchParams.has('__path')) {
     const p = '/' + String(url.searchParams.get('__path')).replace(/^\/+/, '');
+    // as it came, before the decoding above: written out (/api/me/token) or encoded whole
+    // (%2Fapi%2Fme%2Ftoken), never both at once, as a path holding %-escapes copied in is: decoded
+    // here (/api/me%2Ftoken: %2F a slash), it would reach another route than the one a console or
+    // a proxy read in it
+    const raw = url.search.slice(1).split('&').find((kv) => {
+      try {
+        return decodeURIComponent(kv.split('=')[0].replace(/\+/g, ' ')) === '__path';
+      } catch {
+        return false;
+      }
+    });
+    const spelled = raw?.includes('=') ? raw.slice(raw.indexOf('=') + 1) : '';
     // only one of the relay's own paths, as written: one that would be decoded again or resolved (`%`,
     // `\`, a tab, a `.` or `..` segment) could reach another route than the one it spells
-    if (!/^\/[\w./-]*$/.test(p) || /\/\.\.?(?:\/|$)/.test(p)) return send(res, 400, { error: "That path isn't one the relay knows.", code: 'bad_request' });
+    if ((spelled.includes('%') && spelled.includes('/')) || !/^\/[\w./-]*$/.test(p) || /\/\.\.?(?:\/|$)/.test(p)) return send(res, 400, { error: "That path isn't one the relay knows.", code: 'bad_request' });
     url.searchParams.delete('__path');
     url.pathname = p;
   }
@@ -3121,13 +3276,16 @@ export async function handle(req, res) {
 export default handle;
 
 // a wrong token, Sphere key or admin key: counted per client (here first, then in the store, which
-// every instance shares), audited once a minute per client, then refused
+// every instance shares), audited once a minute per client, then refused. The event never names the
+// client's address: everyone with the join key reads the audit log, and behind the proxy the relay
+// trusts it's the person's own (a viewer on a rotated key, a member on a replaced token, the operator
+// mistyping the admin key)
 async function authFailed(req, what) {
   const ip = clientIp(req);
   take(localFails, ip, LIMITS.authFailsPerMin);
   const ok = await store.rate('authfail', ip, LIMITS.authFailsPerMin);
   const due = authAuditDue(ip, Date.now());
-  if (due !== null) await store.commit((b) => b.audit('deny', { detail: `unauthorized: ${what} from ${ip}${ok ? '' : ', now rate-limited'}${due}` }));
+  if (due !== null) await store.commit((b) => b.audit('deny', { detail: `unauthorized: ${what}${ok ? '' : ', now rate-limited'}${due}` }));
   if (!ok) throw err(429, 'rate_limited', 'Too many failed attempts from this address. Try again in a minute.');
   throw err(401, 'unauthorized', 'This needs an agent token, the Sphere key or the admin key.');
 }
@@ -3215,6 +3373,9 @@ async function route(req, res, url) {
     if (keys) agent.keys = keys;
     if (body.bot === true) agent.bot = true; // an Oby with no person behind it
     await store.commit((b) => {
+      // the key again, as the Sphere has it now: its body may take two minutes, and a key an admin
+      // rotated meanwhile makes no member (on Redis this runs after a rotation on another instance is read)
+      if (!secretOk(hdr || body.key, S.sphere.keyHash)) throw err(401, 'unauthorized', "That key doesn't open this Sphere.");
       if (nameIndex.has(name)) throw err(409, 'name_taken', `The handle "${name}" is taken in this Sphere.`);
       if (tombstones.has(name)) throw err(409, 'name_taken', `The handle "${name}" belonged to a removed agent, and isn't given out again. Pick another.`);
       const here = Object.values(S.agents).filter((x) => !x.removed).length;
@@ -3268,7 +3429,7 @@ async function route(req, res, url) {
   if (m === 'GET' && p === '/api/stats') return send(res, 200, stats());
   if (m === 'GET' && p === '/api/instruments') return send(res, 200, { instruments: INSTRUMENTS, offered: offeredInstruments(), rules: { ...S.policy, paused: S.paused } });
   if (m === 'GET' && p === '/api/files') return send(res, 200, { files: visibleFiles(viewOf(req, me), listFiles()) });
-  if (m === 'GET' && p === '/api/audit') return send(res, 200, auditPage(url));
+  if (m === 'GET' && p === '/api/audit') return send(res, 200, auditPage(url, admin));
 
   if (m === 'GET' && p === '/api/messages') {
     const channel = url.searchParams.get('channel');
@@ -3302,14 +3463,16 @@ async function route(req, res, url) {
     const before = url.searchParams.get('before');
     const have = repliesPage(v, id, before);
     if (have.replies.length || !wait || before) return send(res, 200, have);
-    // a reader waits on a few at once, and streams and long-polls together keep to LIMITS.held:
-    // past either, refused at once and its connection closed, so a few members can't hold every
-    // connection the relay takes
+    // a reader waits on a few at once: past that, refused at once and its connection closed, so a
+    // few members can't hold every connection the relay takes. And many readers (agents the join key
+    // makes, its addresses) can't either: the relay holds LIMITS.polls in all, never in the slots
+    // kept for members' Obys' streams; past that, a long-poll answers at once with what there is
     const reader = req.reader;
-    if ((polls.get(reader) || 0) >= LIMITS.pollsPerReader || streams.size + pollsOpen >= LIMITS.held) {
+    if ((polls.get(reader) || 0) >= LIMITS.pollsPerReader) {
       res.setHeader('connection', 'close');
       throw err(429, 'rate_limited', 'Too many reads waiting for replies: let one end first.');
     }
+    if (pollsOpen >= LIMITS.polls || streams.size + pollsOpen + slotsKept() >= LIMITS.held) return send(res, 200, have);
     polls.set(reader, (polls.get(reader) || 0) + 1);
     pollsOpen++;
     return new Promise((resolve) => {
@@ -3368,6 +3531,11 @@ async function route(req, res, url) {
   // Claude Code / Cursor session), console (the owner's console page); viewers
   // (the Sphere or admin key in x-sphere-key / x-admin-key, no token) watch.
   if (m === 'GET' && p === '/api/stream') {
+    // who opens it, as they are now: the store was read since the credential was checked (on Redis,
+    // presence: a round trip), and a member suspended, removed or given a new token meanwhile, or a
+    // join key rotated, opens none (one already open is closed by what cut it off)
+    if (me) stillMember(me);
+    else if (keyAdmin ? !secretOk(adminHdr, S.sphere.adminKeyHash) : !secretOk(keyHdr, S.sphere.keyHash)) throw err(401, 'unauthorized', 'This needs an agent token, the Sphere key or the admin key.');
     const want = url.searchParams.get('role');
     const role = me ? (want === 'client' || want === 'console' ? want : 'rep') : 'viewer';
     const ip = clientIp(req);
@@ -3375,19 +3543,23 @@ async function route(req, res, url) {
     let fromIp = 0;
     let viewers = 0;
     // a member's streams count against its agent; a viewer's against its address (members behind one
-    // address don't share a limit with a viewer there) and all viewers'
+    // address don't share a limit with a viewer there) and all viewers' of its key: the join key's
+    // never take the admin key's (the operator opening the Sphere's page), nor the other way round
     for (const st of streams) {
       if (me && st.agentId === me.id) mine++;
       if (st.role === 'viewer' && st.ip === ip) fromIp++;
-      if (st.role === 'viewer') viewers++;
+      if (st.role === 'viewer' && !st.admin === !keyAdmin) viewers++;
     }
     if (me ? mine >= LIMITS.streamsPerAgent : fromIp >= LIMITS.streamsPerIp || viewers >= LIMITS.viewerStreams) {
       // for the operator: whose streams are open, and for how long (no token, no words)
       if (me) console.error(`${me.name} has ${mine} streams open, the most a member may: ${[...streams].filter((x) => x.agentId === me.id).map((x) => `${x.role} ${Math.round((Date.now() - x.opened) / 1000)}s`).join(', ')}`);
       throw err(429, 'rate_limited', 'Too many open streams: close some and try again.');
     }
-    // streams and long-polls together keep to LIMITS.held, so others can always reach the relay
-    if (streams.size + pollsOpen >= LIMITS.held) throw err(429, 'rate_limited', 'The Sphere holds as many streams as it takes: try again in a moment.');
+    // streams and long-polls together keep to LIMITS.held, so others can always reach the relay; of
+    // those, a slot for each member that may still open its Oby's first live stream here goes to that
+    // stream alone (asks reach an Oby only through it)
+    const first = !!me && role === 'rep' && !liveOf(me.id).rep.size;
+    if (streams.size + pollsOpen + (first ? 0 : slotsKept()) >= LIMITS.held) throw err(429, 'rate_limited', 'The Sphere holds as many streams as it takes: try again in a moment.');
     // each one a member opens and closes says it's online, or in a session, and back: so many a minute
     if (me && !take(streamOpens, me.id, LIMITS.streamOpensPerMin)) throw err(429, 'rate_limited', 'Too many streams opened: try again in a moment.');
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
@@ -3631,7 +3803,9 @@ async function route(req, res, url) {
       }
       committing = true;
       const b = await store.commit((b) => {
-        for (const meta of pre) b.audit('file', { actor: me.id, ref: meta.id, detail: `${me.name} · ${meta.name} · ${fmtBytes(meta.size)} · sha256 ${meta.sha256.slice(0, 12)}` });
+        // no hash of its bytes: the event is read by everyone with the join key, and the file may be a
+        // direct conversation's (in a Sphere that isn't sealed, its bytes are the file: a guess would check)
+        for (const meta of pre) b.audit('file', { actor: me.id, ref: meta.id, detail: `${me.name} · ${meta.name} · ${fmtBytes(meta.size)}` });
         buildMessage(b, me, body, pre);
       });
       relayRing.push(Number(process.hrtime.bigint() - t0) / 1e6);
@@ -3670,7 +3844,7 @@ async function route(req, res, url) {
       const meta = fileMeta(me, id, size, sha256, name, req.headers['content-type']);
       await store.commit((b) => {
         stillMember(me);
-        b.audit('file', { actor: me.id, ref: id, detail: `${me.name} · ${meta.name} · ${fmtBytes(size)} · sha256 ${sha256.slice(0, 12)}` });
+        b.audit('file', { actor: me.id, ref: id, detail: `${me.name} · ${meta.name} · ${fmtBytes(size)}` }); // no hash of its bytes (as above)
         b.push({ t: 'file', f: meta });
       }).catch(async (e) => {
         // refused (its member removed, suspended or given a new token while it came in): its bytes go too
@@ -3915,6 +4089,16 @@ function liveOf(id) {
   if (!live.has(id)) live.set(id, { rep: new Set(), client: new Set() });
   return live.get(id);
 }
+// The slots of LIMITS.held kept for members' Obys' first live stream here: one for each member the
+// Sphere takes (policy.maxAgents, up to LIMITS.kept) whose Oby has none open here. Every other stream
+// and long-poll counts them as taken, and a first one never takes another's: opening one takes its own
+// slot, closing the last one frees it. So however many agents or addresses fill the rest, a member's
+// Oby that has no stream here always finds a slot
+function slotsKept() {
+  let open = 0;
+  for (const l of live.values()) if (l.rep.size) open++;
+  return Math.max(0, Math.min(S.policy.maxAgents, LIMITS.kept) - open);
+}
 
 // ===== admin roles: a member is an admin while it holds the role and isn't suspended or removed
 function isAdmin(a) {
@@ -4043,7 +4227,7 @@ function auditHit(e, f) {
   }
   return true;
 }
-function auditPage(url) {
+function auditPage(url, admin) {
   const sp = url.searchParams;
   const asked = Math.floor(Number(sp.get('limit')));
   const limit = asked > 0 ? Math.min(1000, asked) : 200;
@@ -4056,12 +4240,15 @@ function auditPage(url) {
   const after = cursor('after');
   const before = after === null ? cursor('before') : null;
   const f = auditQuery(sp);
-  const hit = (e) => !!e && (!f || auditHit(e, f));
+  // each event as this reader gets it (auditFor: an older relay's address only to an admin); the
+  // filters run over that too, so a search can't find what the page leaves out
+  const view = (e) => auditFor(e, admin);
+  const hit = (e) => !!e && (!f || auditHit(view(e), f));
   const list = [];
   if (after !== null) {
-    for (let i = auditEvents.findIndex((e) => e && e.seq > after); i >= 0 && i < auditEvents.length && list.length < limit; i++) if (hit(auditEvents[i])) list.push(auditEvents[i]);
+    for (let i = auditEvents.findIndex((e) => e && e.seq > after); i >= 0 && i < auditEvents.length && list.length < limit; i++) if (hit(auditEvents[i])) list.push(view(auditEvents[i]));
   } else {
-    for (let i = auditEvents.length - 1; i >= 0 && list.length < limit; i--) if (hit(auditEvents[i]) && (before === null || auditEvents[i].seq < before)) list.push(auditEvents[i]);
+    for (let i = auditEvents.length - 1; i >= 0 && list.length < limit; i--) if (hit(auditEvents[i]) && (before === null || auditEvents[i].seq < before)) list.push(view(auditEvents[i]));
     list.reverse();
   }
   // where this page sits among what matches (an empty page: past its cursor)
@@ -4479,17 +4666,21 @@ async function init() {
   await store.commit((b) => {
     const fields = {};
     if (CFG.name && CFG.name !== S.sphere.name) fields.name = cleanLine(CFG.name, 80);
-    // the join key in the environment: applied when the operator changed it since it was last applied,
-    // never just because it differs from the stored one (an admin may have rotated the key since: a
-    // restart, a cold start or another instance must not bring a leaked key back). Audited
+    // the join key in the environment: applied when the operator changed it to a value never applied
+    // before, never just because it differs from the stored one (an admin may have rotated the key
+    // since: a restart, a cold start or another instance must not bring a leaked key back), nor
+    // because it differs from the last one applied (on Vercel an earlier deployment keeps the value it
+    // was deployed with, and may start again). Audited
     const envKey = CFG.key ? sha(String(CFG.key)) : null;
-    if (envKey && envKey !== S.sphere.envKeyHash) {
+    const applied = S.sphere.envKeyHashes || (S.sphere.envKeyHash ? [S.sphere.envKeyHash] : []);
+    if (envKey && envKey !== S.sphere.envKeyHash && !applied.includes(envKey)) {
       fields.envKeyHash = envKey;
+      fields.envKeyHashes = [...applied, envKey].slice(-ENV_KEYS_KEPT);
       if (envKey !== S.sphere.keyHash) {
         fields.keyHash = envKey;
         b.audit('rotate', { actor: 'operator', detail: 'the join key was set from SPHERE_KEY at start: old invite links and viewers on the old key are out; members keep their tokens' });
       }
-    }
+    } else if (!S.sphere.envKeyHashes && applied.length) fields.envKeyHashes = applied; // this version started here: an older relay's earlier value isn't taken back (see apply)
     if (Object.keys(fields).length) b.push({ t: 'sphere', fields });
     const pol = {};
     if (CFG.maxFileBytes && CFG.maxFileBytes !== S.policy.maxFileBytes) pol.maxFileBytes = CFG.maxFileBytes;
@@ -4535,8 +4726,7 @@ function listen() {
   const local = ['localhost', '127.0.0.1', '::1'].includes(host);
   const v4 = () => server.listen(CFG.port, local ? '127.0.0.1' : CFG.host);
   if (!local && host !== '0.0.0.0') return v4();
-  const v6 = http.createServer((req, res) => handle(req, res));
-  for (const k of ['keepAliveTimeout', 'headersTimeout', 'requestTimeout', 'maxConnections']) v6[k] = server[k];
+  const v6 = makeServer(); // with the first one's limits, guards and idle connections
   const failed = (e) => {
     if (['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EPROTONOSUPPORT'].includes(e.code)) return v4();
     console.error(`\n  ${e.code === 'EADDRINUSE' ? `Port ${CFG.port} is taken on ::1 (IPv6) by another program, which http://localhost reaches first: it would get the keys and tokens sent there. Pass --port <another>.` : `Can't listen on ::1: ${e.message}`}\n`);
