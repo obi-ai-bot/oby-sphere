@@ -1657,6 +1657,7 @@ async function localApi(req, res, url, p) {
     }
     if (route.startsWith('/local/notif')) return await notifyLocalApi(m, route, url, res, p, json);
     if (route === '/local/held') return await heldLocalApi(m, res, p, json); // asks held while a runtime can't answer
+    if (route === '/local/compare' || route.startsWith('/local/compare/')) return await compareLocalApi(m, route, res, p, json); // Ask several (#140)
     if (route === '/local/away') return await awayLocalApi(m, res, p, json);
     if (route === '/local/security' && m === 'GET') return sendJson(res, 200, await securityReport(p, { scan: url.searchParams.get('scan') !== '0' }));
     if (route === '/local/lockdown' && m === 'POST') {
@@ -8297,6 +8298,106 @@ async function compareCmd() {
   const c = await compareRun(api, p, { agents, message, ...(instrument ? { instrument, input: typeof opt.input === 'string' ? opt.input : {} } : {}), wait_seconds: Number(opt.wait) || COMPARE_WAIT }, tty ? (m) => log(dim(`  ${m}`)) : null);
   if (opt.json) console.log(JSON.stringify(c, (k, v) => (typeof v === 'string' ? printable(v) : v), 2));
   else out(compareWords(c));
+}
+
+// ---- the console's Ask several (#140). POST /local/compare checks and sends the asks as
+// sphere_compare does, from your Oby (sealed here when the Sphere seals), and answers at once: the
+// page follows the answers as they come. A record is kept in compare/ in your profile (0600): its id,
+// when, who was asked and the asks' ids, never the words, which stay in the asks themselves. GET
+// /local/compare lists the records; GET /local/compare/<id> is the comparison as it is now, each
+// answer opened on this machine, as sphere_compare gives it (verdicts, findings by place, models).
+// The relay is told nothing more: to it these are two or three asks, as from sphere_compare.
+const COMPARE_KEEP = 50; // the newest records; older ones are removed
+const COMPARE_ID = /^c_[A-Za-z0-9_-]{10,32}$/;
+function compareDir(p) {
+  return path.join(p.dir, 'compare');
+}
+function readCompare(p, id) {
+  if (!COMPARE_ID.test(String(id))) return null;
+  const r = readJsonFile(path.join(compareDir(p), `${id}.json`), null);
+  const ok = isMap(r) && r.id === id && Number.isFinite(r.at) && Array.isArray(r.asks) && r.asks.length >= 1 && r.asks.length <= COMPARE_MAX && r.asks.every((x) => isMap(x) && ID.a.test(String(x.agent)) && (x.ask === null || ID.m.test(String(x.ask))));
+  return ok ? r : null;
+}
+function compareRecords(p) {
+  let names = [];
+  try {
+    names = fs.readdirSync(compareDir(p));
+  } catch {
+    return [];
+  }
+  return names
+    .map((n) => /^(c_[A-Za-z0-9_-]{10,32})\.json$/.exec(n)?.[1])
+    .filter(Boolean)
+    .map((id) => readCompare(p, id))
+    .filter(Boolean)
+    .sort((a, b) => b.at - a.at);
+}
+// what was asked, from the first ask that went: yours, opened here, without the [compare] line and the note
+function compareQuestion(p, message, here) {
+  if (!validMessage(message) || message.from !== p.agent.id) return null;
+  const o = openFor(p, message, here);
+  if (!o.readable || (o.sealed && !o.verified) || (!o.sealed && plainInSealed(p, message))) return null;
+  const text = compareOf(o.text).text;
+  const use = parseUse(text);
+  if (use) return use.bad ? null : { instrument: use.name, input: use.input };
+  return { message: text.replace(/\n\n(?:Name each finding on a line of its own|End your answer with one last line on its own)[^\n]*$/, '') };
+}
+async function compareLocalApi(m, route, res, p, json) {
+  const api = client(p, 'sphere_compare');
+  if (route === '/local/compare' && m === 'POST') {
+    const b = await json();
+    let c;
+    try {
+      c = await compareTargets(api, p, { agents: b.agents, message: b.message, instrument: b.instrument, input: b.input });
+    } catch (e) {
+      return sendJson(res, 400, { error: printable(e.message) });
+    }
+    await ensurePublished(client(p), p).catch(() => {});
+    const asks = await compareSend(api, p, c); // throws when none went
+    const rec = {
+      id: `c_${randomBytes(12).toString('base64url')}`,
+      at: Date.now(),
+      instrument: c.instrument || null,
+      sealed: !!(c.sealed || asks.some((x) => x.msg?.sealed)),
+      asks: asks.map((x) => ({ agent: x.target.id, ask: x.msg?.id || null, ...(x.msg ? {} : { error: cleanLine(x.error, 300) }) })),
+    };
+    writeSecret(path.join(compareDir(p), `${rec.id}.json`), rec);
+    for (const old of compareRecords(p).slice(COMPARE_KEEP)) fs.rmSync(path.join(compareDir(p), `${old.id}.json`), { force: true });
+    return sendJson(res, 200, { id: rec.id, asks: asks.map((x) => ({ agent: slug(x.target.name), ask: x.msg?.id || null })) });
+  }
+  if (route === '/local/compare' && m === 'GET') {
+    const here = await api.get('/api/agents').then((r) => (r.agents || []).filter(validAgent), () => []);
+    const handle = (id) => {
+      const a = here.find((x) => x.id === id);
+      return a ? slug(a.name) : null;
+    };
+    return sendJson(res, 200, { comparisons: compareRecords(p).map((r) => ({ id: r.id, at: r.at, instrument: r.instrument || null, asks: r.asks.map((x) => ({ agent: handle(x.agent), ask: x.ask })) })) });
+  }
+  const one = /^\/local\/compare\/([^/]+)$/.exec(route);
+  if (one && m === 'GET') {
+    const r = readCompare(p, one[1]);
+    if (!r) return sendJson(res, 404, { error: 'There is no such comparison on this machine.', code: 'not_found' });
+    const { agents } = await api.get('/api/agents');
+    const here = (agents || []).filter(validAgent);
+    let question = null;
+    const asks = await Promise.all(
+      r.asks.map(async (x) => {
+        const target = here.find((a) => a.id === x.agent) || { id: x.agent, name: 'unknown', owner: '', removed: true };
+        if (!x.ask) return { target, error: x.error || 'not sent' };
+        const got = await api.get(`/api/messages/${x.ask}`).catch(() => null);
+        const msg = validMessage(got?.message) && got.message.id === x.ask ? got.message : { id: x.ask };
+        question ||= compareQuestion(p, msg, here);
+        const y = { target, msg };
+        const g = compareReplyOf(p, got?.replies, msg, target, here, sealPinned(p) || r.sealed || !!msg.sealed, new Set());
+        if (g.r) y.got = g;
+        else if (g.doubt) y.doubt = g.doubt;
+        return y;
+      }),
+    );
+    const c = await compareOutcome(api, p, { asks, here, sealed: r.sealed, waitS: null, instrument: r.instrument || null });
+    return sendJson(res, 200, { id: r.id, at: r.at, question, ...c, modelWords: modelWords(c.models) });
+  }
+  return sendJson(res, 405, { error: 'GET /local/compare, GET /local/compare/<id>, or POST /local/compare.', code: 'bad_request' });
 }
 
 // ================================================================ sending and opening

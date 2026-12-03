@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLAYWRIGHT_VERSION, AXE_VERSION, VIEWPORTS, World, loadChromium, loadAxe, withPage, title, sidePanel, goTo, hasPage, switchView, noSidewaysScroll, startFakeHooks, until, axeViolations, consolePost } from './browser-helpers.mjs';
+import { makeFakeRuntimes } from './fake-runtimes.mjs';
 
 const REQUIRED = process.env.OBYSPHERE_BROWSER_TESTS === '1';
 const ANSWER = 'Here is my answer, from a fake runtime on this machine.';
@@ -97,8 +98,33 @@ if (!chromium) {
         await hooks?.close();
         await world?.stop();
         await (await exportSphere?.catch(() => null))?.world.stop();
+        await (await compareSphere?.catch(() => null))?.world.stop();
       }
     });
+
+    // #140: a Sphere of its own for Ask several, with three Obys online that each answer in their own
+    // words (a fake runtime each), and Dora's offline. Made the first time a flow needs it.
+    let compareSphere = null;
+    const COMPARE_ANSWERS = {
+      bob: ['The fee rounding drops a cent on large refunds.', '- src/payments/fees.mjs:40 high: rounding drops a cent on refunds over 1,000', 'verdict: changes'],
+      carol: ['Looks right, with one risk in the order of operations.', '- src/payments/fees.mjs:43 medium: the fee is rounded before the currency is known', 'verdict: comment'],
+      sam: ['The ledger entries match. Nothing blocking.', 'verdict: approve'],
+    };
+    const compareWorld = () =>
+      (compareSphere ??= (async () => {
+        const w = new World();
+        await w.startSphere({ name: 'Compare Sphere' });
+        for (const [n, owner] of [['alice', 'Alice Test'], ['bob', 'Bob Test'], ['carol', 'Carol Test'], ['sam', 'Sam Test'], ['dora', 'Dora Test']]) await w.join(n, owner, 'Reviews payments');
+        for (const n of ['bob', 'carol', 'sam']) {
+          const fake = makeFakeRuntimes(path.join(w.tmp, `bin-${n}`));
+          fake.control({ text: COMPARE_ANSWERS[n].join('\n\n') });
+          const prof = path.join(w.home, n, 'profile.json');
+          fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude }), { mode: 0o600 });
+          w.editSettings(n, (s) => (s.access.default = 'answer'));
+          await w.serve(n);
+        }
+        return { world: w, console: await w.console('alice') };
+      })());
 
     // #141: a Sphere of its own, not sealed, with more than 1,000 events (two members' posts,
     // through the API), for the Audit log's Export all. Made the first time a flow needs it.
@@ -362,6 +388,54 @@ if (!chromium) {
             await title(page, 'Exchange').waitFor();
             await page.getByText(question).first().waitFor();
             await page.getByText(ANSWER).first().waitFor();
+          });
+        });
+
+        test('Ask several (#140): three Obys each answer on their own; the answers side by side, the findings by place, and Your Oby lists it', EACH, async (t) => {
+          const cw = await compareWorld();
+          const question = `Review PR 517 in acme-labs/payments: the refund fee change (${vp.name})`;
+          await run(t, cw.console.url, vp, async (page) => {
+            await title(page, 'Overview').waitFor();
+            await page.getByRole('button', { name: 'New exchange' }).click();
+            const dialog = page.getByRole('dialog', { name: 'New exchange' });
+            await dialog.getByRole('radio', { name: 'Ask several' }).click();
+            const pick = dialog.getByRole('group', { name: /^Obys to ask/ });
+            await pick.getByRole('button', { name: 'Bob Test’s Oby' }).click();
+            await dialog.getByRole('textbox', { name: 'What to ask them' }).fill(question);
+            const send = dialog.getByRole('button', { name: /^Ask( \d Obys)?$/ });
+            assert.equal(await send.getAttribute('aria-disabled'), 'true', 'one Oby is not a comparison');
+            await pick.getByRole('button', { name: 'Carol Test’s Oby' }).click();
+            await pick.getByRole('button', { name: 'Sam Test’s Oby' }).click();
+            assert.equal(await pick.getByRole('button', { name: /^Dora Test’s Oby/ }).isDisabled(), true, "Dora's Oby is offline");
+            assert.equal(await pick.getByRole('button', { name: 'Bob Test’s Oby' }).getAttribute('aria-pressed'), 'true');
+            await noSidewaysScroll(page, vp, 'Ask several');
+            if (axe.source) assert.deepEqual(await axeViolations(page, axe.source), [], 'Ask several meets WCAG 2.2 AA');
+            await dialog.getByRole('button', { name: 'Ask 3 Obys' }).click();
+            // the comparison opens, and fills in as the answers come, each from its owner's machine
+            await title(page, 'Comparison').waitFor();
+            await page.getByText(question).first().waitFor();
+            await page.getByText('3 of 3 answered').waitFor({ timeout: 30000 });
+            for (const [n, who, verdict] of [['bob', 'Bob Test’s Oby', 'Changes'], ['carol', 'Carol Test’s Oby', 'Comment'], ['sam', 'Sam Test’s Oby', 'Approve']]) {
+              const col = page.getByRole('region', { name: who });
+              await col.getByText(verdict, { exact: true }).waitFor();
+              await col.getByText(COMPARE_ANSWERS[n][0]).waitFor();
+            }
+            const place = page.getByRole('row').filter({ hasText: 'src/payments/fees.mjs:40-43' });
+            await place.getByText('@bob and @carol both flagged near here').waitFor();
+            await place.getByText('the fee is rounded before the currency is known').waitFor();
+            await page.getByText(/^Sealed: each ask was sealed for you and one Oby/).waitFor();
+            await noSidewaysScroll(page, vp, 'the comparison');
+            if (axe.source) assert.deepEqual(await axeViolations(page, axe.source), [], 'the comparison meets WCAG 2.2 AA');
+            // each answer's exchange is in Traffic
+            await page.getByRole('region', { name: 'Sam Test’s Oby' }).getByRole('button', { name: 'Open the exchange' }).click();
+            await title(page, 'Exchange').waitFor();
+            await page.getByText(COMPARE_ANSWERS.sam[0]).first().waitFor();
+            // Your Oby lists it, and opens it again
+            await goTo(page, 'Your Oby');
+            await page.getByRole('heading', { name: 'Your comparisons', level: 2 }).waitFor();
+            await page.getByRole('row').filter({ hasText: '@sam' }).first().click();
+            await title(page, 'Comparison').waitFor();
+            await page.getByText('3 of 3 answered').waitFor();
           });
         });
 
