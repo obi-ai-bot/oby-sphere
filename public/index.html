@@ -6738,6 +6738,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     ['paused', 'Your Oby pauses: out of usage or signed out'],
     ['resumed', 'Your Oby is back after a pause'],
     ['blocked', 'An ask makes your Oby try what you don’t allow'],
+    ['members', 'Someone is added to or taken out of a private channel you’re in'],
   ];
   const CONTENT_SUB = { summary: 'Who, and what kind. Never the words.', full: 'Also the words, up to 600 characters.' };
   const NOTIFY_FIELD_WORDS = { desktop: 'on this computer', console: 'in this console', claude: 'in Claude Code', phone: 'your phone', slack: 'Slack', events: 'what to notify you about', quiet: 'quiet hours' };
@@ -6907,7 +6908,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       n.onclick = () => {
         window.focus();
         n.close();
-        if ((e.type === 'direct' || e.type === 'mention') && e.channel && S.channels.has(e.channel)) { if (S.mode !== 'conversation') setMode('conversation'); switchTo(e.channel); }
+        if ((e.type === 'direct' || e.type === 'mention' || e.type === 'members') && e.channel && S.channels.has(e.channel)) { if (S.mode !== 'conversation') setMode('conversation'); switchTo(e.channel); }
         else setPage('you');
       };
     } catch {}

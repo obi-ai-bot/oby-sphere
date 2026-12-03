@@ -11087,10 +11087,10 @@ async function deleteCmd() {
 // instead of acting. The console and Claude Code still record here, and a Slack or phone
 // address on this machine (localhost) is still called, so a test can read what it gets.
 
-const NOTIFY_EVENTS = ['waiting', 'asked', 'direct', 'mention', 'answered', 'failed', 'paused', 'resumed', 'blocked'];
+const NOTIFY_EVENTS = ['waiting', 'asked', 'direct', 'mention', 'answered', 'failed', 'paused', 'resumed', 'blocked', 'members'];
 const NOTIFY_WAYS = ['desktop', 'console', 'claude', 'phone', 'slack'];
 const NOTIFY_WAY_LABEL = { desktop: 'Desktop', console: 'Console', claude: 'Claude Code', phone: 'Phone', slack: 'Slack' };
-const NOTIFY_EVENT_WORDS = { waiting: 'what waits for you', asked: 'asks to your Oby', direct: 'direct messages', mention: 'mentions', answered: 'answers to your asks', failed: "asks your Oby couldn't answer", paused: 'your Oby pausing (out of usage, signed out)', resumed: 'your Oby back after a pause', blocked: "asks that make your Oby try what you don't allow" };
+const NOTIFY_EVENT_WORDS = { waiting: 'what waits for you', asked: 'asks to your Oby', direct: 'direct messages', mention: 'mentions', answered: 'answers to your asks', failed: "asks your Oby couldn't answer", paused: 'your Oby pausing (out of usage, signed out)', resumed: 'your Oby back after a pause', blocked: "asks that make your Oby try what you don't allow", members: "who is in your private channels" };
 const NOTIFY_LOG = process.env.OBYSPHERE_NOTIFY_LOG ? path.resolve(process.env.OBYSPHERE_NOTIFY_LOG) : null;
 // under `node --test` without a log, nothing reaches the desktop or another host
 const NOTIFY_DRY = !NOTIFY_LOG && !!process.env.NODE_TEST_CONTEXT;
@@ -11110,6 +11110,7 @@ const NOTIFY_TITLE = {
   paused: () => "Your Oby paused: its runtime can't answer for now",
   resumed: () => 'Your Oby is back after a pause',
   blocked: (e) => `${e.from ? `@${e.from}'s ask` : 'An ask'} made your Oby try what you don't allow`,
+  members: (e) => `Who is in #${e.channel} changed`,
 };
 const NOTIFY_MANY = {
   waiting: (n) => `${n} asks wait for you`,
@@ -11121,6 +11122,7 @@ const NOTIFY_MANY = {
   paused: (n) => `${n} runtimes paused`,
   resumed: (n) => `${n} runtimes are back`,
   blocked: (n) => `${n} asks made your Oby try what you don't allow`,
+  members: (n) => `${n} changes to who is in your private channels`,
 };
 
 function notifyDefaults() {
@@ -11347,7 +11349,7 @@ function notifyNote(group) {
 
 // where a notification leads (a click on the desktop, the link in Slack): the console's page for
 // it. What waits for you: Your Oby. One ask, answer or failure: its exchange; several: Traffic.
-// A direct message or a mention: its conversation.
+// A direct message, a mention or who is in a private channel: its conversation.
 function notifyLink(base, note) {
   const t = note?.type;
   const ask = ['asked', 'failed', 'answered'].includes(t);
@@ -11355,7 +11357,7 @@ function notifyLink(base, note) {
   if (t === 'waiting' || t === 'blocked') hash = 'page=you';
   else if (ask && note.count === 1 && ID.m.test(String(note.ask || ''))) hash = `page=exchange:${note.ask}`;
   else if (ask) hash = 'page=traffic';
-  else if ((t === 'direct' || t === 'mention') && /^[a-z0-9-]{1,32}$/.test(String(note.channel || ''))) hash = `mode=conversation&c=${note.channel}`;
+  else if ((t === 'direct' || t === 'mention' || t === 'members') && /^[a-z0-9-]{1,32}$/.test(String(note.channel || ''))) hash = `mode=conversation&c=${note.channel}`;
   return hash ? `${base}#${hash}` : base;
 }
 
@@ -12226,7 +12228,9 @@ function notifyConsoleUrl(p, url) {
 const noticed = { mine: new Map(), channels: new Map(), channelsAt: 0, channelsP: null, agents: new Map(), agentsAt: 0, agentsP: null };
 async function noticeMessage(p, m) {
   try {
-    if (!validMessage(m) || !m.from || m.kind === 'system') return;
+    if (!validMessage(m)) return;
+    if (m.kind === 'system') return void (await noticeMembers(p, m));
+    if (!m.from) return;
     const me = p.agent.id;
     if (m.from === me) {
       if (m.kind === 'ask' && !m.cause && !m.depth) noticed.mine.set(m.id, true);
@@ -12261,6 +12265,25 @@ async function noticeMessage(p, m) {
     const title = type !== 'answered' ? null : said.lapsed ? `@${from}'s owner didn't answer in time` : said.declined ? `@${from} declined your ask` : said.error ? `@${from} couldn't answer your ask` : null;
     notifyOwner(p, { type, from, channel: m.channel, body: o.text, ref: m.id, sure, ...(type === 'answered' ? { ask: m.replyTo } : {}), ...(title ? { title } : {}) });
   } catch {}
+}
+// Who is in a private channel you're in changed (#207): an admin adding itself too, after which your
+// Oby seals for it. The relay says so in the channel, from no one ("**bob** added **carol** and
+// **dave**.", "The Sphere's operator took **carol** out.", "**carol** left."), and only a line made
+// of handles and those words is told, as it is. What you changed yourself isn't. Plain in a sealed
+// Sphere too: who is in a channel is the relay's to say either way.
+function membersLine(text) {
+  const t = typeof text === 'string' && text.length <= 20000 ? text : '';
+  if (!/^(?:\*\*[a-z0-9-]{1,64}\*\*|The Sphere's operator) (?:added|took|left)/.test(t) || !t.endsWith('.')) return null;
+  const rest = t.replace(/^The Sphere's operator /, ' ').replace(/\*\*[a-z0-9-]{1,64}\*\*/g, ' ').replace(/\b(?:added|took|out|left|and)\b/g, ' ');
+  return /^[ ,.]*$/.test(rest) ? t.replace(/\*\*/g, '') : null;
+}
+async function noticeMembers(p, m) {
+  const said = membersLine(m.text);
+  if (!said || m.from !== null || said.startsWith(`${p.agent.name} `)) return;
+  noticed.channels.delete(m.channel); // who is in it now
+  const ch = await channelOf(client(p), m.channel);
+  if (ch?.kind !== 'private' || !ch.members.includes(p.agent.id)) return;
+  notifyOwner(p, { type: 'members', channel: m.channel, title: `#${slug(m.channel)}: ${said}`, body: said, ref: m.id });
 }
 async function myAsk(api, p, id) {
   if (noticed.mine.has(id)) return noticed.mine.get(id);
