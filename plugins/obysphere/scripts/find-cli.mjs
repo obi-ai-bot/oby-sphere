@@ -8,13 +8,19 @@
 // installer's). Otherwise opening a project would run its own rep.mjs as you, with your token.
 //
 // No dependencies, and nothing newer than Node 18, so on an older Node it can still
-// say "Obysphere needs Node 22".
+// say "Obysphere needs Node 24.22 or newer".
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const NODE_MIN = 22;
+// the Node the CLI needs: 24.22 or newer on the 24 line, 26.10 or newer on 26, or any from 27, for
+// the post-quantum cryptography a Sphere seals and signs with
+export const NODE_NEEDS = 'Node 24.22 or newer, or 26.10 or newer';
+export const nodeOk = (version = process.versions.node) => {
+  const [major, minor] = String(version).replace(/^v/, '').split('.').map((n) => Number(n) || 0);
+  return major >= 27 || (major === 26 && minor >= 10) || (major === 24 && minor >= 22);
+};
 const isFile = (p) => {
   try {
     return fs.statSync(p).isFile();
@@ -29,8 +35,6 @@ const realpath = (p) => {
     return p;
   }
 };
-
-export const nodeMajor = () => Number(String(process.versions.node).split('.')[0]) || 0;
 
 // The variables the plugin reads, each by name. It never reads, copies or passes on the whole
 // environment: the plugin directory reads that as a credential that could leave the machine.

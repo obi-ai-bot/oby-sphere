@@ -50,8 +50,9 @@ if (!chromium) {
   test('a run that filters out the browser tests ends on its own', { timeout: 60000 }, async () => {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT; // a run of its own, not a child of this one
-    // the file itself, not under `node --test`, so the kill below reaches it (and its Chromium)
-    const child = spawn(process.execPath, ['--test-name-pattern', `^${VERSION_TEST}$`, fileURLToPath(import.meta.url)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    // the file itself, not under `node --test`, so the kill below reaches it (and its Chromium); in
+    // TAP, which Node 24 and later no longer print by default when the output isn't a terminal
+    const child = spawn(process.execPath, ['--test-reporter', 'tap', '--test-name-pattern', `^${VERSION_TEST}$`, fileURLToPath(import.meta.url)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));

@@ -504,14 +504,16 @@ describe('update and install.sh, from a fake GitHub', () => {
       gh.main = apps.main;
     }
 
-    // Node older than 22: said plainly
-    const old = tmp('install-old-node');
-    fs.mkdirSync(path.join(old, 'fakebin'));
-    fs.writeFileSync(path.join(old, 'fakebin', 'node'), '#!/bin/sh\necho v18.19.0\n', { mode: 0o755 });
-    const r18 = await sh([], { ...shEnv(old), PATH: `${path.join(old, 'fakebin')}:/usr/bin:/bin` });
-    assert.equal(r18.code, 1);
-    assert.match(r18.stderr, /needs Node 22 or later; this computer has v18\.19\.0/);
-    assert.ok(!fs.existsSync(path.join(old, '.local')));
+    // a Node without post-quantum cryptography (#252): said plainly, by major and minor
+    for (const v of ['v18.19.0', 'v22.23.1', 'v24.21.0', 'v25.9.0', 'v26.9.0']) {
+      const old = tmp(`install-old-node-${v}`);
+      fs.mkdirSync(path.join(old, 'fakebin'));
+      fs.writeFileSync(path.join(old, 'fakebin', 'node'), `#!/bin/sh\necho ${v}\n`, { mode: 0o755 });
+      const r = await sh([], { ...shEnv(old), PATH: `${path.join(old, 'fakebin')}:/usr/bin:/bin` });
+      assert.equal(r.code, 1, v);
+      assert.match(r.stderr, new RegExp(`needs Node 24\\.22 or later, or 26\\.10 or later; this computer has ${v.replace(/\./g, '\\.')}`));
+      assert.ok(!fs.existsSync(path.join(old, '.local')), v);
+    }
   });
 });
 

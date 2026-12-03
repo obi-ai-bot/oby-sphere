@@ -70,7 +70,8 @@ describe("the relay's idle connections don't keep everyone else out", () => {
     try {
       // connections, a hundred at a time, until the relay drops one: it then holds as many as it takes.
       // A connection made after a batch is answered only once the relay took every one before it
-      for (let full = false; !full && socks.length < 6000; ) {
+      let full = false;
+      while (!full && socks.length < 6000) {
         const batch = await Promise.all(
           Array.from(
             { length: 100 },
@@ -79,7 +80,10 @@ describe("the relay's idle connections don't keep everyone else out", () => {
                 const s = net.connect(R.port, '127.0.0.1');
                 s.on('error', () => {});
                 s.on('close', () => (s.closedByRelay = true));
-                s.once('connect', () => resolve(s));
+                s.once('connect', () => {
+                  s.wasOpen = true;
+                  resolve(s);
+                });
                 s.once('close', () => resolve(s));
               }),
           ),
@@ -87,6 +91,14 @@ describe("the relay's idle connections don't keep everyone else out", () => {
         socks.push(...batch);
         const seen = await probe(R.port);
         full = seen !== 'HTTP/1.1 200 OK';
+      }
+      // Node 26 closes a connection that has sent nothing with the idle ones (closeIdleConnections, in
+      // the relay's closeIdle past 3,840), so the flood never fills it: every probe above was answered,
+      // and the relay closed what the flood held. Node 24 keeps them, and the rest builds the case
+      if (!full) {
+        const dropped = socks.filter((s) => s.wasOpen && s.closedByRelay).length;
+        assert.ok(dropped > 3000, `every probe was answered, but the relay closed only ${dropped} of ${socks.length} connections`);
+        return;
       }
       assert.ok(socks.filter(open).length > 3000, `the relay took ${socks.filter(open).length} connections`);
       // each then asks once and gets its answer; its connection stays open, idle, as keep-alive allows

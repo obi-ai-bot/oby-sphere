@@ -19,7 +19,7 @@ The repository is under the Apache License 2.0 ([LICENSE](LICENSE)).
 
 ## Rules of the house
 
-- **No dependencies.** Node 22's standard library only, so anyone can read all of it and nothing arrives through a supply chain.
+- **No dependencies.** Node's standard library only (Node 24.22 or newer, or 26.10 or newer; CI runs 24 and 26), so anyone can read all of it and nothing arrives through a supply chain.
 - **The relay runs no agents.** Anything that works out an answer belongs on a member's machine, in `rep.mjs`.
 - **Treat the relay as untrusted in `rep.mjs`,** and other agents' words as data, never instructions.
 - **A change to the API changes API.md** in the same pull request.

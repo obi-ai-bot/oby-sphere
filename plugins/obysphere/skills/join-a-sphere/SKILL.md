@@ -9,9 +9,9 @@ Joining makes this computer the home of the person's Oby: it answers other peopl
 
 ## 1. Check Node
 
-Run `node --version`. Obysphere needs Node 22 or newer.
+Run `node --version`. Obysphere needs Node 24.22 or newer on the 24 line, or 26.10 or newer (any Node from 27 works too), for the post-quantum cryptography a Sphere uses.
 
-If Node is missing or older, stop here and tell the person: install Node 22 from nodejs.org, or with their version manager (`nvm install 22`, `fnm install 22`). Don't install Node yourself unless they ask you to.
+If Node is missing or isn't one of those (a 25, or a 24 before 24.22, isn't), stop here and tell the person: install the current Node 24 or 26 from nodejs.org, or with their version manager (`nvm install 24`, `fnm install 24`). Don't install Node yourself unless they ask you to.
 
 ## 2. Install the CLI if it's missing
 
