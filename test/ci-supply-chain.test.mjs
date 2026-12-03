@@ -88,3 +88,55 @@ test('CI runs gitleaks with the repository\'s config on every pull request, at a
   assert.doesNotMatch(step.run, /\$\{\{/, 'what the event says reaches the script as variables, never as its text');
   assert.ok(fs.existsSync(path.join(ROOT, '.gitleaks.toml')));
 });
+
+// ================================================================ the image
+
+// #218: the image installed su-exec with `apk add`, at whatever version Alpine's index had the day
+// it was built, though its base is pinned to a digest
+test('the image installs nothing past its pinned base: the entrypoint drops root with Node itself', { skip: process.platform === 'win32' && 'a POSIX entrypoint' }, async () => {
+  const dockerfile = read('Dockerfile');
+  assert.match(dockerfile, /^FROM node:\d+-alpine@sha256:[0-9a-f]{64}$/m, 'the base, by digest');
+  assert.doesNotMatch(dockerfile, /^\s*RUN\b.*\b(apk|apt-get|apt|curl|wget|npm|pip)\b/m, 'no package fetched while the image is built');
+  const entry = read('docker-entrypoint.sh');
+  assert.doesNotMatch(entry.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'), /su-exec|gosu|\bsu\b/, 'no program from a package to change user');
+  // the root branch: Node takes the user's groups, its group, then the user, before the relay loads
+  const m = /exec node -e '([^']+)' -- "\$@"/.exec(entry);
+  assert.ok(m, entry);
+  const { spawn } = await import('node:child_process');
+  const net = await import('node:net');
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'obysphere-ci-entry-')));
+  const calls = path.join(dir, 'calls.jsonl');
+  // as root would see it, here as anyone: each call recorded instead of made, and the relay, once
+  // it loads, records that too
+  const stub = `import fs from 'node:fs';
+const log = (c) => fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(c) + '\\n');
+for (const k of ['initgroups', 'setgid', 'setuid']) process[k] = (...a) => log([k, ...a]);
+const listen = (await import('node:net')).Server.prototype.listen;
+(await import('node:net')).Server.prototype.listen = function (...a) { log(['listen', process.argv[1]]); return listen.apply(this, a); };
+`;
+  fs.writeFileSync(path.join(dir, 'stub.mjs'), stub);
+  const port = await new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+  const program = m[1].replaceAll('/app/server.mjs', path.join(ROOT, 'server.mjs'));
+  const relay = spawn(process.execPath, ['--import', path.join(dir, 'stub.mjs'), '-e', program, '--', '--port', String(port), '--host', '127.0.0.1', '--data', path.join(dir, 'data')], {
+    env: { PATH: process.env.PATH, HOME: dir, SPHERE_KEY: 'join-key-ci-entry-0123456789', SPHERE_ADMIN_KEY: 'admin-key-ci-entry-0123456789', SPHERE_STORE: 'fs' },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let err = '';
+  relay.stderr.on('data', (d) => (err += d));
+  try {
+    const end = Date.now() + 15000;
+    let ok = false;
+    while (!ok && Date.now() < end && relay.exitCode === null) {
+      ok = (await fetch(`http://127.0.0.1:${port}/healthz`).catch(() => null))?.ok === true;
+      if (!ok) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(ok, `the relay answers, with the arguments it was given:\n${err}`);
+    const seen = fs.readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(seen.slice(0, 3), [['initgroups', 'node', 'node'], ['setgid', 'node'], ['setuid', 'node']]);
+    assert.deepEqual(seen.find((c) => c[0] === 'listen'), ['listen', path.join(ROOT, 'server.mjs')], 'the relay, as the main module, after the user changed');
+  } finally {
+    // the relay stops before its folder goes (it writes there until it does)
+    if (relay.exitCode === null && relay.signalCode === null) await new Promise((r) => { relay.once('exit', r); relay.kill(); });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

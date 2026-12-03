@@ -4,9 +4,9 @@
 # pinned to a digest (the multi-platform index); Dependabot proposes the next one
 FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
 
-# su-exec: start as root only to take ownership of the data volume (Railway and
-# others mount volumes as root), then run the relay as the unprivileged `node` user.
-RUN apk add --no-cache su-exec
+# Nothing installed past the base: the entrypoint starts as root only to take ownership of the
+# data volume (Railway and others mount volumes as root), then Node itself runs the relay as the
+# unprivileged `node` user.
 
 WORKDIR /app
 COPY package.json server.mjs rep.mjs API.md docker-entrypoint.sh ./
