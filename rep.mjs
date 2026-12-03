@@ -14442,18 +14442,19 @@ function messageUpdateOf(u) {
   return out;
 }
 
-// the same headers the Sphere puts on its page: scripts only with this response's nonce, so
-// markup that got in somehow (an on… attribute, a <script> of its own) never runs
+// the same headers the Sphere puts on its page: scripts and style sheets only with this response's
+// nonce, so markup that got in somehow (an on… attribute, a <script> of its own) never runs, and a
+// <style> of its own never restyles the page (style="…" attributes still apply)
 const pageHeaders = (nonce) => ({
-  'content-security-policy': `default-src 'self'; script-src 'nonce-${nonce}'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+  'content-security-policy': `default-src 'self'; script-src 'nonce-${nonce}'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; style-src-elem 'self' 'nonce-${nonce}'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'cross-origin-opener-policy': 'same-origin',
   'permissions-policy': 'camera=(), microphone=(), geolocation=()',
 });
-// the page's own inline scripts, each with the nonce
-const withNonce = (page, nonce) => page.replace(/<script>/g, `<script nonce="${nonce}">`);
+// the page's own inline scripts and style sheet, each with the nonce
+const withNonce = (page, nonce) => page.replace(/<(script|style)>/g, `<$1 nonce="${nonce}">`);
 
 // Server-sent events over fetch, reconnecting forever. An event that never ends
 // (more than MAX_EVENT buffered) drops the stream.

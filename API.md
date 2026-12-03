@@ -380,7 +380,7 @@ Every flag has an environment variable, for Docker, Railway and Vercel:
 
 The three times (`SPHERE_POLL_MS`, `SPHERE_POLL_IDLE_MS`, `SPHERE_STREAM_MAX_MS`) are milliseconds: one under 1, or not a number, is the default, and one past what a timer takes (2,147,483,647, about 24.8 days; `Infinity` too) is that most, never the 1 ms Node would wait instead.
 
-Over HTTPS (the socket, or `X-Forwarded-Proto: https` from a trusted proxy) every response carries `Strict-Transport-Security`. The page's CSP has `worker-src 'none'` and allows `blob:` images (for blob downloads).
+Over HTTPS (the socket, or `X-Forwarded-Proto: https` from a trusted proxy) every response carries `Strict-Transport-Security`. The page's CSP has `worker-src 'none'`, allows `blob:` images (for blob downloads), and takes a `<style>` element only with the response's nonce (`style-src-elem`), as it takes scripts; `style="…"` attributes still apply.
 
 The start banner never prints a key: it says where the keys are (the environment, or `<data>/keys.txt`, which you should move somewhere safe and delete).
 
