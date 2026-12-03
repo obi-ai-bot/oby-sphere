@@ -140,7 +140,7 @@ if (!chromium) {
             await noSidewaysScroll(page, vp, 'Overview');
             // someone holding only the join key watches: no member's pages, and no admin's
             for (const name of ['Your Oby', 'Settings', 'Policy', 'Admins']) assert.equal(await hasPage(page, name), false, `no ${name}`);
-            assert.equal(await hasPage(page, 'Admin sign-in'), true);
+            assert.equal(await hasPage(page, 'Admin sign-in'), false, 'no admin key is typed into a browser');
             const pages = [
               ['Traffic', 'Traffic', () => page.getByText(/^\d+ exchanges?\b/)],
               ['Members', 'Members', () => page.getByRole('row').filter({ hasText: '@carol' }).getByText('Offline')],
@@ -819,12 +819,6 @@ if (!chromium) {
                 await ready().first().waitFor();
                 await check(page, `the Sphere's ${nav}`);
               }
-              await goTo(page, 'Admin sign-in');
-              const signIn = page.getByRole('dialog', { name: 'Admin sign-in' });
-              await signIn.getByRole('textbox', { name: 'Admin key' }).waitFor();
-              await check(page, 'Admin sign-in');
-              await page.keyboard.press('Escape');
-              await signIn.waitFor({ state: 'hidden' });
               await switchView(page, 'Conversation');
               await page.getByRole('log', { name: 'Messages' }).waitFor();
               await check(page, "the Sphere's Conversation view");

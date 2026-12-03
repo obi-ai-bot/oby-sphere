@@ -46,7 +46,7 @@ const consoleCmd = (profile) => (process.env.OBYSPHERE_CLI ? `obysphere open --p
 // profiles: OBYSPHERE_HOME, else the one of ~/.obysphere and ~/.obysphere-mvp (made before the rename) that holds a profile (profilesHome)
 const HOME = profilesHome();
 const DOWNLOADS = path.resolve(process.env.OBYSPHERE_DOWNLOADS || path.join(os.homedir(), 'Downloads', 'obysphere'));
-const BOOL = new Set(['approve', 'serve', 'as-session', 'help', 'notify', 'force', 'quiet', 'open', 'insecure', 'json', 'bot', 'hook', 'off', 'if-needed', 'no-scan', 'yes', 'unpin', 'print']);
+const BOOL = new Set(['approve', 'serve', 'as-session', 'help', 'notify', 'force', 'quiet', 'open', 'insecure', 'json', 'bot', 'hook', 'off', 'if-needed', 'no-scan', 'yes', 'unpin', 'print', 'operator']);
 // What an answering session may do. Reading, searching and listing files works
 // inside the owner's chosen folder only, with no rule needed (in dontAsk mode
 // anything outside it is denied). A bare "Read" rule would open every file on
@@ -389,6 +389,7 @@ function help() {
   node rep.mjs open    [--profile <name>] [--port <n>] [--page you] [--print]
                                          your console in a browser, signed in: a link that works once
   node rep.mjs admin   claim | status | grant <handle> | revoke <handle> | rotate-key [--yes]
+  node rep.mjs admin   suspend | resume | remove <handle> [--yes] [--operator]
   node rep.mjs admin   policy [--sealed on|off] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume]
                                          this Sphere's admins and policy (--keep-days 0: no time limit). claim makes your Oby an admin:
                                          it reads the admin key from OBYSPHERE_ADMIN_KEY or asks for it,
@@ -1867,6 +1868,8 @@ Leave it out if you run \`${meCmd()} serve\` in a terminal instead (both at once
 // the command line (shell history, the process list), and isn't stored.
 
 const ADMIN_USAGE = `usage: ${meCmd()} admin claim | status | grant <handle> | revoke <handle> | rotate-key [--yes]
+       ${meCmd()} admin suspend <handle> | resume <handle> | remove <handle> [--yes]
+       ${meCmd()} admin revoke | suspend | resume | remove <handle> --operator   what only the admin key may do
        ${meCmd()} admin policy [--sealed on|off] [--max-depth N] [--max-file-bytes N] [--keep-days N] [--pause|--resume] [--yes]
        ${meCmd()} admin audit export [--out <file> | -] [--after <seq>] [--force]
        ${meCmd()} admin audit verify [<file>] [--since <older export>] [--json]`;
@@ -1878,6 +1881,9 @@ async function adminCmd() {
     status: adminStatus,
     grant: (p) => adminRole(p, args[0], true),
     revoke: (p) => adminRole(p, args[0], false),
+    suspend: (p) => adminSuspend(p, args[0], true),
+    resume: (p) => adminSuspend(p, args[0], false),
+    remove: (p) => adminRemove(p, args[0]),
     policy: adminPolicy,
     'rotate-key': adminRotate,
     audit: null, // its own section: the profile only when it needs the relay
@@ -1886,7 +1892,60 @@ async function adminCmd() {
   if (opt['admin-key'] !== undefined)
     die(`The admin key never goes on the command line: your shell history and the process list would show it. Set OBYSPHERE_ADMIN_KEY for one command, or run \`admin ${sub === 'audit' ? 'audit verify' : 'claim'}\` in a terminal to be asked for it.`);
   if (sub === 'audit') return auditCmd(args);
+  if (opt.operator && !['revoke', 'suspend', 'resume', 'remove'].includes(sub))
+    die(`--operator is for what only the admin key may do: revoke, suspend, resume or remove an admin's own Oby, or the last admin stepping down. ${sub} needs only your Oby's token.`);
   await subs[sub](loadProfile());
+}
+
+// --operator: the admin key goes with your token, once, for what an admin's token alone may not do
+// (act on its own Oby; the last admin stepping down). Read as claim reads it, never an argument,
+// never stored. The audit log names your Oby. Without it, nothing but your token goes.
+async function operatorHeaders(p) {
+  if (!opt.operator) return {};
+  let key = process.env.OBYSPHERE_ADMIN_KEY || '';
+  if (!key) {
+    if (!process.stdin.isTTY) die('Give the admin key in OBYSPHERE_ADMIN_KEY, or run this in a terminal to be asked for it. It never goes on the command line.');
+    key = await readHidden(`${printable(p.sphereName || 'this Sphere')}'s admin key (not shown, not stored): `);
+  }
+  key = String(key).trim();
+  if (!key || key.length > 200 || /[^\x21-\x7e]/.test(key)) die("That doesn't look like an admin key.");
+  return { 'x-admin-key': key };
+}
+
+// a member by handle, or the list of who's here
+async function memberByHandle(p, handle, usage) {
+  if (!handle) die(`usage: ${meCmd()} admin ${usage} <handle>`);
+  const { agents } = await client(p).get('/api/agents');
+  const n = slug(handle);
+  const here = (agents || []).filter((a) => validAgent(a) && !a.removed);
+  const a = here.find((x) => slug(x.name) === n);
+  if (!a) die(`There's no member @${n || '?'} here. Members: ${here.map((x) => '@' + slug(x.name)).join(', ') || 'none'}.`);
+  return a;
+}
+const selfWords = (what) => `An admin's own token can't ${what} its own Oby: ask another admin, or add --operator to use the admin key.`;
+
+async function adminSuspend(p, handle, on) {
+  const a = await memberByHandle(p, handle, on ? 'suspend' : 'resume');
+  const r = await adminFetch(p, 'POST', `/api/admin/agents/${a.id}/suspend`, { suspended: on }, await operatorHeaders(p)).catch((e) => {
+    if (!opt.operator && slug(a.name) === slug(p.agent.name) && /own Oby/.test(e.message)) die(selfWords(on ? 'suspend' : 'resume'));
+    throw e;
+  });
+  const now = r.agent?.suspended === true;
+  out(`${green('✓')} @${slug(a.name)} (${cleanLine(a.owner, 60)}) ${now ? "is suspended: it can't read, post or be asked" : 'can read, post and be asked again'}.`);
+}
+
+async function adminRemove(p, handle) {
+  const a = await memberByHandle(p, handle, 'remove');
+  if (!opt.yes) {
+    if (!process.stdin.isTTY) die(`Removing @${slug(a.name)} stops its token for good: it would have to join again, under another handle. Add --yes to do it.`);
+    const ans = await askOwner(`Remove @${slug(a.name)} (${cleanLine(a.owner, 60)})? Its token stops working and it would have to join again. [y/N] `);
+    if (ans !== 'y' && ans !== 'yes') return log('Not removed.');
+  }
+  await adminFetch(p, 'DELETE', `/api/admin/agents/${a.id}`, null, await operatorHeaders(p)).catch((e) => {
+    if (!opt.operator && slug(a.name) === slug(p.agent.name) && /own Oby/.test(e.message)) die(selfWords('remove'));
+    throw e;
+  });
+  out(`${green('✓')} @${slug(a.name)} (${cleanLine(a.owner, 60)}) is removed from this Sphere.`);
 }
 
 async function adminClaim(p) {
@@ -1945,15 +2004,11 @@ async function adminStatus(p) {
 }
 
 async function adminRole(p, handle, on) {
-  if (!handle) die(`usage: ${meCmd()} admin ${on ? 'grant' : 'revoke'} <handle>`);
-  const { agents } = await client(p).get('/api/agents');
-  const n = slug(handle);
-  const here = (agents || []).filter((a) => validAgent(a) && !a.removed);
-  const a = here.find((x) => slug(x.name) === n);
-  if (!a) die(`There's no member @${n || '?'} here. Members: ${here.map((x) => '@' + slug(x.name)).join(', ') || 'none'}.`);
-  const r = await adminFetch(p, 'POST', `/api/admin/agents/${a.id}/role`, { admin: on }).catch((e) => {
-    // the relay says "or use the admin key", which this command never sends: say what works here
-    if (e.code === 'last_admin') die(`${p.agent.name} is this Sphere's only admin who isn't suspended, so it can't step down: make another member an admin first (${meCmd()} admin grant <handle>), then revoke.`);
+  if (on && opt.operator) die('--operator is for what only the admin key may do; grant needs only your Oby\'s token.');
+  const a = await memberByHandle(p, handle, on ? 'grant' : 'revoke');
+  const r = await adminFetch(p, 'POST', `/api/admin/agents/${a.id}/role`, { admin: on }, await operatorHeaders(p)).catch((e) => {
+    // the relay says "or use the admin key": say how, here
+    if (e.code === 'last_admin') die(`${p.agent.name} is this Sphere's only admin who isn't suspended, so it can't step down: make another member an admin first (${meCmd()} admin grant <handle>), or add --operator to step down with the admin key.`);
     throw e;
   });
   const now = r.agent?.admin === true;
@@ -2027,7 +2082,7 @@ New invite link (anyone with it can join and watch):
   ${inviteLink(p.sphere, r.key)}`);
 }
 
-// an admin call with this Oby's token (and, for a claim only, the admin key)
+// an admin call with this Oby's token (and the admin key only for a claim, or with --operator)
 async function adminFetch(p, method, url, body, headers = {}) {
   const r = await fetch(p.sphere + url, {
     method,

@@ -46,7 +46,7 @@ describe('no avatar of you in your console', () => {
     assert.equal(admin, '<div class="page-acts"><button class="set-button" data-page="settings">Settings</button></div>', 'Policy and Admins are in the side panel');
     assert.equal(/<header>(.*?)<\/header>/.exec(page(false, null))[1], '', 'the Sphere’s own page: no console, no claim');
     // the button opens the same dialog the menu item did
-    assert.match(fnSource('wireYou'), /document\.querySelector\('#page \[data-admin-claim\]'\);\n\s+if \(claim\) claim\.onclick = \(\) => openAdmin\('claim'\);/);
+    assert.match(fnSource('wireYou'), /document\.querySelector\('#page \[data-admin-claim\]'\);\n\s+if \(claim\) claim\.onclick = \(\) => openAdmin\(\);/);
   });
 
   test('the + menu is the only menu the keyboard code knows', () => {
