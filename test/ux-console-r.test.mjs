@@ -235,6 +235,7 @@ describe('Members: numbers from the relay are escaped', () => {
       availWords: () => 'Online',
       availDot: () => 'online',
       esc,
+      profAttr: () => '', // what opens an Oby's profile: profile.test.mjs checks it
     };
     const { pageMembers } = sandbox({ fns: ['agentIdOk', 'pageMembers'] }, ctx);
     const html = pageMembers();
