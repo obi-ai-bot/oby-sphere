@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { consoleSecret, AUTH_HEADER } from './console-auth-helpers.mjs';
 import { freePort as freeV4, sleep, until } from './relay-hardening-helpers.mjs';
 
@@ -168,5 +168,27 @@ describe("your console's listeners", () => {
     // a write whose body comes at once is done as before
     const on = await raw(port, asOwner('POST', '/local/lockdown', Buffer.byteLength(JSON.stringify({ on: false }))), JSON.stringify({ on: false }));
     assert.match(on.line, /^HTTP\/1\.1 200/);
+  });
+
+  // #215: a console whose accept fails once it listens (accept EMFILE, as when it's out of file
+  // descriptors) went on with no 'error' listener, so Node ended it. test/conns-accept-error.mjs
+  // makes that failure on SIGUSR2, on both its listeners, as Node's net.js reports it
+  test('an accept that fails once the console listens is logged, and the console goes on answering', { skip: process.platform === 'win32' ? 'no SIGUSR2 on Windows' : false, timeout: 60000 }, async () => {
+    const preload = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'conns-accept-error.mjs')).href;
+    const other = await freePort();
+    let out = '';
+    let gone = null;
+    const ui = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'ui', '--profile', 'bob', '--port', String(other)], { env: { ...env(), NODE_OPTIONS: `--import="${preload}"` } });
+    ui.stdout.on('data', (d) => (out += d));
+    ui.stderr.on('data', (d) => (out += d));
+    ui.once('exit', (code) => (gone = { code }));
+    procs.push(ui);
+    assert.ok(await until(() => gone || /your console for/.test(out), 20000), out);
+    ui.kill('SIGUSR2');
+    await until(() => gone || /couldn't take a connection: accept EMFILE/.test(out), 15000);
+    assert.equal(gone, null, `the console ended: ${out.slice(-400)}`);
+    assert.match(out, /couldn't take a connection: accept EMFILE/);
+    const hello = await raw(other, `GET /console-hello?nonce=${'a'.repeat(20)} HTTP/1.1\r\nHost: bob.localhost:${other}\r\nConnection: close\r\n\r\n`);
+    assert.match(hello.line, /^HTTP\/1\.1 200/, 'the console, after');
   });
 });

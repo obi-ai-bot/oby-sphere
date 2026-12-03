@@ -1481,7 +1481,18 @@ async function ui() {
   // Either one taken by someone else: no console. No IPv6 on this machine: 127.0.0.1 alone.
   // Each takes at most CONSOLE_CONNECTIONS connections (Node closes one more as it comes in), so
   // another user of this machine can't take every file descriptor this process has: your Oby's
-  // answers need them too
+  // answers need them too. Once it listens, what it says is an accept that failed (EMFILE when this
+  // process is out of file descriptors, ENFILE when the machine is): logged, at most once a minute,
+  // and the console goes on; with nothing listening for 'error', Node would end the process (#215)
+  let acceptFails = 0;
+  let acceptSaid = 0;
+  const acceptFailed = (e) => {
+    acceptFails++;
+    if (Date.now() - acceptSaid < 60e3) return;
+    log(yellow("  your console couldn't take a connection: ") + printable(e.message) + (acceptFails > 1 ? ` (${acceptFails} times since it last said so)` : ''));
+    acceptSaid = Date.now();
+    acceptFails = 0;
+  };
   const listenOn = (addr) =>
     new Promise((resolve, reject) => {
       const s = http.createServer(handler);
@@ -1489,6 +1500,7 @@ async function ui() {
       s.once('error', reject);
       s.listen(port, addr, () => {
         s.off('error', reject);
+        s.on('error', acceptFailed);
         resolve(s);
       });
     });

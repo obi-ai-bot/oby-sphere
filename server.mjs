@@ -3237,6 +3237,18 @@ const closeIdle = (s) => {
   if (connections > s.maxConnections - 256) for (const x of listeners) x.closeIdleConnections();
 };
 const isLoopback = (ip) => ip === '::1' || /^(?:::ffff:)?127\./i.test(ip);
+// What a listener says once it listens is an accept that failed: EMFILE when this process is out of
+// file descriptors, ENFILE when the machine is. It's logged, at most once a minute, and the relay
+// goes on: with nothing listening for 'error', Node would end the process (#215)
+let acceptFails = 0;
+let acceptSaid = 0;
+function acceptFailed(e) {
+  acceptFails++;
+  if (Date.now() - acceptSaid < 60e3) return;
+  console.error(`  The relay couldn't take a connection: ${e.message}${acceptFails > 1 ? ` (${acceptFails} times since it last said so)` : ''}`);
+  acceptSaid = Date.now();
+  acceptFails = 0;
+}
 function makeServer() {
   const s = http.createServer((req, res) => {
     res.once('finish', () => closeIdle(s));
@@ -3249,6 +3261,7 @@ function makeServer() {
   s.headersTimeout = 66000;
   s.requestTimeout = 120000;
   s.maxConnections = 4096;
+  s.once('listening', () => s.on('error', acceptFailed)); // before that, an error is listen's (see listen)
   s.prependListener('connection', (socket) => {
     connections++;
     socket.once('close', () => connections--);

@@ -12,11 +12,13 @@
 //   node --test test/conns-relay.test.mjs
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { relay, tempDir, sleep, until } from './relay-hardening-helpers.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { relay, tempDir, sleep, until, freePort, call, SERVER, KEY, ADMIN } from './relay-hardening-helpers.mjs';
 
 let T;
 before(() => (T = tempDir('conns-relay')));
@@ -231,6 +233,116 @@ describe('behind a trusted proxy, nothing is counted by address', { skip: noAddr
       assert.equal(f.failed, 0);
     } finally {
       f.end();
+    }
+  });
+});
+
+// #215: a relay whose accept fails once it listens (accept EMFILE, as when it's out of file
+// descriptors) went on with no 'error' listener, so Node ended it. test/conns-accept-error.mjs
+// makes that failure on SIGUSR2, through the listening handle, as Node's net.js reports it
+describe('a listener that fails to accept a connection', { skip: process.platform === 'win32' ? 'no SIGUSR2 on Windows' : false }, () => {
+  let R;
+  before(async () => {
+    const preload = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'conns-accept-error.mjs')).href;
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'accept'), NODE_OPTIONS: `--import="${preload}"` }, { tmp: T.dir });
+  });
+  after(() => R?.stop());
+
+  // #215
+  test("an accept that fails once the relay listens is logged, and the relay goes on answering", { timeout: 60000 }, async () => {
+    let gone = null;
+    R.exited.then((code) => (gone = { code }));
+    process.kill(R.pid, 'SIGUSR2');
+    await until(() => gone || /couldn't take a connection: accept EMFILE/.test(R.errs()), 15000);
+    assert.equal(gone, null, `the relay ended: ${R.errs().slice(-400)}`);
+    assert.match(R.errs(), /couldn't take a connection: accept EMFILE/);
+    assert.equal(await probe(R.port), 'HTTP/1.1 200 OK', 'the relay, after');
+  });
+});
+
+// #215 (review CONNS-R-02): what SECURITY.md says of a relay out of file descriptors. On macOS and
+// Linux, Node 22's libuv closes the connections a process out of file descriptors can't accept
+// without reporting them (no 'error' reaches the server unless its spare descriptor is gone), so
+// the relay says nothing of them; and while it's out of them, the next timed write of sphere.json
+// (saveNow, a second after a join or a profile change) fails outside any request, and the relay
+// stops. Here: a relay allowed 128 file descriptors, filled from loopback (not counted by address)
+// with requests whose headers never end, then asked, on a connection it already holds, to change a
+// member's runtime, which writes sphere.json a second later. Whatever SECURITY.md says of a relay
+// out of file descriptors (that it goes on, that it says so in its log) is what it does
+describe('a relay that runs out of file descriptors', { skip: process.platform === 'win32' ? 'no ulimit on Windows' : false }, () => {
+  // one raw request on `sock`, its status line
+  const ask = (sock, text) =>
+    new Promise((resolve) => {
+      let got = '';
+      const done = (v) => (sock.off('data', on), resolve(v));
+      const on = (d) => {
+        got += d;
+        if (/\r\n\r\n/.test(got)) done(got.split('\r\n')[0]);
+      };
+      sock.on('data', on);
+      sock.write(text);
+      setTimeout(() => done(`no answer: ${got.slice(0, 40)}`), 10000).unref();
+    });
+
+  // #215
+  test('what SECURITY.md says of a relay out of file descriptors is what it does', { timeout: 90000 }, async () => {
+    const dir = path.join(T.dir, 'fds');
+    fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
+    const snap = path.join(dir, 'data', 'sphere.json');
+    const port = await freePort();
+    // the relay with at most 128 file descriptors (soft and hard: Node raises the soft limit to the hard one)
+    const p = spawn('/bin/sh', ['-c', 'ulimit -n 128 && exec "$0" "$@"', process.execPath, SERVER, '--port', String(port), '--host', '127.0.0.1', '--data', path.join(dir, 'data')], {
+      env: { ...process.env, HOME: path.join(dir, 'home'), TMPDIR: dir, SPHERE_KEY: KEY, SPHERE_ADMIN_KEY: ADMIN, SPHERE_SEALED: '0', SPHERE_TRUST_PROXY: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let log = '';
+    p.stdout.on('data', (d) => (log += d));
+    p.stderr.on('data', (d) => (log += d));
+    let exited = null;
+    const gone = new Promise((r) => p.on('exit', (code, signal) => r((exited = { code, signal }))));
+    const base = `http://127.0.0.1:${port}`;
+    const socks = [];
+    const held = new net.Socket();
+    held.on('error', () => {});
+    try {
+      assert.ok(await until(async () => exited || (await fetch(base + '/healthz').catch(() => null))?.ok, 15000), `the relay: ${log.slice(-400)}`);
+      const j = await call(base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test' } });
+      assert.ok(j.token, JSON.stringify(j).slice(0, 200));
+      // the join's own write of sphere.json is done
+      assert.ok(await until(() => fs.readFileSync(snap, 'utf8').includes('"alice"'), 10000), 'sphere.json with alice');
+      // a connection the relay already holds, kept alive
+      await new Promise((r) => held.connect(port, '127.0.0.1', r));
+      assert.match(await ask(held, 'GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n'), /^HTTP\/1\.1 200/);
+      // then more connections than it has file descriptors, from loopback, whose headers never end:
+      // it holds what it can, and once it's out of file descriptors closes the rest as they come
+      let closed = 0;
+      for (let i = 0; i < 300; i++) {
+        const s = net.connect(port, '127.0.0.1');
+        s.on('connect', () => s.write('GET /healthz HTTP/1.1\r\nHost: x\r\n'));
+        s.on('error', () => {});
+        s.on('close', () => closed++);
+        socks.push(s);
+      }
+      assert.ok(await until(() => closed > 0, 15000), 'the relay never ran out of file descriptors');
+      // out of them: a member's change that writes sphere.json a second later
+      const body = JSON.stringify({ runtime: 'claude' });
+      const answer = await ask(held, `POST /api/me HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${j.token}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+      assert.match(answer, /^HTTP\/1\.1 200/, 'the change, answered');
+      // past that write: the relay stopped, or sphere.json holds the change
+      await until(() => exited || fs.readFileSync(snap, 'utf8').includes('"claude"'), 10000);
+      socks.forEach((s) => s.destroy());
+      const after = exited ? 'stopped' : await fetch(base + '/healthz', { signal: AbortSignal.timeout(5000) }).then((r) => String(r.status), (e) => e.message);
+      // every sentence of SECURITY.md about a process out of file descriptors
+      const claims = (fs.readFileSync(new URL('../SECURITY.md', import.meta.url), 'utf8').match(/[^.\n]*out of file descriptors[^.\n]*\./g) || []).join(' ');
+      const broken = [];
+      if (/goes on/.test(claims) && after !== '200') broken.push(`it goes on: the relay ${exited ? `stopped (${JSON.stringify(exited)}): ${log.split('\n').find((l) => /EMFILE/.test(l)) || log.slice(-200)}` : `answered ${after}`}`);
+      if (/says so in its log/.test(claims) && !/couldn't take a connection|file descriptors|EMFILE|ENFILE/.test(log.replace(/Error: EMFILE[\s\S]*/, ''))) broken.push('it says so in its log: the log says nothing of the connections it closed');
+      assert.deepEqual(broken, [], `SECURITY.md says "${claims.trim()}"`);
+    } finally {
+      socks.forEach((s) => s.destroy());
+      held.destroy();
+      if (!exited) p.kill();
+      await gone;
     }
   });
 });
