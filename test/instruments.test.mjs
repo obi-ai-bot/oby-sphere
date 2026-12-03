@@ -333,7 +333,7 @@ input:
     for (const n of fs.readdirSync(path.join(ROOT, 'examples', 'instruments'))) if (/\.(md|mjs)$/.test(n) && n !== 'README.md') fs.copyFileSync(path.join(ROOT, 'examples', 'instruments', n), path.join(dir, n));
     const r = await h.rep(['instruments', 'check', '--profile', 'dora']);
     assert.equal(r.code, 0, r.out);
-    for (const n of ['decision-record', 'explain-code-area', 'run-tests-summary']) assert.match(r.out, new RegExp(`✓ ${n} `));
+    for (const n of ['decision-record', 'explain-code-area', 'review-pr', 'run-tests-summary']) assert.match(r.out, new RegExp(`✓ ${n} `));
     fs.rmSync(dir, { recursive: true });
   });
 
