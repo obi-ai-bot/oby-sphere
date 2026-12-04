@@ -9716,6 +9716,30 @@ function kemKeys(seed) {
   return { dk, t, ekT, pub: Buffer.concat([crypto.createPublicKey(dk).export({ format: 'raw-public' }), ekT]) };
 }
 // Encaps(ek): { ss, ct }, a fresh secret for whoever holds ek's private key
+// A member's key record parses whole, as server.mjs's cleanKeys takes one: the ML-KEM-1024 key (each
+// coefficient below q), the ML-DSA-87 key, and both P-384 points uncompressed (0x04) and on the curve.
+// Sizes and a hash say nothing of that: a relay can list keys that are neither, and sealing to them
+// fails only later, in OpenSSL's words. Each record is parsed once (by its hash), the newest 4,096 kept
+const parsedKeys = new Map();
+function keysParse(k) {
+  const h = keyHash(k);
+  if (parsedKeys.has(h)) return parsedKeys.get(h);
+  let ok = false;
+  try {
+    const e = unb64(k.kem);
+    const s = unb64(k.sig);
+    if (e.length === PQ.kem && s.length === PQ.sig && e[PQ.mlkem] === 4 && s[PQ.mldsa] === 4) {
+      crypto.createPublicKey({ key: e.subarray(0, PQ.mlkem), format: 'raw-public', asymmetricKeyType: 'ml-kem-1024' });
+      crypto.createPublicKey({ key: e.subarray(PQ.mlkem), format: 'raw-public', asymmetricKeyType: 'ec', namedCurve: 'P-384' });
+      crypto.createPublicKey({ key: s.subarray(0, PQ.mldsa), format: 'raw-public', asymmetricKeyType: 'ml-dsa-87' });
+      crypto.createPublicKey({ key: s.subarray(PQ.mldsa), format: 'raw-public', asymmetricKeyType: 'ec', namedCurve: 'P-384' });
+      ok = true;
+    }
+  } catch {}
+  if (parsedKeys.size >= 4096) parsedKeys.delete(parsedKeys.keys().next().value);
+  parsedKeys.set(h, ok);
+  return ok;
+}
 function kemEncaps(ek) {
   if (ek.length !== PQ.kem || ek[PQ.mlkem] !== 4) throw new Error('not an MLKEM1024-P384 key');
   const ekT = ek.subarray(PQ.mlkem);
@@ -10484,6 +10508,15 @@ function getSec(p) {
         }
         if (!pqListed(agent)) return { ok: false, why: pinned ? 'the Sphere lists it without the post-quantum keys you pinned for it' : 'it has published no post-quantum keys (its representative is an older rep.mjs)' };
         const keys = { suite, kem: agent.keys.kem, sig: agent.keys.sig };
+        // keys that don't parse are refused like changed ones: never pinned, never sealed to, nothing
+        // they sign taken (a pin a relay got in before this check is no better)
+        if (!keysParse(keys)) {
+          if (!warned.has(`parse:${agent.id}`)) {
+            warned.add(`parse:${agent.id}`);
+            log(yellow(`⚠ @${slug(agent.name)}'s keys, as the Sphere lists them, don't parse (a P-384 point off the curve, or an ML-KEM or ML-DSA key that isn't one): nothing is sealed to it, and nothing it signs is taken, until the Sphere lists keys that do.`));
+          }
+          return { ok: false, why: "its keys don't parse: the relay may be handing out keys of its own", ...(pinned ? { keys: pin } : {}) };
+        }
         // first keys seen (an agent whose handle was pinned before it published keys gets them now)
         if (!pinned) {
           if (!write) return null;
