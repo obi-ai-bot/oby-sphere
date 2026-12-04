@@ -5,8 +5,9 @@
 //   node test/fake-upstash.mjs [port] [token]     (or import { startFakeUpstash })
 import http from 'node:http';
 
-// maxRequestBytes: a larger request is refused, as Upstash refuses one past its plan's size
-export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0, down = false, maxRequestBytes = Infinity } = {}) {
+// maxRequestBytes: a larger request is refused, as Upstash refuses one past its plan's size.
+// hold(cmd): awaited before a single command runs, so a test can order two instances' commands
+export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0, down = false, maxRequestBytes = Infinity, hold = null } = {}) {
   const kv = new Map(); // key -> { v, exp }
   let isDown = down; // while down, every connection is dropped: a network error, as on a blip
   const live = (k) => {
@@ -249,6 +250,7 @@ export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0
         }
       };
       if (req.url === '/pipeline') return reply(200, body.map(one));
+      if (hold) await hold(body);
       const r = one(body);
       return reply(r.error ? 400 : 200, r);
     });

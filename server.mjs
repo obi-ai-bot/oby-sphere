@@ -1742,9 +1742,12 @@ function redisStore() {
       seq = Array.isArray(r) ? r[1] : undefined;
     }
     if (!(n >= 0)) return false;
-    // it appended at the position this instance had read up to, so the log is what this instance
-    // holds now, and the counter its write left is the one to compare with; news is likely soon
-    if (seq !== undefined && seq !== null) knownSeq = String(seq);
+    // it appended at the position this instance had read up to, so the log's entries are what this
+    // instance holds now, and the counter its write left is the one to compare with; news is likely
+    // soon. Unless something else moved the counter since this instance read it (one write moves it
+    // by one): a compaction elsewhere moves the base, not the position, and the next look reads the
+    // log whole, so this instance counts what the store holds after it (notePointer)
+    if (seq !== undefined && seq !== null) knownSeq = knownSeq !== null && Number(seq) === Number(knownSeq) + 1 ? String(seq) : null;
     if (!b.ops.every(refusal)) quietSince = Date.now();
     for (const [p, e] of over) sized(p, e.length);
     for (let i = 0; i < b.ops.length; i++) {

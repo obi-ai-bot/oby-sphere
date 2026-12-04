@@ -281,7 +281,6 @@ test('on Redis, an instance counts what the store holds after another instance c
     await hears.ready;
     // profile changes through B: each is the whole member record again, and a compaction keeps the last
     const declared = { folder: 'work', folders: Array.from({ length: 20 }, (_, i) => `folder-${i}-`.padEnd(80, 'f')), tools: Array.from({ length: 20 }, (_, i) => `tool.${i}.`.padEnd(64, 't')), runtime: 'claude', runtimes: ['claude'] };
-    const before = liveLog(fake, 'fold:');
     let sent = 0;
     for (let i = 0; i < 300; i++)
       for (const who of ['alice', 'bob']) {
@@ -292,8 +291,10 @@ test('on Redis, an instance counts what the store holds after another instance c
       }
     const written = liveLog(fake, 'fold:'); // what the log holds until A folds it
     const counted = async (R) => (await call(R.base, 'GET', '/api/stats', { admin: ADMIN })).storageBytes;
-    // A folds the 600 records into 2
-    assert.ok(await until(() => liveLog(fake, 'fold:') < before + 256 * 1024, 60000), `A compacted: the log holds ${liveLog(fake, 'fold:')} (it held ${written})`);
+    // A folds the 600 records as it follows the log: fewer than SPHERE_COMPACT_EVERY of them are left
+    // in its tail (by count: with keys v2 a record is about 9 KB, so 49 are more than 256 KB)
+    const tail = () => fake.kv.get('fold:tail')?.v?.length ?? 0; // Redis drops an empty list
+    assert.ok(await until(() => !!fake.kv.get('fold:snap') && tail() < 64, 60000), `A compacted: the log holds ${liveLog(fake, 'fold:')} in ${tail()} entries after the snapshot (it held ${written})`);
     const live = liveLog(fake, 'fold:');
     const quota = Math.ceil(live + MB);
     assert.ok(sent > quota, `enough was written for this test to say something: ${sent} against a quota of ${quota}`);
@@ -301,6 +302,61 @@ test('on Redis, an instance counts what the store holds after another instance c
     const onB = await counted(B);
     const r = await call(B.base, 'POST', '/api/messages', { token: m.bob.token, body: { text: 'a short one' } });
     assert.equal(r.status, 200, `the log holds ${live} bytes, A counts ${await counted(A)}, B counts ${onB}, the quota is ${quota}, and B says: ${JSON.stringify(r)}`);
+  } finally {
+    hears?.close();
+    await A?.stop();
+    await B?.stop();
+    await stopAll(procs);
+    await fake?.close();
+  }
+});
+
+// The same, when A's compaction lands between B's look at the log's change counter and B's next
+// write: the write still goes at its position (a compaction moves the base, not the end), and the
+// counter it gives back counts A's compaction too. B took it as only its own, saw nothing new until
+// its next full read (5 minutes), and kept counting the tail A folded away. The fake Upstash holds
+// A's compaction until B's next write comes in, and that write until the compaction ran
+test('on Redis, an instance that writes just after another compacted counts what the store holds', { timeout: 120000 }, async () => {
+  const procs = new Set();
+  let fake, A, B, hears;
+  try {
+    let armed = false;
+    let compacted = false;
+    let writeCame = null;
+    const hold = async (cmd) => {
+      if (cmd[0] !== 'EVAL') return;
+      if (armed && String(cmd[1]).startsWith('-- obysphere:compact')) {
+        armed = false;
+        await new Promise((r) => (writeCame = r));
+        compacted = true;
+      } else if (writeCame && String(cmd[1]).startsWith('-- obysphere:append')) {
+        writeCame();
+        writeCame = null;
+        await new Promise((r) => setImmediate(r)); // the compaction runs first
+      }
+    };
+    fake = await startFakeUpstash({ hold: (cmd) => hold(cmd) });
+    const env = { SPHERE_STORE: 'redis', UPSTASH_REDIS_REST_URL: fake.url, UPSTASH_REDIS_REST_TOKEN: fake.token, SPHERE_REDIS_PREFIX: 'race:', SPHERE_WRITES_PER_MIN: '100000', SPHERE_COMPACT_WAIT_MS: '0' };
+    A = await relay({ ...env, SPHERE_COMPACT_EVERY: '50' }, { tmp: T.dir, procs });
+    B = await relay({ ...env, SPHERE_COMPACT_EVERY: '0' }, { tmp: T.dir, procs });
+    const m = await members(B.base, ['alice', 'bob']);
+    assert.equal((await call(B.base, 'POST', '/api/admin/claim', { token: m.alice.token, admin: ADMIN })).status, 200);
+    assert.equal((await call(B.base, 'POST', '/api/admin/policy', { token: m.alice.token, body: { rate: { mePerMin: 600 } } })).status, 200);
+    hears = listen(A.base, { authorization: `Bearer ${m.alice.token}` }, '?role=console');
+    await hears.ready;
+    assert.ok(await until(() => hears.got.some(([ev, d]) => ev === 'audit' && d?.type === 'session'), 10000), 'A recorded the console');
+    armed = true;
+    // profile changes through B until A's compaction has landed between two of them, then a few more
+    let after = 0;
+    for (let i = 0; i < 400 && after < 5; i++) {
+      const r = await call(B.base, 'POST', '/api/me', { token: m[i % 2 ? 'bob' : 'alice'].token, body: { declared: { folder: `work-${i}`, folders: Array.from({ length: 20 }, (_, k) => `folder-${k}-`.padEnd(80, 'f')) } } });
+      assert.equal(r.status, 200, JSON.stringify(r));
+      if (compacted) after++;
+    }
+    assert.ok(compacted, "control: A's compaction landed between B's writes");
+    const counted = async (R) => (await call(R.base, 'GET', '/api/stats', { admin: ADMIN })).storageBytes;
+    const [onA, onB] = [await counted(A), await counted(B)];
+    assert.ok(Math.abs(onB - onA) < 64 * 1024, `B counts ${onB} bytes, A ${onA}: B still counts the tail A folded away`);
   } finally {
     hears?.close();
     await A?.stop();
