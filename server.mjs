@@ -5012,10 +5012,15 @@ async function route(req, res, url) {
         if (offered.length) a.declared.instruments = offered;
       }
       // past the Sphere's storage quota, a profile change is refused (on Redis each is the whole record
-      // again, up to 16 KB); new keys sent alone still go: without its first keys a member can't take
-      // part in a sealed Sphere, and one whose keys leaked must still be able to replace them
+      // again, about 9.5 KB with keys v2, and a `keys` event the chain keeps for good); new keys sent
+      // alone still go: a member's first (without them it can't take part in a sealed Sphere), then one
+      // replacement a day (one whose keys leaked must still be able to replace them), by the chain
       const rekey = !!keys && keyHash(keys) !== keyHash(keysOf(a));
-      if (!(rekey && Object.keys(body).every((k) => k === 'keys')) && storageFull(JSON.stringify(a).length)) throw storageErr(me);
+      if (storageFull(jsonBytes(rekey ? { ...a, keys } : a))) {
+        if (!(rekey && Object.keys(body).every((k) => k === 'keys'))) throw storageErr(me);
+        const last = keysOf(a) ? lastRekey(me.id) : 0;
+        if (Date.now() - last < REKEY_FULL_MS) throw storageErr(me, `While it's full, a member's new keys go once a day: ${a.name}'s were replaced at ${new Date(last).toISOString()}.`);
+      }
       if (rekey) {
         // the hash of the record published, as content: the chain holds every key a member published (#277)
         const kh = keyHash(keys);
@@ -5368,9 +5373,19 @@ async function reserveOr(me, id, bytes, left) {
   if (ok === 'full') await store.commit(() => { throw storageErr(me); });
   if (ok !== true) throw quotaErr();
 }
-function storageErr(me) {
+function storageErr(me, more = '') {
   const max = S.policy.maxSphereBytes;
-  return denyErr('storage_full', 507, `This Sphere's storage is full: it holds ${fmtBytes(store.storageBytes())}, and its admins set ${fmtBytes(max)} for it. New messages, files, channels, members of a channel and profile changes are refused until an admin keeps fewer messages or raises that limit in Policy.`, me?.id ?? null, null, null, `storage:${me?.id ?? 'operator'}`);
+  return denyErr('storage_full', 507, `This Sphere's storage is full: it holds ${fmtBytes(store.storageBytes())}, and its admins set ${fmtBytes(max)} for it. New messages, files, channels, members of a channel and profile changes are refused until an admin keeps fewer messages or raises that limit in Policy.${more ? ` ${more}` : ''}`, me?.id ?? null, null, null, `storage:${me?.id ?? 'operator'}`);
+}
+// Past the quota, a member replaces its keys at most once in REKEY_FULL_MS: when it last did, as the
+// chain says (its newest `keys` event that replaced keys; 0: never)
+const REKEY_FULL_MS = 864e5;
+function lastRekey(id) {
+  for (let i = auditEvents.length - 1; i >= 0; i--) {
+    const e = auditEvents[i];
+    if (e?.type === 'keys' && e.actor === id && / published new keys /.test(e.detail) && e.hash === hashEvent(e)) return Date.parse(e.ts) || 0;
+  }
+  return 0;
 }
 
 // token bucket: `perMin` a minute, refilled continuously (the fs store)

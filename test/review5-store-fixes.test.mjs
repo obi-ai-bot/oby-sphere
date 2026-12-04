@@ -249,3 +249,34 @@ describe('R5-STORE-03: a purge `delete` event written into the store without the
     assert.deepEqual(events.filter((e) => e.type === 'purge').map(purgedCount), [2]);
   });
 });
+
+// R5-STORE-04: past the storage quota, keys alone still go: a member's first, then one replacement a
+// day (one whose keys leaked replaces them at once), and the next is refused in plain words
+describe("R5-STORE-04: past the storage quota, a member's first keys go, then one replacement a day", () => {
+  const procs = new Set();
+  let R, bob;
+  before(async () => {
+    need();
+    R = await relay({ SPHERE_DATA: path.join(T.dir, 'quota'), ...FAST }, { tmp: T.dir, procs });
+    const alice = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test' } });
+    bob = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: 'bob', owner: 'Bob Test' } }); // no keys yet
+    const s0 = (await call(R.base, 'GET', '/api/stats', { admin: ADMIN })).storageBytes;
+    assert.equal((await call(R.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { maxSphereBytes: Math.max(MB, s0 + 64 * 1024) } })).status, 200);
+    for (const size of [20000, 2000, 200, 20]) {
+      let full = false;
+      for (let i = 0; i < 400 && !full; i++) full = (await call(R.base, 'POST', '/api/messages', { token: alice.token, body: { channel: 'general', text: 'x'.repeat(size) } })).status === 507;
+      assert.ok(full, `full for a post of ${size}`);
+    }
+  });
+  after(() => stopAll(procs));
+
+  test("bob publishes his first keys, replaces them once, and the next replacement waits a day", async () => {
+    const rekey = async () => call(R.base, 'POST', '/api/me', { token: bob.token, body: { keys: (await pq.memberKeys()).pub } });
+    assert.equal((await call(R.base, 'POST', '/api/me', { token: bob.token, body: { runtime: 'other', keys: (await pq.memberKeys()).pub } })).status, 507, 'keys with a profile change are refused');
+    assert.equal((await rekey()).status, 200, 'his first keys');
+    assert.equal((await rekey()).status, 200, 'a replacement, as for keys that leaked');
+    const third = await rekey();
+    assert.equal(third.status, 507);
+    assert.match(third.message || third.error || JSON.stringify(third), /new keys go once a day: bob's were replaced at \d{4}-\d\d-\d\dT/);
+  });
+});
