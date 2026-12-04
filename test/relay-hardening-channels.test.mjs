@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { ADMIN, relay, call, audit, tempDir, members } from './relay-hardening-helpers.mjs';
+import { ADMIN, relay, call, audit, tempDir, members, stopAll } from './relay-hardening-helpers.mjs';
 
 test('a member makes at most 50 channels; an admin more', async () => {
   const T = tempDir('hardening-channels');
@@ -27,7 +27,7 @@ test('a member makes at most 50 channels; an admin more', async () => {
     assert.equal((await call(R.base, 'POST', '/api/admin/claim', { token: m.alice.token, admin: ADMIN })).status, 200);
     for (let i = 0; i < 52; i++) assert.equal((await call(R.base, 'POST', '/api/channels', { token: m.alice.token, body: { name: `a${i}` } })).status, 200);
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     T.remove();
   }
 });

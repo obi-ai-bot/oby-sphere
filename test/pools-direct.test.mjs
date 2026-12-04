@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { ADMIN, KEY, relay, call, audit, tempDir, members } from './relay-hardening-helpers.mjs';
+import { ADMIN, KEY, relay, call, audit, tempDir, members, stopAll } from './relay-hardening-helpers.mjs';
 
 const CAP = 500;
 
@@ -55,7 +55,7 @@ test('a member opens at most 500 direct conversations; one already open, or open
     for (let i = 0; i <= CAP; i++) assert.equal((await dm('alice', peers[i].id)).status, 200, `alice's direct conversation ${i + 1}`);
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     T.remove();
   }
 });

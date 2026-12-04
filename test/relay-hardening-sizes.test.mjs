@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, ADMIN, SERVER, relay, call, audit, tempDir, members, envelope } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, SERVER, relay, call, audit, tempDir, members, envelope, stopAll } from './relay-hardening-helpers.mjs';
 
 let T;
 before(() => (T = tempDir('hardening-sizes')));
@@ -23,7 +23,7 @@ describe('sealed messages', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'sealed'), SPHERE_WRITES_PER_MIN: '100000', SPHERE_ASKS_PER_MIN: '100000' }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice', 'bob']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
   const sealedAsk = (ctBytes) =>
     call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { to: ['bob'], text: '', sealed: envelope(m.alice.keys, { from: m.alice.id, to: [m.bob.id], readers: [m.alice.id, m.bob.id], ctBytes }) } });
 
@@ -79,7 +79,7 @@ for (const kind of ['fs', 'redis']) {
       assert.match(cuts[0].detail, /mallory/);
       assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true, 'the chain verifies');
     } finally {
-      [...procs].forEach((p) => p.kill());
+      await stopAll(procs);
       await fake?.close();
     }
   });
@@ -92,7 +92,7 @@ describe('long writing is cut to size before it is cleaned', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'long'), SPHERE_WRITES_PER_MIN: '100000' }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
   // millions of combining marks before a non-joiner: cleaning all of it overflowed the stack
   const run = '\u0628' + '\u064B'.repeat(4_300_000) + '\u200C\u0628';
 

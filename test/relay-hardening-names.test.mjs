@@ -4,7 +4,7 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { KEY, relay, call, tempDir, members } from './relay-hardening-helpers.mjs';
+import { KEY, relay, call, tempDir, members, stopAll } from './relay-hardening-helpers.mjs';
 
 let T;
 before(() => (T = tempDir('hardening-names')));
@@ -17,7 +17,7 @@ describe('long names', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'names') }, { tmp: T.dir, procs });
     ({ alice: a } = await members(R.base, ['alice']));
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   const timed = async (fn) => {
     const t0 = Date.now();

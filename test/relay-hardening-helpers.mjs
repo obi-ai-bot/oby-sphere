@@ -34,6 +34,12 @@ export async function until(fn, ms = 8000) {
   }
 }
 
+// every relay in procs killed and gone, so their last writes land before a temp folder goes
+// (ENOTEMPTY otherwise)
+export function stopAll(procs) {
+  return Promise.all([...procs].map((p) => (p.exitCode !== null || p.signalCode !== null ? null : new Promise((r) => { p.once('exit', r); p.kill(); }))));
+}
+
 export function tempDir(name) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `sphere-${name}-`)));
   return { dir, remove: () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) };

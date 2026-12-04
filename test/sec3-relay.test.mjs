@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { KEY, ADMIN, relay, call, tempDir, members, sleep } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, tempDir, members, sleep, stopAll } from './relay-hardening-helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -81,7 +81,7 @@ describe('a malformed request line does not take the relay down', () => {
   before(async () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'crash') }, { tmp: T.dir, procs });
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-RELAY-01
   test('request targets that are no URL leave the relay serving, with no credential sent', async () => {
@@ -118,7 +118,7 @@ describe('a rotated join key revokes what was begun with it', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'rotate') }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice', 'bob']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-RELAY-02
   test('the join key waits on no replies, and a join begun with it before the key is rotated makes no member', async () => {
@@ -170,7 +170,7 @@ describe('cleaning what members write takes time in line with its length', () =>
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'marks') }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   for (const [side, fn] of [
     ['the relay (clean)', () => ruleOf('server.mjs', 'const NON_JOINING', '// one line: names', 'clean')],
@@ -219,7 +219,7 @@ describe('a read of the audit log is at most 1,000 events', () => {
     m = await members(R.base, ['alice']);
     for (let i = 0; i < 1010; i += 50) await Promise.all(Array.from({ length: 50 }, (_, j) => call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { text: `post ${i + j}` } })));
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-RELAY-04
   test('a negative limit, from a member, gets no more than 1,000 events', async () => {
@@ -250,7 +250,7 @@ describe('revocation applies to requests already under way', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'inflight') }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice', 'bob', 'carol', 'uploader']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-RELAY-05
   test('a post its member started before it was removed is refused when the body arrives', async () => {
@@ -335,7 +335,7 @@ describe("long-polls can't take every connection", () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'polls') }, { tmp: T.dir, procs });
     m = await members(R.base, names);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-RELAY-06
   test('a fresh connection still gets an answer while members hold the long-polls they may', async () => {
@@ -438,7 +438,7 @@ describe("the audit log doesn't let a member outside a direct conversation check
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'guess') }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice', 'bob', 'carol']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-RELAY-07
   test("a member outside a direct conversation can't confirm the words of an ask and its owner's reply there", async () => {
@@ -498,7 +498,7 @@ describe('on Vercel, __path reaches only the route it spells', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'vercel'), VERCEL: '1', SPHERE_STORE: 'fs', SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-RELAY-08
   test('percent-encoded dot segments in __path do not reach /api/me/token', async () => {

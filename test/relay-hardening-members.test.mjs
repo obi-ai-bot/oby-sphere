@@ -6,7 +6,7 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { KEY, ADMIN, relay, call, audit, tempDir, members, envelope } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, members, envelope, stopAll } from './relay-hardening-helpers.mjs';
 
 let T;
 before(() => (T = tempDir('hardening-members')));
@@ -19,7 +19,7 @@ describe('handles and how many members', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'handles') }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice', 'bob', 'carol']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
   const join = (name) => call(R.base, 'POST', '/api/join', { key: KEY, body: { name, owner: 'Someone Test' } });
 
   test("an admin releases a removed member's handle, and it can be taken again", async () => {
@@ -68,7 +68,7 @@ describe("other members' metadata", () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'meta') }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice', 'bob', 'carol']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
   const inMin = (n) => new Date(Date.now() + n * 60e3).toISOString();
   const wait = (who, id, body) => call(R.base, 'POST', `/api/messages/${id}/waiting`, { token: m[who].token, body });
   const ask = async () => (await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { to: ['bob', 'carol'], text: 'both of you?' } })).message.id;
@@ -136,6 +136,6 @@ test('the relay strips invisible characters from what members write', async () =
     const topic = await call(R.base, 'POST', '/api/channels', { token: j.token, body: { name: 'plans', topic: 'the​ plan\u{E0020}' } });
     assert.equal(topic.channel.topic, 'the plan');
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, ADMIN, relay, call, audit, tempDir, until, sleep } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, until, sleep, stopAll } from './relay-hardening-helpers.mjs';
 
 let T;
 before(() => (T = tempDir('hardening-audit')));
@@ -24,7 +24,7 @@ describe('refusals on the join route', () => {
   before(async () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'join') }, { tmp: T.dir, procs });
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   test('a join flood with the key: one deny a minute, not one a request', async () => {
     const statuses = [];
@@ -70,7 +70,7 @@ test("a member's refused deletes are writes: rate-limited, and audited once a mi
     assert.equal(mine.filter((e) => /^forbidden/.test(e.detail)).length, 1, 'forbidden: once a minute');
     assert.equal(mine.filter((e) => /^rate_limited/.test(e.detail)).length, 1, 'rate-limited: once a minute');
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });
 
@@ -85,7 +85,7 @@ test('on Redis, a request with no credential costs no Redis command', async () =
     assert.equal(fake.commands(), n, 'no read of the log for a caller with nothing to show');
     assert.equal((await call(R.base, 'GET', '/api/agents', { admin: ADMIN })).status, 200, 'a caller with a credential still reads');
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     await fake.close();
   }
 });
@@ -101,9 +101,9 @@ describe("a log the relay can't read stops it at start", () => {
     assert.equal((await call(R.base, 'POST', '/api/messages', { token: a.token, body: { text: words } })).status, 200);
     await R.stop();
   });
-  after(() => {
+  after(async () => {
     for (const f of ['messages.jsonl', 'audit.jsonl']) fs.chmodSync(path.join(dir(), f), 0o600);
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   });
 
   for (const file of ['messages.jsonl', 'audit.jsonl']) {

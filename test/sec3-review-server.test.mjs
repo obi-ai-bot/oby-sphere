@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { KEY, ADMIN, relay, call, tempDir, members, sleep, listen } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, tempDir, members, sleep, listen, stopAll } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
 
 let T;
@@ -70,7 +70,7 @@ describe('a rotated join key lets no one in, whenever their join began', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'join-rotate') }, { tmp: T.dir, procs });
     await members(R.base, ['alice']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-R2-REVIEW-SERVER-02
   test('a join begun with the join key before an admin rotated it gets no token when its body arrives after', async () => {
@@ -105,7 +105,7 @@ describe("the audit log doesn't let a member outside a direct conversation check
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'file-guess') }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice', 'bob', 'carol']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-R2-REVIEW-SERVER-03
   test("a member outside a direct conversation can't confirm the bytes of a file sent there from the audit log", async () => {
@@ -149,7 +149,7 @@ describe('a cut by count that takes the oldest of many members keeps the relay a
   before(async () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'fair-cut'), SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-R2-REVIEW-SERVER-04
   test('a cut that takes the oldest message of each of a hundred members costs about one rewrite of the log, not one each', { timeout: 300000 }, async () => {
@@ -210,7 +210,7 @@ describe("long-polls from agents made with the join key can't keep members' Obys
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'held'), SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice', 'bob']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-R2-REVIEW-SERVER-01 (4,400 connections: the test process needs that many file descriptors)
   test("a member's Oby still opens its live stream while agents made with the join key, from many addresses, hold every long-poll each may", { timeout: 180000 }, async () => {
@@ -326,7 +326,7 @@ describe('a stream opened as its token is replaced gets nothing after', () => {
     gated = await gatedUpstash(fake.url);
   });
   after(async () => {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     gated.let();
     await gated.close();
     await fake.close();
@@ -373,7 +373,7 @@ describe('a relay for this machine keeps answering http://localhost while others
   before(async () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'loopbacks') }, { tmp: T.dir, procs });
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-R2-REVIEW-SERVER-06 (4,200 connections: the test process needs that many file descriptors)
   test('http://localhost still gets an answer while another program keeps answered connections open and idle on ::1', { timeout: 60000 }, async () => {
@@ -427,7 +427,7 @@ describe('on Vercel, __path reaches only the route the console reads', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'vercel'), VERCEL: '1', SPHERE_STORE: 'fs', SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   // S3-R2-REVIEW-SERVER-07
   test('an encoded slash in __path does not reach /api/me/token', async () => {
