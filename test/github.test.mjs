@@ -75,10 +75,11 @@ describe('GitHub: settings, pull request tools, and approvals that wait for you'
   });
   const writeSettings = (s) => fs.writeFileSync(settingsPath(), JSON.stringify(s), { mode: 0o600 });
 
-  // an ask to bob, answered by the fake Claude Code; what that run was given
+  // an ask to bob, answered by the fake Claude Code; what that run was given. Carol, whom bob trusts,
+  // asks in #trusted: in #general others' words would leave her answer without the risky reach (#206)
   const ask = async (from, text) => {
     const before = fake.calls().length;
-    const m = (await call('POST', '/api/messages', { tok: token(from), body: { channel: 'general', text, to: [ids.bob] } })).message;
+    const m = (await call('POST', '/api/messages', { tok: token(from), body: { channel: from === 'carol' ? 'trusted' : 'general', text, to: [ids.bob] } })).message;
     assert.ok(m, 'asked');
     await until(async () => ((await call('GET', `/api/messages/${m.id}/replies?wait=2`, { tok: token(from) })).replies || []).some((r) => r.from === ids.bob), `bob answers ${m.id}\n${serveOut.slice(-2000)}`);
     assert.equal(fake.calls().length, before + 1, 'one run');

@@ -97,8 +97,8 @@ describe('lockdown, end to end', () => {
     await waitFor(() => /is online[\s\S]*settings: /.test(bobOut), 10000, `bob online\n${bobOut}`);
     await sleep(300);
   };
-  const ask = async (text, from = 'alice') => {
-    const r = await call('POST', '/api/messages', { tok: token(from), body: { channel: 'general', text, to: [ids.bob] } });
+  const ask = async (text, from = 'alice', channel = 'general') => {
+    const r = await call('POST', '/api/messages', { tok: token(from), body: { channel, text, to: [ids.bob] } });
     assert.ok(r.message, JSON.stringify(r));
     return r.message;
   };
@@ -217,7 +217,8 @@ describe('lockdown, end to end', () => {
   test('a decision made before lockdown counts no more: a held ask you let use everything waits for you again, and then Claude Code answers it', async () => {
     setBob(settings({ routing: { default: { runtime: 'codex', model: null, effort: null, timeLimitMin: 10 }, rules: [] }, access: { default: 'approve', agents: {} } }));
     fake.control({ text: 'Here you go.', failNext: { codex: ['credit'] } });
-    const m = await ask('LOCK-B what changed?');
+    // in a channel of its own: others' words in #general would leave everything bob allows out of reach (#206)
+    const m = await ask('LOCK-B what changed?', 'alice', 'lock-b');
     const w = await waiting(m);
     await local('POST', `/local/pending/${w.id}`, { decision: 'trust' }); // before lockdown
     await waitFor(() => fs.existsSync(heldFile(m.id)), 15000, `the ask held\n${bobOut.slice(-1500)}`);

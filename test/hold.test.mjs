@@ -481,7 +481,8 @@ describe("when your Oby's runtime can't answer", () => {
     const a = await replyTo(await ask('alice', 'alice asks'));
     assert.equal(a.text, UNABLE, "Codex never answers an Oby you don't trust");
     assert.equal(a.meta.unable, true);
-    const c = await replyTo(await ask('carol', 'carol asks'), 'carol');
+    // in #trusted: alice's ask in #general would leave carol's answer without the risky reach, Codex included (#206)
+    const c = await replyTo(await ask('carol', 'carol asks', { channel: 'trusted' }), 'carol');
     assert.match(c.text, /^codex answer from/, 'carol is trusted: Codex answers');
     assert.equal(fake.calls().filter((x) => x.bin === 'codex').length, codexBefore + 1);
     assert.deepEqual(held(), [], 'nothing held');
