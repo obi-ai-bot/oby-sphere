@@ -4,3 +4,13 @@
 - **The second suite, named, and a watch list.** [docs/POST-QUANTUM.md](docs/POST-QUANTUM.md#staying-replaceable) names the suite that would follow this one, `HQC256-P384+MLDSA87-ECDSA-P384`: the same signatures, with HQC, a KEM that isn't lattice-based, once FIPS 207 is final and HQC is in OpenSSL and Node. It says what would switch to it (a classical attack reaching P-384, a lattice result reaching ML-KEM-1024 or ML-DSA-87), and keeps a dated list of what to watch at each release. ([#281](https://github.com/obi-ai-bot/oby-sphere/issues/281))
 - **Two claims corrected.** The design note said the whole "can be FIPS 140-validated"; it's built from NIST-approved algorithms, and nothing here runs in a validated module. RFC 10073, the composite signature, is cited with the draft it was.
 - **A runbook for the cut.** [docs/CUT-0.8.0.md](docs/CUT-0.8.0.md) says what a Sphere that sealed before 0.8.0 does before, during and after the update: rehearse on a copy of the store, check every member's Node, update the relay and every member, compare fingerprints outside the Sphere, then rotate every token, the join key and the Upstash token, destroy the backups the purge can't reach, rotate secrets ever sent through the Sphere, and verify and export the audit log. The admin key can't be rotated on a running Sphere, and the runbook says so. DEPLOY.md and the README point to it.
+
+### Console
+
+- **The console says what sealing is.** On a sealed Sphere, `obysphere security` and Your Oby › Security say messages are sealed and signed post-quantum, and that older envelopes (v1 and v2) are retired; Policy's *Seal message contents*, and the marks on a sealed message and a sealed file, say post-quantum. The README says the same, and that a 0.8.0 relay purges what was sealed before. ([#257](https://github.com/obi-ai-bot/oby-sphere/issues/257))
+
+### Tests
+
+- **`test/crypto-inventory.test.mjs`.** SECURITY.md's table against what `rep.mjs`, `server.mjs`, `obysphere.mjs`, the plugin's scripts and `api/` hand `node:crypto`, and every string that names an algorithm: it fails on one the table doesn't list, on a row no code uses, on a row's files, and on an algorithm named by a variable or WebCrypto, and shows each way failing.
+- **`test/pq-docs.test.mjs`.** No doc says the Sphere is FIPS 140-validated; the second suite has the code's signatures and its triggers; the watch list is dated; the runbook names only commands the CLI has, and no deployment's address.
+- **`test/pq-console.test.mjs`.** `rep.mjs security` on a sealed relay, the console's Seal switch and sealed marks, and the README say post-quantum, and that v1 and v2 are retired.
