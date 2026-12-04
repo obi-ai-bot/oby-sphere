@@ -825,12 +825,12 @@ function wrapCredentials(b) {
 // at its first start, before it writes anything else; nothing lowers a floor. Relays of 0.6.1 and
 // before don't read it: nothing in the store stops them, so an older deployment on the same store is
 // removed or kept from running (docs/DEPLOY.md, "Older relays on the same store").
-//   fs     <data>/floor.json, {"floor": "0.6.2"}: a file no older relay reads, rewrites or removes
+//   fs     <data>/floor.json, {"floor": "0.7.0"}: a file no older relay reads, rewrites or removes
 //   redis  <prefix>floor, a list of the floors relays raised it to: the floor is the highest, so a
 //          raise is one RPUSH that can't lower it
-// 0.6.2: credential hashes are keyed (see "credentials"); a relay before it compares a bare SHA-256
+// 0.7.0: credential hashes are keyed (see "credentials"); a relay before it compares a bare SHA-256
 // with them, refuses every member, and writes hashes this one refuses
-const STORE_FLOOR = '0.6.2';
+const STORE_FLOOR = '0.7.0';
 // this relay's version, for the floor: its API's (VERSION, major.minor), or STORE_FLOOR when a
 // release between two of those raised the floor
 const RELAY_VERSION = [VERSION.slice(VERSION.indexOf('/') + 1), STORE_FLOOR].reduce((a, b) => (versionCmp(a, b) < 0 ? b : a));
