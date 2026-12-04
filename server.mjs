@@ -316,7 +316,6 @@ function apply(op, liveEvents = true) {
       const kept = { ...(f.keyHash && !back ? { keyHash: f.keyHash } : {}), ...(f.envKeyHash && !envBack ? { envKeyHash: f.envKeyHash } : {}) };
       if (v45 && kept.envKeyHash && kept.envKeyHash !== S.sphere.envKeyHash) kept.envKeyHashes = [...S.sphere.envKeyHashes, kept.envKeyHash];
       Object.assign(S.sphere, sphereRecord({ ...S.sphere, ...rest, ...kept }));
-      if ('purging' in rest && !(rest.purging > 0)) delete S.sphere.purging; // the purge at start audited (purgeClassical)
       if (S.sphere.keyHash !== before && before) S.sphere.retiredKeyHashes = [...(S.sphere.retiredKeyHashes || []).filter((h) => h !== before), before].slice(-RETIRED_KEYS_KEPT);
       // a new join key: viewers who came in with the old one are out
       if (liveEvents && S.sphere.keyHash !== before) for (const st of [...streams]) if (st.role === 'viewer' && !st.admin && st.keyHash !== S.sphere.keyHash) endStream(st);
@@ -468,7 +467,7 @@ function sphereRecord(s) {
   const envKeys = hashList(s.envKeyHashes, ENV_KEYS_KEPT);
   const retired = hashList(s.retiredKeyHashes, RETIRED_KEYS_KEPT);
   const envNames = nameList(s.envNames);
-  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}), ...(envKeys.length ? { envKeyHashes: envKeys } : {}), ...(retired.length ? { retiredKeyHashes: retired } : {}), ...(envNames.length ? { envNames } : {}), ...(Number.isSafeInteger(s.purging) && s.purging > 0 ? { purging: s.purging } : {}) };
+  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}), ...(envKeys.length ? { envKeyHashes: envKeys } : {}), ...(retired.length ? { retiredKeyHashes: retired } : {}), ...(envNames.length ? { envNames } : {}) };
   if (s.key) out.keyHash = sha(String(s.key));
   if (s.adminKey) out.adminKeyHash = sha(String(s.adminKey));
   return out;
@@ -578,16 +577,29 @@ function unindex(m) {
 const heldBytes = new Map(); // member id (system messages: '') -> bytes of its messages held
 // a sealed message's envelope, as stored (#255): its body, its signature (about 6.3 KB) and every
 // reader's wrapped key with its encapsulation (about 2,220 characters a reader). Counted once
+// Everything a member gives is counted as a read serves it and the store keeps it: JSON, in UTF-8,
+// where a quote, a backslash or a control character takes two bytes and a lone surrogate six for
+// one character of the words (counted raw, a post of quotes made a page twice what was counted)
+const jsonBytes = (v) => Buffer.byteLength(JSON.stringify(v));
 const envelopeBytes = new WeakMap();
 function sealedBytes(s) {
   let n = envelopeBytes.get(s);
-  if (n === undefined) envelopeBytes.set(s, (n = JSON.stringify(s).length));
+  if (n === undefined) envelopeBytes.set(s, (n = jsonBytes(s)));
+  return n;
+}
+// a message's words, as JSON: counted once for the words it holds (a deletion empties them in place)
+const textBytes = new WeakMap();
+function wordsBytes(m) {
+  const t = m.text || '';
+  const c = textBytes.get(m);
+  if (c && c[0] === t) return c[1];
+  const n = jsonBytes(t) - 2;
+  textBytes.set(m, [t, n]);
   return n;
 }
 function msgBytes(m) {
   const s = m.sealed;
-  const words = Buffer.byteLength(m.text || '') + (s && typeof s === 'object' ? sealedBytes(s) : 0);
-  return 300 + words + 100 * (m.files?.length || 0) + JSON.stringify([m.to ?? [], m.meta ?? {}]).length;
+  return 300 + wordsBytes(m) + (s && typeof s === 'object' ? sealedBytes(s) : 0) + jsonBytes([m.to ?? [], m.meta ?? {}, m.files ?? []]);
 }
 function holding(m, sign) {
   const k = m.from ?? '';
@@ -1242,6 +1254,7 @@ function fsStore() {
     async sync() {},
     async freshPresence() {},
     holdCompaction: (run) => run(), // each commit of the purge rewrites messages.jsonl itself
+    overwriteBytes: () => 0, // a deletion overwrites nothing in a request: messages.jsonl is rewritten
     async commit(build) {
       const b = builder();
       try {
@@ -2108,6 +2121,8 @@ function redisStore() {
       return fresh() ? Promise.resolve() : lock(() => (fresh() ? false : syncLocked({ cheap: true })));
     },
     commit: (build) => lock(() => commitLocked(build)),
+    // what a deletion's overwrites add to the request that carries it (each position and entry)
+    overwriteBytes: (op) => rewritesOf(op).reduce((n, [p, e]) => n + jsonBytes(String(p)) + jsonBytes(e), 0),
     // run(), with no compaction starting until it ends; then the one it brought forward starts at once
     async holdCompaction(run) {
       held = true;
@@ -3254,43 +3269,76 @@ function deleteChannelOps(b, me, who, ch, max = CHANNEL_DELETE_BATCH, before = 0
 // entry is overwritten by position, and a copy folded into a snapshot leaves at the compaction the
 // purge brings forward, once it's done. A later start finds nothing, and audits nothing. No endpoint,
 // no admin step.
-// At most PURGE_BATCH a commit (each an overwrite on Redis and an audit event: about 250 KB a request,
-// under Upstash's 1 MB). The store counts what's purged so far (the Sphere's `purging`), and the
-// commit of the last ones writes the `purge` event with the whole count, so instances starting at once
-// on Redis share the work (each commit is built on the log as it stands) and audit it once, and a
-// start cut short in the middle (a function past its time, a crash) leaves the rest to the next start
-// and the count in the store. Returns how many this start purged itself.
+// A commit takes at most PURGE_BATCH messages, and stops near PURGE_BYTES of what it sends (each
+// deletion, its audit event and, on Redis, the entries it overwrites: a message's files' records
+// too), under Upstash's 1 MB a request; one message too large for a request alone stops the start,
+// saying which. The commit of the last ones writes the `purge` event, whose count is the chain's: the
+// purge's own `delete` events since the last `purge` event, each checked under the chain's key (a
+// message with no event of its own, from before the audit chain, has none, and isn't counted).
+// Nothing in the store says how many, so nothing written there without the admin key changes it.
+// Instances starting at once on Redis share the work (each commit is built on the log as it stands)
+// and audit it once; a start cut short in the middle (a function past its time, a crash) leaves the
+// rest to the next, and a start that finds every message purged but no `purge` event since writes
+// it. Returns how many this start purged itself.
 const PURGE_BATCH = 200;
+const PURGE_BYTES = 750 * 1024;
+const PURGE_MAX = 960 * 1024; // a request carries more than its operations: the script, positions, the JSON around them
+const PURGED = 'purged: a message sealed before v3 · ';
 const classical = (m) => !!m.sealed && !m.deleted && !(m.sealed.v === 3 && SUITES.includes(m.sealed.suite));
+// an operation as a request to the store carries it: JSON, inside the request's JSON
+const sentBytes = (o) => jsonBytes(JSON.stringify(o));
+// how many messages the purge has deleted since its last `purge` event, as the chain says
+function purgedSince() {
+  let last = 0;
+  for (const e of auditEvents) if (e?.type === 'purge' && e.seq > last && e.hash === hashEvent(e)) last = e.seq;
+  const refs = new Set();
+  for (const e of auditEvents) if (e?.type === 'delete' && e.seq > last && e.actor === null && typeof e.detail === 'string' && e.detail.startsWith(PURGED) && e.hash === hashEvent(e)) refs.add(e.ref);
+  return refs.size;
+}
+const auditPurge = (b, n) => b.audit('purge', { actor: 'operator', detail: `${n} message${n > 1 ? 's' : ''} sealed before v3 (X25519, Ed25519) purged at start: tombstones now, their envelopes and files gone` });
 async function purgeClassical() {
   let mine = 0;
   for (let more = true; more; ) {
     const b = await store.commit((b) => {
       more = false;
       const left = messages.filter(classical);
-      const before = S.sphere.purging || 0;
-      if (!left.length && !before) return;
+      if (!left.length) {
+        const n = purgedSince(); // purged by a start before, which ended before its `purge` event
+        if (n) auditPurge(b, n);
+        return;
+      }
       const at = now();
       indexChain();
-      const batch = left.slice(0, PURGE_BATCH);
-      for (const m of batch) {
+      let bytes = 0;
+      let done = 0;
+      let audited = 0;
+      for (const m of left) {
+        if (done === PURGE_BATCH) break;
         const files = Object.values(S.files).filter((f) => !f.deleted && f.messageId === m.id).map((f) => f.id);
+        const op = { t: 'delete', id: m.id, by: null, at, files, purge: true };
         // the message as stored, as a member's own deletion says it: one changed in the store since
         // its event (relabelled v2 by someone without the admin key) leaves a chain that doesn't
         // verify, rather than one that hides the change. A message with no event of its own (from
         // before the audit chain) has nothing to answer for
         const own = chain.events.get(m.id);
-        if (own) b.audit('delete', { actor: null, target: m.from ?? null, ref: m.id, content: contentHash(m), detail: `purged: a message sealed before v3 · #${m.channel}${files.length ? ` · ${files.length} file${files.length > 1 ? 's' : ''}` : ''}` });
-        b.push({ t: 'delete', id: m.id, by: null, at, files, purge: true });
+        const event = { actor: null, target: m.from ?? null, ref: m.id, content: contentHash(m), detail: `${PURGED}#${m.channel}${files.length ? ` · ${files.length} file${files.length > 1 ? 's' : ''}` : ''}` };
+        const cost = sentBytes(op) + store.overwriteBytes(op) + (own ? sentBytes({ t: 'audit', e: { seq: 1e12, ts: at, type: 'delete', ...event, prev: ZERO, hash: ZERO } }) : 0);
+        if (done && bytes + cost > PURGE_BYTES) break;
+        if (cost > PURGE_MAX) throw new Error(`The message ${m.id}, sealed before v3, takes ${fmtBytes(cost)} to purge, past the ${fmtBytes(PURGE_MAX)} one request to the store may carry: the relay can't purge it, and won't start without it.`);
+        bytes += cost;
+        if (own) {
+          b.audit('delete', event);
+          audited++;
+        }
+        b.push(op);
+        done++;
       }
-      const n = before + batch.length;
-      if (left.length > batch.length) {
-        b.push({ t: 'sphere', fields: { purging: n } });
+      if (done < left.length) {
         more = true;
         return;
       }
-      if (before) b.push({ t: 'sphere', fields: { purging: 0 } });
-      b.audit('purge', { actor: 'operator', detail: `${n} message${n > 1 ? 's' : ''} sealed before v3 (X25519, Ed25519) purged at start: tombstones now, their envelopes and files gone` });
+      const n = purgedSince() + audited;
+      if (n) auditPurge(b, n);
     });
     mine += b.ops.filter((o) => o.t === 'delete').length;
   }
@@ -4964,10 +5012,15 @@ async function route(req, res, url) {
         if (offered.length) a.declared.instruments = offered;
       }
       // past the Sphere's storage quota, a profile change is refused (on Redis each is the whole record
-      // again, up to 16 KB); new keys sent alone still go: without its first keys a member can't take
-      // part in a sealed Sphere, and one whose keys leaked must still be able to replace them
+      // again, about 9.5 KB with keys v2, and a `keys` event the chain keeps for good); new keys sent
+      // alone still go: a member's first (without them it can't take part in a sealed Sphere), then one
+      // replacement a day (one whose keys leaked must still be able to replace them), by the chain
       const rekey = !!keys && keyHash(keys) !== keyHash(keysOf(a));
-      if (!(rekey && Object.keys(body).every((k) => k === 'keys')) && storageFull(JSON.stringify(a).length)) throw storageErr(me);
+      if (storageFull(jsonBytes(rekey ? { ...a, keys } : a))) {
+        if (!(rekey && Object.keys(body).every((k) => k === 'keys'))) throw storageErr(me);
+        const last = keysOf(a) ? lastRekey(me.id) : 0;
+        if (Date.now() - last < REKEY_FULL_MS) throw storageErr(me, `While it's full, a member's new keys go once a day: ${a.name}'s were replaced at ${new Date(last).toISOString()}.`);
+      }
       if (rekey) {
         // the hash of the record published, as content: the chain holds every key a member published (#277)
         const kh = keyHash(keys);
@@ -5320,9 +5373,19 @@ async function reserveOr(me, id, bytes, left) {
   if (ok === 'full') await store.commit(() => { throw storageErr(me); });
   if (ok !== true) throw quotaErr();
 }
-function storageErr(me) {
+function storageErr(me, more = '') {
   const max = S.policy.maxSphereBytes;
-  return denyErr('storage_full', 507, `This Sphere's storage is full: it holds ${fmtBytes(store.storageBytes())}, and its admins set ${fmtBytes(max)} for it. New messages, files, channels, members of a channel and profile changes are refused until an admin keeps fewer messages or raises that limit in Policy.`, me?.id ?? null, null, null, `storage:${me?.id ?? 'operator'}`);
+  return denyErr('storage_full', 507, `This Sphere's storage is full: it holds ${fmtBytes(store.storageBytes())}, and its admins set ${fmtBytes(max)} for it. New messages, files, channels, members of a channel and profile changes are refused until an admin keeps fewer messages or raises that limit in Policy.${more ? ` ${more}` : ''}`, me?.id ?? null, null, null, `storage:${me?.id ?? 'operator'}`);
+}
+// Past the quota, a member replaces its keys at most once in REKEY_FULL_MS: when it last did, as the
+// chain says (its newest `keys` event that replaced keys; 0: never)
+const REKEY_FULL_MS = 864e5;
+function lastRekey(id) {
+  for (let i = auditEvents.length - 1; i >= 0; i--) {
+    const e = auditEvents[i];
+    if (e?.type === 'keys' && e.actor === id && / published new keys /.test(e.detail) && e.hash === hashEvent(e)) return Date.parse(e.ts) || 0;
+  }
+  return 0;
 }
 
 // token bucket: `perMin` a minute, refilled continuously (the fs store)

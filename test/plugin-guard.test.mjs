@@ -46,11 +46,10 @@ const denied = (r) => r.decision?.permissionDecision === 'deny';
 describe('the guard (scripts/guard.mjs)', () => {
   // hooks.json has the plugin's MCP server answer it (test/plugin-hooks.test.mjs); run on its own,
   // as below, it's the same guard as a command hook
-  test('hooks.json runs it before Bash, Read, Grep, Glob, the edits and WebFetch, with a short timeout and no program to start', () => {
+  test('hooks.json runs it before every tool (Bash, Read, Grep, Glob, the edits, WebFetch, Monitor, PowerShell, …), with a short timeout and no program to start', () => {
     const pre = readJson(path.join(PLUGIN, 'hooks', 'hooks.json')).hooks.PreToolUse;
     assert.equal(pre.length, 1);
-    const tools = pre[0].matcher.split('|');
-    for (const t of ['Bash', 'Read', 'Grep', 'Glob', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'WebFetch']) assert.ok(tools.includes(t), t);
+    assert.equal(pre[0].matcher, '*');
     const [h] = pre[0].hooks;
     assert.equal(h.type, 'mcp_tool');
     assert.equal(h.server, 'plugin:obysphere:obysphere');

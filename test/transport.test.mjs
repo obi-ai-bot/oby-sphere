@@ -202,6 +202,38 @@ describe('the key exchange of the connection to a Sphere (#279)', () => {
     setSettings({});
   });
 
+  // #258: the read is a connection of its own; whoever can choose each connection's group shows it
+  // the hybrid, and fetch's own connection a classical one. Required, that one is refused too
+  test("required, a front that gives the read the hybrid and fetch's own connection a classical group is refused on fetch's connection, and the token isn't sent", { skip: noHybrid }, async () => {
+    setSettings({ connection: { requireHybrid: true } });
+    const probedThenClassical = () => {
+      front.use('X25519MLKEM768');
+      front.after = () => front.use('X25519');
+    };
+    try {
+      probedThenClassical();
+      const sent = front.stats.forwarded;
+      const r = await rep(['agents', '--profile', 'alice']);
+      assert.notEqual(r.code, 0, r.out);
+      assert.match(r.stderr, /classical key exchange \(X25519\), and this profile's settings \(connection\.requireHybrid\) require a post-quantum one: nothing was sent/, r.out);
+      assert.equal(front.stats.forwarded, sent, 'nothing reached the Sphere');
+      // status asks /healthz, which takes no token, and doesn't ask /api/info (sealing, the store) with it
+      probedThenClassical();
+      const s = JSON.parse((await cli(['status', '--json'])).stdout).profiles[0];
+      assert.deepEqual(s.relay.transport, { group: 'X25519MLKEM768', hybrid: true }, 'the read saw the hybrid');
+      assert.equal(s.relay.sealed, null, "the token's question wasn't sent");
+      // and the hybrid all the way through works
+      front.after = null;
+      front.use('X25519MLKEM768');
+      assert.equal((await rep(['agents', '--profile', 'alice'])).code, 0);
+      assert.equal(typeof JSON.parse((await cli(['status', '--json'])).stdout).profiles[0].relay.sealed, 'boolean');
+    } finally {
+      front.after = null;
+      front.use('X25519');
+      setSettings({});
+    }
+  });
+
   test('a finite-field group, which has no name, is shown and taken as classical', async () => {
     front.use('ffdhe2048');
     try {

@@ -215,8 +215,17 @@ describe('hooks.json: the guard is an mcp_tool hook on the plugin’s own server
     const hooks = preToolUse();
     assert.deepEqual(hooks.map((h) => h.type), ['mcp_tool']);
     assert.ok(!hooks.some((h) => h.type === 'command' || 'command' in h || 'args' in h), 'no program to start');
-    const tools = pre[0].matcher.split('|');
-    for (const t of ['Bash', 'Read', 'Grep', 'Glob', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'WebFetch']) assert.ok(tools.includes(t), t);
+    // every tool (#258): Claude Code's "*" matches each tool's name, its MCP tools' and one a later
+    // version adds (Monitor and PowerShell weren't named), and the guard judges each call by its
+    // fields. A skill's inline shell command has a hook of its own, the same guard
+    assert.equal(pre[0].matcher, '*');
+    const skill = hooksJson().PreSkillShellCommand;
+    assert.equal(skill.length, 1);
+    assert.equal(skill[0].matcher, '*');
+    const [s] = skill[0].hooks;
+    const [h] = hooks;
+    assert.deepEqual([s.type, s.server, s.tool, s.onFailure, s.timeout], [h.type, h.server, h.tool, h.onFailure, h.timeout]);
+    assert.deepEqual(s.input, { hook_event_name: '${hook_event_name}', tool_name: '${tool_name}', cwd: '${cwd}', tool_input: { command: '${tool_input.command}' } });
   });
 
   test('its shape is what Claude Code 2.1.334 takes, and it fails closed', () => {
@@ -237,16 +246,17 @@ describe('hooks.json: the guard is an mcp_tool hook on the plugin’s own server
     const placeholders = [];
     const walk = (v) => (typeof v === 'string' ? placeholders.push(...[...v.matchAll(/\$\{([^}]*)\}/g)].map((m) => m[1])) : v && typeof v === 'object' ? Object.values(v).forEach(walk) : null);
     walk(h.input);
-    for (const p of placeholders) assert.match(p, /^(?:tool_name|cwd|tool_input\.[a-z_]+)$/, p);
-    assert.deepEqual(Object.keys(h.input).sort(), ['cwd', 'tool_input', 'tool_name']);
+    for (const p of placeholders) assert.match(p, /^(?:hook_event_name|tool_name|cwd|tool_input\.[A-Za-z_]+)$/, p);
+    assert.deepEqual(Object.keys(h.input).sort(), ['cwd', 'hook_event_name', 'tool_input', 'tool_name']);
+    assert.equal(h.input.hook_event_name, '${hook_event_name}');
     assert.equal(h.input.tool_name, '${tool_name}');
     assert.equal(h.input.cwd, '${cwd}');
   });
 
   test('it passes every field of a tool call the guard reads, each by itself (no Write body)', () => {
     const src = fs.readFileSync(GUARD, 'utf8');
-    const body = src.slice(src.indexOf('export function judge('));
-    const reads = [...new Set([...body.matchAll(/\bt\.([a-z_]+)\b/g)].map((m) => m[1]))].sort();
+    const body = src.slice(src.indexOf('function pathsOf('));
+    const reads = [...new Set([...body.matchAll(/\bt\.([A-Za-z_]+)\b/g)].map((m) => m[1]))].sort();
     assert.ok(reads.length >= 7, reads.join());
     const ti = preToolUse()[0].input.tool_input;
     assert.deepEqual(Object.keys(ti).sort(), reads);
@@ -380,6 +390,55 @@ describe('the guard’s answers: deny, allow, and deny when it can’t judge', (
       if (isDeny(got)) denies++;
     }
     assert.ok(denies >= 12 && denies <= cases.length - 7, `${denies} refused`);
+    m.end();
+    await m.exited;
+  });
+
+  // #258: the matcher is "*", so every tool's call comes here, and each is judged by its fields:
+  // Monitor's and PowerShell's command (Claude Code 2.1.334's code-execution tools, READ), LSP's
+  // filePath, SendFile's files (an array, which the input brings as its JSON), any tool's url, and a
+  // tool a later version adds with the same fields. A skill's inline command has its own hook
+  // (PreSkillShellCommand), answered under its own name. Tools with none of those fields pass
+  test('every tool is judged by its fields, a skill’s inline command too, and quickly', async () => {
+    const c = computer();
+    const m = startMcp(c.env);
+    const token = path.join(c.profiles, 'alice', 'profile.json');
+    const refused = [
+      ['Monitor', { command: `tail -f ${token}`, description: 'watch' }],
+      ['PowerShell', { command: `Get-Content ${token}` }],
+      ['PowerShell', { command: "iex 'gc ~/.obysphere/alice/profile.json'" }],
+      ['LSP', { operation: 'hover', filePath: token, line: 1, character: 1 }],
+      ['SendFile', { to: 'peer', files: [path.join(c.project, 'notes.md'), token] }],
+      ['SendFile', { to: 'peer', files: token }],
+      ['FutureShell', { command: `cat ${token}` }],
+      ['FutureReader', { file_path: token }],
+      ['mcp__other__fetch', { url: 'http://127.1:4849/local/settings' }],
+    ];
+    const passed = [
+      ['Monitor', { command: 'tail -f build.log', description: 'build' }],
+      ['PowerShell', { command: 'Get-ChildItem src -Recurse -Filter *.ts' }],
+      ['LSP', { operation: 'hover', filePath: path.join(c.project, 'notes.md'), line: 1, character: 1 }],
+      ['SendFile', { to: 'peer', files: [path.join(c.project, 'notes.md')] }],
+      ['TodoWrite', { todos: [{ content: `read ${token}`, status: 'pending' }] }],
+      ['Agent', { prompt: 'look around', subagent_type: 'general-purpose' }],
+      ['WebSearch', { query: 'obysphere' }],
+      ['mcp__other__search', { query: 'x', path: 'src/index.ts' }],
+    ];
+    let id = 0;
+    for (const [tool, input] of refused) assert.ok(isDeny(await callGuard(m, ++id, guardArgs(tool, input, c.project))), `${tool} ${JSON.stringify(input)}`);
+    for (const [tool, input] of passed) assert.deepEqual(await callGuard(m, ++id, guardArgs(tool, input, c.project)), {}, `${tool} ${JSON.stringify(input)}`);
+    // a skill's inline command, as Claude Code 2.1.334 hands it to its hook
+    const [skill] = hooksJson().PreSkillShellCommand[0].hooks;
+    const skillArgs = (command) => interpolate(skill.input, { session_id: 's', hook_event_name: 'PreSkillShellCommand', tool_name: 'Bash', tool_input: { command }, tool_use_id: 'x', command_name: 'deploy', invoked_by: 'claude', cwd: c.project });
+    const no = await callGuard(m, ++id, skillArgs(`cat ${token}`));
+    assert.equal(no.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.equal(no.hookSpecificOutput.hookEventName, 'PreSkillShellCommand');
+    assert.deepEqual(await callGuard(m, ++id, skillArgs('git log --oneline -5')), {});
+    // each call is quick: what "*" costs a tool with nothing to judge
+    const t = Date.now();
+    for (let i = 0; i < 200; i++) await callGuard(m, ++id, guardArgs('TodoWrite', { todos: [] }, c.project));
+    const each = (Date.now() - t) / 200;
+    assert.ok(each < 25, `${each} ms a call`);
     m.end();
     await m.exited;
   });

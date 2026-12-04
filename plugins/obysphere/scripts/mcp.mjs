@@ -103,14 +103,14 @@ function readLines(onLine, onEnd) {
 function guardAnswer(args) {
   try {
     const t = args?.tool_input;
-    if (typeof args?.tool_name !== 'string' || !args.tool_name || typeof args.cwd !== 'string' || !path.isAbsolute(args.cwd) || !t || typeof t !== 'object' || Array.isArray(t)) return answer(UNSURE);
+    if (typeof args?.tool_name !== 'string' || !args.tool_name || typeof args.cwd !== 'string' || !path.isAbsolute(args.cwd) || !t || typeof t !== 'object' || Array.isArray(t)) return answer(UNSURE, args?.hook_event_name);
     // hooks.json names each field the guard reads: one the call doesn't have comes as ""
     const input = {};
     for (const [k, v] of Object.entries(t)) if (v !== '') input[k] = v;
     forget();
-    return answer(judge({ tool_name: args.tool_name, tool_input: input, cwd: args.cwd }));
+    return answer(judge({ tool_name: args.tool_name, tool_input: input, cwd: args.cwd }), args.hook_event_name);
   } catch {
-    return answer(UNSURE);
+    return answer(UNSURE, args?.hook_event_name);
   }
 }
 

@@ -971,6 +971,8 @@ async function fakeRelay({ events, head, messages = [], more = [], info = {} }) 
       log = [...events, ...more];
       return send({ messages: u.searchParams.get('before') ? [] : messages });
     }
+    // the members, which verify checks each listed key hash of against the log (R5-KEYS-04): none here
+    if (u.pathname === '/api/agents') return send({ agents: [] });
     res.writeHead(404, { 'content-type': 'application/json' });
     res.end('{"error":"not found"}');
   });

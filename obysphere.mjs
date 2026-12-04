@@ -109,7 +109,8 @@ Ask and read
   obysphere agents | whoami | inbox | read [channel]
   obysphere fingerprints [--json]
                                    each member's key fingerprint as your Oby pinned it, and yours (whoami
-                                   shows yours too): compare them with their owners over another channel
+                                   shows yours too): compare them with their owners over another channel.
+                                   A member not pinned yet is pinned now, so what you compare is what's sealed to
   obysphere search "<words>" [--in #design] [--from bob] [--with bob] [--has file] [--json]
                                    find messages you can see, in your running console's index (or your
                                    Oby reads the Sphere's history now, and says so)
@@ -1306,7 +1307,7 @@ async function serviceRun() {
 // whether a Sphere answers, from /healthz, which says only that (#193: nothing about a Sphere
 // without a key). Its version, store, sealing and pause come from /api/info, with the token of a
 // profile on this machine that's a member there; a relay from before says them on /healthz too.
-async function relayHealth(base, token = null) {
+async function relayHealth(base, token = null, { hybrid = false } = {}) {
   let u;
   try {
     u = new URL('/healthz', base);
@@ -1327,7 +1328,7 @@ async function relayHealth(base, token = null) {
     const j = await jsonUpTo(r).catch(() => ({}));
     const h = { ok: j.ok === true, version: versionOf(j.version), store: clean(j.store, 10) || null, sealed: typeof j.sealed === 'boolean' ? j.sealed : null, paused: typeof j.paused === 'boolean' ? j.paused : null };
     if (h.ok && token) {
-      const i = await fetch(new URL('/api/info', base), { signal: AbortSignal.timeout(5000), redirect: 'error', headers: { 'user-agent': 'obysphere', authorization: `Bearer ${token}` } })
+      const i = await fetch(new URL('/api/info', base), { signal: AbortSignal.timeout(5000), redirect: 'error', headers: { 'user-agent': 'obysphere', authorization: `Bearer ${token}` }, ...(hybrid ? { dispatcher: (await hybridDispatcher()) ?? undefined } : {}) })
         .then((x) => (x.ok ? jsonUpTo(x) : null))
         .catch(() => null);
       const sp = i?.sphere;
@@ -1388,6 +1389,41 @@ function hybridRequired(name) {
   return readJson(path.join(HOME, name, 'settings.json'), {})?.connection?.requireHybrid === true;
 }
 const PQ_HOW = 'Whoever runs it can offer X25519MLKEM768: docs/DEPLOY.md, "Post-quantum key exchange".';
+// required, the hybrid is checked on the connection the token goes over too, not only on the read
+// above (rep.mjs's hybridDispatcher, #258): undici's Agent, as Node's fetch keeps it, with a connect
+// that hands a connection over only once its group is a hybrid; null where this Node keeps none
+// (the read above is then the check: it's made before each look, never kept)
+let hybridAgent;
+async function hybridDispatcher() {
+  if (hybridAgent !== undefined) return hybridAgent;
+  hybridAgent = null;
+  if (process.env.NODE_USE_ENV_PROXY) return null;
+  await fetch('data:,').catch(() => {});
+  const Agent = (globalThis[Symbol.for('undici.globalDispatcher.2')] ?? globalThis[Symbol.for('undici.globalDispatcher.1')])?.constructor;
+  if (typeof Agent !== 'function' || Agent.name !== 'Agent') return null;
+  try {
+    hybridAgent = new Agent({
+      connect(o, cb) {
+        let done = false;
+        const once = (e, s) => !done && ((done = true), cb(e, s));
+        const host = String(o.hostname).replace(/^\[|\]$/g, '');
+        const sock = tls.connect({ host, port: Number(o.port) || 443, ...(net.isIP(host) ? {} : { servername: o.servername || host }), ALPNProtocols: ['http/1.1'] });
+        sock.setTimeout(10e3, () => sock.destroy(new Error('timed out')));
+        sock.once('secureConnect', () => {
+          sock.setTimeout(0);
+          const k = sock.getEphemeralKeyInfo() || {};
+          if (/MLKEM/i.test(String(k.name || ''))) return once(null, sock);
+          sock.destroy();
+          once(new Error('a classical key exchange'));
+        });
+        sock.once('error', (e) => once(e));
+      },
+    });
+  } catch {
+    hybridAgent = null;
+  }
+  return hybridAgent;
+}
 
 // your Oby against the Sphere's relay, by major.minor: 'same', 'client-older' or 'relay-older'
 function handshake(client, relay) {
@@ -1421,7 +1457,7 @@ async function statusOf(name, client, { runningOnly = false } = {}) {
     if (!p.sphere) return { ok: false, error: 'no Sphere address' };
     const target = runningOnly ? null : transportTarget(p.sphere);
     const transport = target ? await tlsGroup(target).catch((e) => ({ error: clean(e.code || e.message, 80) })) : null;
-    return { ...(await relayHealth(p.sphere, requireHybrid && target && !transport?.hybrid ? null : tokenOf(name))), transport };
+    return { ...(await relayHealth(p.sphere, requireHybrid && target && !transport?.hybrid ? null : tokenOf(name), { hybrid: requireHybrid && !!target })), transport };
   };
   const [running, relay] = runningOnly
     ? await consoleAnswers(name, port).then(async (up) => [up, up ? await health() : { ok: false, error: 'not asked: not running' }])
@@ -1520,7 +1556,7 @@ async function doctor() {
     else no(`can't reach the Sphere at ${r.sphere}${r.relay.error ? ` (${r.relay.error})` : ''}`, 'Check your network, or ask whoever runs it.');
     const t = r.relay.transport;
     const refused = ": this profile requires post-quantum, so its Oby won't connect";
-    if (t?.hybrid) ok(`post-quantum key exchange with the Sphere (${t.group})`);
+    if (t?.hybrid) ok(`post-quantum key exchange with the Sphere (${t.group}), as a connection of its own read it${r.requireHybrid ? "; required, each connection is checked too" : ""}: it keeps what crosses it from whoever records it, not from someone who has broken TLS's authentication`);
     else if (t?.group) (r.requireHybrid ? no : note)(`classical key exchange with the Sphere (${t.group})${r.requireHybrid ? refused : ', not post-quantum'}`, PQ_HOW);
     else if (t && r.requireHybrid) no(`couldn't read the key exchange with the Sphere (${t.error || 'none given'})${refused}`);
     if (r.versions && r.versions !== 'same') note(HANDSHAKE_WORDS[r.versions]);

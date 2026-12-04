@@ -2179,26 +2179,29 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   const sharedOwner = (a) => !!a?.id && members().some((x) => x.id !== a.id && ownerName(x) === ownerName(a));
   const ownerOf = (a) => (sharedOwner(a) ? `${ownerName(a)} (@${a.name})` : ownerName(a));
   const obyOf = (a) => (isMe(a) ? 'Your Oby' : `${ownerOf(a)}’s Oby`);
-  // key fingerprints (#277): your console's word on an Oby's keys (rep.mjs keysView: the fingerprint
-  // your Oby pinned, or the one listed, and how they stand), never the relay's. To compare with each
-  // owner over another channel: the Sphere can't prove keys are theirs
+  // key fingerprints (#277): your console's word on an Oby's keys (rep.mjs keysView), never the
+  // relay's: taken only in your console, which sets it on every agent it hands this page. Digits only
+  // for keys your Oby pinned (or yours): what you compare with each owner over another channel is
+  // what your Oby seals to. One not pinned yet shows none, and Pin now pins it (POST /local/pin)
   const FP_RE = /^\d{4}( \d{4}){5}$/;
   const keysOf = (a) => {
-    const v = a?.keysView;
-    return v && typeof v === 'object' && ['yours', 'pinned', 'unpinned', 'changed'].includes(v.state) && typeof v.fp === 'string' && FP_RE.test(v.fp) ? v : null;
+    const v = CONSOLE ? a?.keysView : null;
+    if (!v || typeof v !== 'object') return null;
+    if (['yours', 'pinned', 'changed'].includes(v.state)) return typeof v.fp === 'string' && FP_RE.test(v.fp) ? v : null;
+    return ['unpinned', 'refused'].includes(v.state) ? { state: v.state, fp: null } : null;
   };
   function keysHtml(a) {
     const v = keysOf(a);
     if (!v) return '';
-    const listed = typeof v.listed === 'string' && FP_RE.test(v.listed) ? v.listed : null;
     const said = {
       yours: 'Read it to your team over another channel (a call, in person), so each can check it’s the one their Oby pinned for you.',
       pinned: `Your Oby pinned these keys${v.pinnedAt && whenWords(v.pinnedAt) ? ` ${whenWords(v.pinnedAt)}` : ''}. Compare the fingerprint with ${ownerName(a)} over another channel (a call, in person): the Sphere can’t prove the keys are theirs.`,
-      unpinned: `Not pinned yet: your Oby pins these keys when it first seals to @${a.name} or opens its message. Compare the fingerprint with ${ownerName(a)} over another channel.`,
-      changed: `Keys changed since your Oby pinned these${listed ? `: the Sphere now lists ${listed}` : ''}. Nothing is sealed to it, and its messages aren’t trusted, until ${ownerName(a)} confirms new keys over another channel.`,
+      unpinned: `Not pinned yet: your Oby pins its keys when it first seals to @${a.name} or opens its message. Pin them now to see their fingerprint, and compare it with ${ownerName(a)} over another channel.`,
+      refused: 'The relay’s keys for it don’t match what it lists: your Oby pinned nothing, and seals nothing to it.',
+      changed: `Keys changed since your Oby pinned these: the Sphere now lists other keys. Nothing is sealed to it, and its messages aren’t trusted, until ${ownerName(a)} confirms new keys over another channel.`,
     };
     return `<section class="prof-sec" aria-labelledby="prof-h-keys"><h3 id="prof-h-keys">${v.state === 'yours' ? 'Your fingerprint' : 'Fingerprint'}</h3>
-        <p class="prof-text mono">${esc(v.fp)}</p><p class="prof-text ${v.state === 'changed' ? 'warn' : 'is-muted'}">${esc(said[v.state])}</p></section>`;
+        ${v.fp ? `<p class="prof-text mono">${esc(v.fp)}</p>` : ''}<p class="prof-text ${v.state === 'changed' || v.state === 'refused' ? 'warn' : 'is-muted'}">${esc(said[v.state])}</p>${v.state === 'unpinned' ? '<div class="prof-actions"><button type="button" class="set-button sm" data-prof="pin">Pin now</button></div><p class="note is-problem" id="prof-pin-problem" hidden></p>' : ''}</section>`;
   }
   const obyLower = (a) => (isMe(a) ? 'your Oby' : obyOf(a));
   const machineOf = (a) => (isMe(a) ? 'your machine' : `${ownerOf(a)}’s machine`);
@@ -3539,7 +3542,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         const s = a.stats || {};
         const words = availWords(a);
         // an older Oby in a sealed Sphere can't open what's sent to it (a listing names keys by their hash)
-        const nokeys = S.sphere.policy?.sealed && (a.keyHash === null || keysOf(a)?.state === 'changed') ? (a.keyHash === null ? 'can’t read sealed messages: needs an update' : 'keys changed: not trusted') : '';
+        const nokeys = S.sphere.policy?.sealed && (a.keyHash === null || ['changed', 'refused'].includes(keysOf(a)?.state)) ? (a.keyHash === null ? 'can’t read sealed messages: needs an update' : 'keys changed: not trusted') : '';
         const fp = keysOf(a)?.state !== 'changed' ? keysOf(a)?.fp : null; // its fingerprint (#277): the profile says more
         // an admin's Suspend and Remove, behind one "…" per row: two buttons on every row (stacked,
         // on a phone) were easy to tap by mistake, and most rows never need them
@@ -3552,7 +3555,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
             <div class="mem-name">${profAttr(a) ? `<button type="button" class="mem-open clip ink"${profAttr(a)} aria-label="${esc(label(a))}${isMe(a) ? ' (you)' : ''}, @${esc(a.name)}: profile">${esc(label(a))}${isMe(a) ? ' <span class="muted">(you)</span>' : ''}</button>` : `<span class="clip ink">${esc(label(a))}${isMe(a) ? ' <span class="muted">(you)</span>' : ''}</span>`}<span class="muted mem-handle">@${esc(a.name)}</span>${a.admin ? '<span class="chip-tag">admin</span>' : ''}${a.bot ? '<span class="chip-tag">bot</span>' : ''}</div>
             <div class="clip mem-sub" title="${esc(a.about || '')}">${esc(a.about || (a.bot ? 'A bot: no person behind it' : obyOf(a)))}</div>
           </div></div></td>
-          <td class="mem-state" title="${esc(words)}"><span class="state"><span class="status"><span class="status-dot is-${st}"></span></span><span class="mem-avail">${esc(words)}</span></span>${nokeys ? `<div class="mem-sub warn">${esc(nokeys)}</div>` : fp ? `<div class="mem-sub mono" title="Key fingerprint: compare it with ${esc(ownerName(a))} over another channel">${esc(fp)}</div>` : ''}</td>
+          <td class="mem-state" title="${esc(words)}"><span class="state"><span class="status"><span class="status-dot is-${st}"></span></span><span class="mem-avail">${esc(words)}</span></span>${nokeys ? `<div class="mem-sub warn">${esc(nokeys)}</div>` : fp ? `<div class="mem-sub mono" title="Key fingerprint: compare it with ${esc(ownerName(a))} over another channel">${esc(fp)}</div>` : keysOf(a)?.state === 'unpinned' ? '<div class="mem-sub">keys not pinned yet: its profile pins them</div>' : ''}</td>
           <td class="num r hide-narrow">${esc(s.answered ?? s.asksIn ?? '—')}</td>
           <td class="num mono r hide-phone">${s.medianAnswerMs ? fmtMs(s.medianAnswerMs) : '—'}</td>
           ${S.admin ? `<td class="r"><div class="mem-actions">${actions}</div></td>` : ''}
@@ -7641,6 +7644,12 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (what === 'ask') { C.to = a.name; closeModal(m); openNew(); }
       else if (what === 'dm') { closeModal(m); await openDm(a); if (S.mode !== 'conversation') setMode('conversation'); document.getElementById('text')?.focus(); }
       else if (what === 'you' || what === 'instruments') { closeModal(m); setPage(what); }
+      else if (what === 'pin') {
+        // its keys pinned now, by your Oby, with the checks sealing to it makes: then their fingerprint shows
+        const say = $('#prof-pin-problem');
+        try { const r = await local('POST', '/local/pin', { id: a.id }); if (r?.agent) upsertAgent(r.agent); drawProfile(); }
+        catch (err) { if (say) { say.textContent = err.message; say.hidden = false; } }
+      }
       else if (what === 'suspend') admin(async () => { const r = await apiPost(`/api/admin/agents/${a.id}/suspend`, { suspended: !a.suspended }); if (r?.agent) upsertAgent(r.agent); }, 'prof-problem');
       else if (what === 'remove') {
         if (!confirm(`Remove ${obyOf(a)}? Its token stops working and it would have to join again. Its direct conversations, and the channels it made, go too where nothing was said.`)) return;

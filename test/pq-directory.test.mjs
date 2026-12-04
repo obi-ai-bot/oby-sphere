@@ -52,17 +52,32 @@ test("a pin never moves to a suite ranked lower, and a suite that isn't ranked i
 
 test("the page shows a fingerprint as your console gives it (keysView), says each state, escapes an owner's name, and notes the first message's", () => {
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  const ctx = { esc, whenWords: () => 'Dec 4', ownerName: (a) => a.owner };
-  vm.createContext(ctx);
-  vm.runInContext(`${constSource('FP_RE')}\n${constSource('keysOf')}\n${fnSource('keysHtml')}\n${fnSource('msgMarks')}\nthis.f = { keysHtml, msgMarks };`, ctx);
+  const page = (CONSOLE) => {
+    const ctx = { esc, whenWords: () => 'Dec 4', ownerName: (a) => a.owner, CONSOLE };
+    vm.createContext(ctx);
+    vm.runInContext(`${constSource('FP_RE')}\n${constSource('keysOf')}\n${fnSource('keysHtml')}\n${fnSource('msgMarks')}\nthis.f = { keysHtml, msgMarks };`, ctx);
+    return ctx;
+  };
+  const ctx = page({});
   const fp = '7512 0143 1398 8086 3320 2334';
   const bob = (keysView) => ({ id: 'a_bob', name: 'bob', owner: 'Bob <b>Test</b>', keysView });
   const pinned = ctx.f.keysHtml(bob({ state: 'pinned', fp, pinnedAt: '2026-12-04T10:00:00Z' }));
   assert.match(pinned, new RegExp(`<p class="prof-text mono">${fp}</p>`));
   assert.match(pinned, /Compare the fingerprint with Bob &lt;b&gt;Test&lt;\/b&gt; over another channel/);
   assert.ok(!pinned.includes('<b>'), 'an owner name is text');
-  assert.match(ctx.f.keysHtml(bob({ state: 'changed', fp, listed: '0000 1111 2222 3333 4444 5555' })), /class="prof-text warn">Keys changed since your Oby pinned these: the Sphere now lists 0000 1111 2222 3333 4444 5555/);
-  assert.match(ctx.f.keysHtml(bob({ state: 'unpinned', fp })), /Not pinned yet/);
+  const changed = ctx.f.keysHtml(bob({ state: 'changed', fp, listed: '0000 1111 2222 3333 4444 5555' }));
+  assert.match(changed, /class="prof-text warn">Keys changed since your Oby pinned these: the Sphere now lists other keys/);
+  assert.ok(!changed.includes('0000 1111'), 'no digits for keys your Oby never pinned (R5-KEYS-02)');
+  // not pinned yet: no digits, whatever keysView says, and Pin now (R5-KEYS-02)
+  const unpinned = ctx.f.keysHtml(bob({ state: 'unpinned', fp }));
+  assert.match(unpinned, /Not pinned yet/);
+  assert.ok(!unpinned.includes(fp), unpinned);
+  assert.match(unpinned, /data-prof="pin">Pin now</);
+  const refused = ctx.f.keysHtml(bob({ state: 'refused', fp }));
+  assert.match(refused, /class="prof-text warn">The relay’s keys for it don’t match what it lists/);
+  assert.ok(!refused.includes(fp));
+  // the Sphere's own page, not your console: no keysView is taken at all (R5-KEYS-01)
+  assert.equal(page(null).f.keysHtml(bob({ state: 'pinned', fp })), '', 'only your console says it');
   assert.match(ctx.f.keysHtml({ ...bob({ state: 'yours', fp }) }), /Your fingerprint<\/h3>/);
   for (const v of [null, { state: 'pinned', fp: '<img src=x>' }, { state: 'made-up', fp }, { state: 'pinned', fp: '1234' }]) assert.equal(ctx.f.keysHtml(bob(v)), '', `nothing for ${JSON.stringify(v)}`);
   const marks = ctx.f.msgMarks({ newKeys: fp, fromPinned: { name: 'bob', owner: 'Bob Test' }, verified: true });
@@ -233,7 +248,8 @@ describe("a representative's keys, pins and directory", () => {
     s.reset();
     const e2 = JSON.parse((await s.rep(['fingerprints', '--json', '--profile', 'erin'])).out);
     assert.equal(e2.members.find((m) => m.handle === 'bob').state, 'changed');
-    assert.equal(e2.members.find((m) => m.handle === 'bob').listed, await fp('bob'));
+    assert.equal(e2.members.find((m) => m.handle === 'bob').fingerprint, await fp('mallory'), 'the pinned one, and no digits for what the Sphere lists now (R5-KEYS-02)');
+    assert.ok(!('listed' in e2.members.find((m) => m.handle === 'bob')));
     const text = await s.rep(['fingerprints', '--profile', 'erin']);
     assert.match(text.out, /CHANGED/, text.out);
   });
@@ -297,5 +313,104 @@ describe("a representative's keys, pins and directory", () => {
     assert.equal(joined.length, 6);
     for (const e of joined) assert.match(String(e.content), /^[0-9a-f]{96}$/, 'each join carries the hash of the keys it joined with');
     assert.equal(joined.find((e) => e.actor === s.ids.bob).content, pq.keyHash(await keys('bob')));
+  });
+
+  test('fingerprints pins a member not pinned yet, with the checks sealing makes, and shows no digits for one it can\'t pin (R5-KEYS-02)', async () => {
+    s.reset();
+    unpin('erin', 'bob');
+    unpin('erin', 'carol');
+    const carol = await keys('carol');
+    const mallory = await keys('mallory');
+    // carol listed under mallory's keys' hash, served her own: they don't match
+    s.h.json = lie('erin', s.ids.carol, { hash: pq.keyHash(mallory), rec: carol });
+    const j = JSON.parse((await s.rep(['fingerprints', '--json', '--profile', 'erin'])).out);
+    const bob = j.members.find((m) => m.handle === 'bob');
+    assert.equal(bob.state, 'pinned');
+    assert.equal(bob.pinnedNow, true);
+    assert.equal(bob.fingerprint, pq.fingerprint(pq.keyHash(await keys('bob'))));
+    assert.equal(peers('erin')[s.ids.bob].kem, (await keys('bob')).kem, 'what erin\'s owner compares is what erin\'s Oby seals to');
+    const c = j.members.find((m) => m.handle === 'carol');
+    assert.equal(c.state, 'refused');
+    assert.equal(c.fingerprint, null, 'no digits for keys it never pinned');
+    assert.ok(!peers('erin')[s.ids.carol]?.kem, 'nothing pinned for carol');
+    const text = await s.rep(['fingerprints', '--profile', 'erin']);
+    assert.match(text.out, /@carol \(Carol Test\)\s+—\s+NOT PINNED/, text.out);
+  });
+
+  test("the console: no digits for a member not pinned yet, Pin now pins it, and no path hands the page the relay's keysView (R5-KEYS-01, -02)", async () => {
+    s.reset();
+    unpin('alice', 'dave');
+    const port = await freePort();
+    const dir = path.join(s.home, 'alice');
+    const proc = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'ui', '--profile', 'alice', '--port', String(port)], { env: s.env(), stdio: ['ignore', 'pipe', 'pipe'] });
+    s.procs.push(proc);
+    let out = '';
+    proc.stdout.on('data', (d) => (out += d));
+    proc.stderr.on('data', (d) => (out += d));
+    const call = (method, p, body) =>
+      new Promise((resolve, reject) => {
+        const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+        const req = http.request({ host: '127.0.0.1', port, path: p, method, headers: { host: `alice.localhost:${port}`, ...consoleAuth(dir, port), ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) } }, (res) => {
+          let b = '';
+          res.on('data', (d) => (b += d));
+          res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(b || '{}') }));
+        });
+        req.on('error', reject);
+        req.end(data);
+      });
+    try {
+      await waitFor(() => /your console for/.test(out), 30000, `alice's console\n${out}`);
+      const dave = (await call('GET', '/api/agents')).json.agents.find((a) => a.id === s.ids.dave);
+      assert.deepEqual(dave.keysView, { state: 'unpinned', fp: null });
+      const pinned = await call('POST', '/local/pin', { id: s.ids.dave });
+      assert.equal(pinned.status, 200, JSON.stringify(pinned.json));
+      assert.equal(pinned.json.agent.keysView.state, 'pinned');
+      assert.equal(pinned.json.agent.keysView.fp, pq.fingerprint(pq.keyHash(await keys('dave'))));
+      assert.equal(peers('alice')[s.ids.dave].kem, (await keys('dave')).kem);
+      assert.equal((await call('POST', '/local/pin', { id: 'a_nosuchone00' })).status, 404);
+      assert.equal((await call('GET', '/local/pin')).status, 405);
+      // an error's answer naming an agent, with words of the relay's own where the console's go
+      const forged = { state: 'pinned', fp: '0000 0000 0000 0000 0000 0000' };
+      const was = s.h.request;
+      s.h.request = async (req, url, body) => (req.method === 'POST' && /\/suspend$/.test(url.pathname) ? { status: 403, json: { error: 'no', code: 'forbidden', agent: { id: s.ids.dave, name: 'dave', keyHash: pq.keyHash(await keys('dave')), keysView: forged, keys: { suite: 'x' } }, agents: [{ id: s.ids.bob, keysView: forged }] } } : was(req, url, body));
+      const r = await call('POST', `/api/admin/agents/${s.ids.dave}/suspend`, { suspended: true });
+      s.h.request = was;
+      assert.equal(r.status, 403);
+      assert.equal(r.json.agent.keysView.fp, pq.fingerprint(pq.keyHash(await keys('dave'))), "the console's word");
+      assert.ok(!('keys' in r.json.agent));
+      assert.ok(!('keysView' in r.json.agents[0]), 'a partial agent gets none: the page keeps its own');
+    } finally {
+      await stop(proc);
+    }
+  });
+
+  test("an AI session's `read` (its shell's CLAUDECODE, CURSOR_AGENT or CODEX_SANDBOX) leaves the note to compare for a person's (R5-KEYS-03)", async () => {
+    s.reset();
+    unpin('carol', 'erin');
+    assert.equal((await s.rep(['post', 'DIR-AI-NOTE from erin', '--channel', 'dirai', '--profile', 'erin'])).code, 0);
+    for (const v of ['CLAUDECODE', 'CURSOR_AGENT', 'CODEX_SANDBOX']) {
+      const r = await s.rep(['read', 'dirai', '--profile', 'carol'], { [v]: v === 'CODEX_SANDBOX' ? 'seatbelt' : '1' });
+      assert.match(r.out, /DIR-AI-NOTE/, r.out);
+      assert.doesNotMatch(r.out, /new keys for @erin/, `${v}: ${r.out}`);
+      assert.equal(peers('carol')[s.ids.erin]?.noted, undefined, `${v}: not used up`);
+    }
+    const person = await s.rep(['read', 'dirai', '--profile', 'carol']);
+    assert.match(person.out, /DIR-AI-NOTE[^\n]*new keys for @erin/, person.out);
+    // and from then on an AI session's read shows it on that message too, without moving it
+    const again = await s.rep(['read', 'dirai', '--profile', 'carol'], { CLAUDECODE: '1' });
+    assert.match(again.out, /DIR-AI-NOTE[^\n]*new keys for @erin/, again.out);
+  });
+
+  test("admin audit verify checks each member's listed keys against its last join or keys event: new keys published pass (R5-KEYS-04)", async () => {
+    s.reset();
+    // mallory makes new keys and publishes them: a keys event with their hash
+    fs.rmSync(path.join(s.home, 'mallory', 'keys.json'));
+    assert.equal((await s.rep(['post', 'DIR-REKEY', '--profile', 'mallory'])).code, 0);
+    const listed = (await s.call('GET', '/api/agents', { tok: s.profile('alice').token })).agents.find((a) => a.id === s.ids.mallory).keyHash;
+    const ev = (await (await fetch(`${s.base}/api/audit?limit=1000`, { headers: { 'x-admin-key': ADMIN } })).json()).events.filter((e) => e.type === 'keys' && e.actor === s.ids.mallory).at(-1);
+    assert.equal(ev?.content, listed, 'a keys event with the new hash');
+    const r = await s.rep(['admin', 'audit', 'verify', '--profile', 'alice'], { OBYSPHERE_ADMIN_KEY: ADMIN });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Keys: each of the 6 members listed with keys is listed with the keys its last join or keys event recorded\./, r.out);
   });
 });

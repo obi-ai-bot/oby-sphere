@@ -75,7 +75,8 @@ export async function kemKeys(seed = crypto.randomBytes(32)) {
 // Encaps(ek) -> { ss, ct }; `rand` (48 bytes) fixes the P-384 half for tests
 export async function kemEncaps(ek, rand = crypto.randomBytes(48)) {
   ek = Buffer.from(ek);
-  if (ek.length !== SIZES.kem) throw new Error('not an MLKEM1024-P384 key');
+  // the P-384 half uncompressed (0x04), as rep.mjs and server.mjs take it: OpenSSL would also take the hybrid 0x06 and 0x07 forms
+  if (ek.length !== SIZES.kem || ek[1568] !== 4) throw new Error('not an MLKEM1024-P384 key');
   const ekPQ = ek.subarray(0, 1568);
   const ekT = ek.subarray(1568);
   const { sharedKey: ssPQ, ciphertext: ctPQ } = crypto.encapsulate(await mlkemPub(ekPQ));
@@ -125,7 +126,7 @@ export function compositeVerify(pub, m, s, ctx) {
   try {
     pub = Buffer.from(pub);
     s = Buffer.from(s);
-    if (pub.length !== SIZES.sig || s.length <= SIZES.mldsaSig || s.length > SIZES.sigMax) return false;
+    if (pub.length !== SIZES.sig || pub[2592] !== 4 || s.length <= SIZES.mldsaSig || s.length > SIZES.sigMax) return false; // its P-384 half uncompressed (0x04) only, as in rep.mjs and server.mjs
     const mp = representative(Buffer.from(m), ctx);
     const ml = crypto.createPublicKey({ key: { kty: 'AKP', alg: 'ML-DSA-87', pub: b64(pub.subarray(0, 2592)) }, format: 'jwk' });
     if (!crypto.verify(null, mp, { key: ml, context: SIG_LABEL }, s.subarray(0, SIZES.mldsaSig))) return false;
