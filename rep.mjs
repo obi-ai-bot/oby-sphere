@@ -13378,7 +13378,8 @@ function readText(f, max = 65536) {
 // (each folder's own repository, or the one it's in, up to your home folder, and those of the
 // folders right inside it). Read from their .git/config files: no git runs. The look stops at a
 // folder another user may have put a .git in (othersMayWrite): /tmp, /Users/Shared, a shared team
-// folder, a drive without permissions, or a folder someone else owns. Nor is a config read that
+// folder (by its group or an access control list), a drive without permissions, or a folder
+// someone else owns. Nor is a config read that
 // another user may write: the .git folder and its config, and the git folder a .git file names (a
 // worktree, a submodule) and its commondir, with every folder above them up to your home folder (or
 // /), are yours alone, or nothing is named.
@@ -13423,18 +13424,84 @@ function ownedUp(d, home) {
   }
   return false;
 }
-// a folder other users may write: owned by someone else (root aside), writable by everyone, or by
-// a group other than your own (any group on macOS, where every user is in staff). Windows keeps
+// a folder other users may write: owned by someone else (root aside), writable by everyone, by a
+// group other than your own (any group on macOS, where every user is in staff), or by another user
+// or a group through an access control list (macOS's File Sharing gives access so). Windows keeps
 // this in ACLs, which Node doesn't read: never there.
 function othersMayWrite(d) {
   if (process.platform === 'win32') return false;
   try {
     const st = fs.statSync(d);
     if (st.uid !== process.getuid() && st.uid !== 0) return true;
-    return (st.mode & 0o002) !== 0 || ((st.mode & 0o020) !== 0 && (process.platform === 'darwin' || st.gid !== process.getgid()));
+    if ((st.mode & 0o002) !== 0 || ((st.mode & 0o020) !== 0 && (process.platform === 'darwin' || st.gid !== process.getgid()))) return true;
+    return aclMayWrite(d, st);
   } catch {
     return true;
   }
+}
+// whether an access control list lets another user write a file or folder: an allow entry that
+// grants a write of any kind (a deny entry, as macOS puts on ~/Documents, takes away). macOS keeps
+// it apart from the mode bits: read with ls -le, the paths of one look at once (aclRead).
+// Elsewhere a list grants write only through the group bits' mask, so it's read (getfacl, or ls's
+// +) only when they grant it. When it can't be told, it may. Each path once per look (folderRepos)
+const aclSeen = new Map();
+const ACL_WRITE = new Set(['write', 'append', 'add_file', 'add_subdirectory', 'delete_child', 'delete', 'writesecurity', 'chown']);
+const myName = () => {
+  try {
+    return os.userInfo().username;
+  } catch {
+    return null;
+  }
+};
+function aclMayWrite(d, st) {
+  if (!aclSeen.has(d) && process.platform === 'darwin') aclRead([d]);
+  if (aclSeen.has(d)) return aclSeen.get(d);
+  let may = true;
+  try {
+    if (process.platform === 'darwin') may = true;
+    else if ((st.mode & 0o020) === 0) may = false;
+    else {
+      const me = myName();
+      const g = spawnSync('getfacl', ['-cp', d], { encoding: 'utf8', timeout: 5000 });
+      if (g.status === 0) may = g.stdout.split('\n').some((l) => /^(?:user|group):[^:]+:\S*w/.test(l.trim()) && !(me && l.trim().startsWith(`user:${me}:`)));
+      else if (g.error?.code === 'ENOENT') {
+        const r = spawnSync('ls', ['-ldL', d], { encoding: 'utf8', timeout: 5000 });
+        if (r.status === 0) may = /^\S{10}\+/.test(r.stdout);
+      }
+    }
+  } catch {}
+  aclSeen.set(d, may);
+  return may;
+}
+// macOS: the lists of many paths, from one ls -le per 256. Each entry's lines follow the line that
+// names it (a path is matched by the longest one it ends with); a path named more than once takes
+// any grant; one it can't place isn't kept, so it's read alone when it's asked about (and may,
+// when that fails)
+function aclRead(paths) {
+  const list = [...new Set(paths)].filter((p) => !aclSeen.has(p));
+  if (list.length > 256) {
+    for (let i = 0; i < list.length; i += 256) aclRead(list.slice(i, i + 256));
+    return;
+  }
+  if (!list.length) return;
+  const me = myName();
+  const r = spawnSync('/bin/ls', ['-ldeL', ...list], { encoding: 'utf8', timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
+  if (r.error || typeof r.stdout !== 'string') return;
+  const byLength = [...list].sort((a, b) => b.length - a.length);
+  const found = new Map();
+  let at = null;
+  for (const line of r.stdout.split('\n')) {
+    if (!line.trim()) continue;
+    if (/^\s+\d+:\s/.test(line)) {
+      if (!at) continue;
+      const m = /^\s*\d+:\s+(.+?)\s+(?:inherited\s+)?(allow|deny)\s+(\S+)\s*$/.exec(line);
+      if (!m || (m[2] === 'allow' && m[1] !== `user:${me}` && m[3].split(',').some((p) => ACL_WRITE.has(p)))) found.set(at, true);
+      continue;
+    }
+    at = byLength.find((p) => line.endsWith(` ${p}`)) ?? null;
+    if (at && !found.has(at)) found.set(at, false);
+  }
+  for (const [p, may] of found) aclSeen.set(p, may);
 }
 function githubRepoOfUrl(url) {
   const m = /^(?:(?:https?|ssh|git):\/\/(?:[^@/\s]+@)?github\.com(?::\d+)?\/|(?:[^@/\s]+@)?github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(String(url).trim());
@@ -13462,15 +13529,29 @@ function folderRepos(s) {
   const key = folders.join('\0');
   const c = folderRepoCache.get(key);
   if (c && Date.now() - c.at < (PROBE_CACHE_MS ?? 60e3)) return c.repos;
-  const configs = new Set();
-  for (const f of folders) {
-    const own = gitConfigFor(f);
-    if (own) configs.add(own);
+  aclSeen.clear();
+  const looks = folders.map((f) => {
     let kids = [];
     try {
       kids = fs.readdirSync(f, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.')).slice(0, 200);
     } catch {}
-    for (const k of kids) if (fs.existsSync(path.join(f, k.name, '.git'))) configs.add(gitConfigFor(path.join(f, k.name)));
+    return [f, kids.map((k) => path.join(f, k.name)).filter((k) => fs.existsSync(path.join(k, '.git')))];
+  });
+  // macOS: the access control lists of the folders and git files the look reads, at once
+  if (process.platform === 'darwin') {
+    const home = realOr(os.homedir());
+    const up = [];
+    for (const [f, kids] of looks) {
+      for (let d = f, i = 0; i < 40 && d !== home && d !== path.parse(d).root; i++, d = path.dirname(d)) up.push(d);
+      for (const k of [f, ...kids]) up.push(k, path.join(k, '.git'), path.join(k, '.git', 'config'));
+    }
+    aclRead(up.filter((p) => fs.existsSync(p)));
+  }
+  const configs = new Set();
+  for (const [f, kids] of looks) {
+    const own = gitConfigFor(f);
+    if (own) configs.add(own);
+    for (const k of kids) configs.add(gitConfigFor(k));
   }
   const repos = [];
   for (const cf of configs) if (cf) for (const r of githubRemotes(cf)) if (!repos.some((x) => x.toLowerCase() === r.toLowerCase())) repos.push(r);
