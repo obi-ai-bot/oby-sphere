@@ -19,7 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { makeFakeRuntimes } from './fake-runtimes.mjs';
 import { startHostileRelay } from './hostile-relay.mjs';
 import { consoleAuth } from './console-auth-helpers.mjs';
-import { keysOnly, withoutEnvelopes } from './sealing-hostile-helpers.mjs';
+import { envelope3 } from './sealing-hostile-helpers.mjs';
+import * as pq from './pq-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -54,7 +55,7 @@ const stop = (p) =>
     p.kill('SIGTERM');
   });
 
-// ---- envelopes as API.md describes them, made here (a relay can make all but the signature)
+// ---- what a relay can make of an envelope: all but the signature (envelope3, test/sealing-hostile-helpers.mjs)
 const b64 = (b) => Buffer.from(b).toString('base64url');
 const unb64 = (s) => Buffer.from(String(s), 'base64url');
 const gcm = (key, data) => {
@@ -63,35 +64,6 @@ const gcm = (key, data) => {
   const ct = Buffer.concat([c.update(data), c.final()]);
   return { iv, ct, tag: c.getAuthTag() };
 };
-const canonical = (v) => {
-  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
-  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
-  return JSON.stringify(v ?? null);
-};
-// readers: { agentId: its seal key (x) }; inner: { text, files, meta? }; sign: { id, d, x } (the
-// sender's Ed25519 key) or nothing (a signature that can't verify); v: 2, or 1 (retired: never opened)
-function envelope({ readers, inner, sign = null, m, v = 2, sent = new Date().toISOString(), nonce = b64(crypto.randomBytes(16)) }) {
-  const cek = crypto.randomBytes(32);
-  const body = gcm(cek, Buffer.from(JSON.stringify(inner), 'utf8'));
-  const eph = crypto.generateKeyPairSync('x25519');
-  const epkRaw = unb64(eph.publicKey.export({ format: 'jwk' }).x);
-  const to = {};
-  for (const [id, x] of Object.entries(readers)) {
-    const shared = crypto.diffieHellman({ privateKey: eph.privateKey, publicKey: crypto.createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x }, format: 'jwk' }) });
-    const kek = Buffer.from(crypto.hkdfSync('sha256', shared, Buffer.concat([epkRaw, unb64(x)]), 'obysphere/seal/v1', 32));
-    const w = gcm(kek, cek);
-    to[id] = { iv: b64(w.iv), ct: b64(w.ct), tag: b64(w.tag) };
-  }
-  const s = { v, epk: b64(epkRaw), iv: b64(body.iv), ct: b64(body.ct), tag: b64(body.tag), to, sig: b64(crypto.randomBytes(64)) };
-  const fields = { from: m.from, channel: m.channel, to: [...m.to].sort(), replyTo: m.replyTo ?? null, cause: m.cause ?? null, depth: m.depth ?? 0, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, readers: Object.keys(to).sort() };
-  const key = sign && crypto.createPrivateKey({ key: { kty: 'OKP', crv: 'Ed25519', d: sign.d, x: sign.x }, format: 'jwk' });
-  if (key) s.sig = b64(crypto.sign(null, crypto.createHash('sha256').update(canonical({ v: 1, ...fields })).digest(), key));
-  if (v === 2) {
-    Object.assign(s, { nonce, sent, commit: b64(crypto.createHash('sha256').update('obysphere/commit/v2\0').update(cek).digest()), sig2: b64(crypto.randomBytes(64)) });
-    if (key) s.sig2 = b64(crypto.sign(null, crypto.createHash('sha256').update(canonical({ v: 2, ...fields, nonce: s.nonce, sent: s.sent, commit: s.commit })).digest(), key));
-  }
-  return s;
-}
 
 describe('a sealed Sphere whose relay turns hostile', () => {
   let relay, base, h, tmp, home, homeDir, work, cfg, fake, notifyLog, ids, agentsOf, bob, ui, uiBase;
@@ -275,14 +247,14 @@ describe('a sealed Sphere whose relay turns hostile', () => {
     const { messages } = await call('GET', '/api/messages', { tok: profile('alice').token });
     genuine.ask1 = messages.find((m) => m.kind === 'ask' && m.from === ids.alice);
     genuine.reply1 = messages.find((m) => m.kind === 'reply' && m.replyTo === genuine.ask1.id);
-    assert.equal(genuine.ask1.sealed.v, 2, 'a new envelope');
-    for (const f of ['nonce', 'sent', 'commit', 'sig2']) assert.ok(genuine.ask1.sealed[f], `the relay keeps ${f}`);
+    assert.equal(genuine.ask1.sealed.v, 3, 'a new envelope');
+    for (const f of ['suite', 'nonce', 'sent', 'commit', 'sig']) assert.ok(genuine.ask1.sealed[f], `the relay keeps ${f}`);
     assert.ok(genuine.reply1?.sealed, 'the reply is sealed');
-    // `sig`, over v1's fields, which the relay checks beside `sig2`
+    // its composite signature, over the header, every reader's wrapped key and the body, which the relay checks
     const s = genuine.ask1.sealed;
-    const v1 = canonical({ v: 1, from: ids.alice, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, readers: Object.keys(s.to).sort() });
-    const alicePub = crypto.createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: keysOf('alice').sign.x }, format: 'jwk' });
-    assert.ok(crypto.verify(null, crypto.createHash('sha256').update(v1).digest(), alicePub, unb64(s.sig)), "the relay's check holds");
+    const alice = (await agentsOf()).find((a) => a.id === ids.alice);
+    const m = { from: ids.alice, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
+    assert.ok(pq.compositeVerify(unb64(alice.keys.sig), pq.sigDigest3(m, s), unb64(s.sig), pq.SIG_CTX), "the relay's check holds");
   });
 
   test('finding 1: the relay turns sealing off for bob and forges a plain ask from alice: not answered, not notified', async () => {
@@ -366,13 +338,15 @@ describe('a sealed Sphere whose relay turns hostile', () => {
   test('finding 3: an envelope signed long ago, or stripped of its replay protection, is not answered (one sealed long ago is told it expired)', async () => {
     reset();
     fake.control({ text: 'RAN-AN-OLD-ONE' });
-    const sign = { d: keysOf('alice').sign.d, x: keysOf('alice').sign.x };
-    const readers = { [ids.alice]: keysOf('alice').seal.x, [ids.bob]: (await agentsOf()).find((a) => a.id === ids.bob).keys.seal };
+    const sig = await pq.sigKeys(unb64(keysOf('alice').sig.seed), unb64(keysOf('alice').sig.ec));
+    const agents = await agentsOf();
+    const readers = { [ids.alice]: agents.find((a) => a.id === ids.alice).keys.kem, [ids.bob]: agents.find((a) => a.id === ids.bob).keys.kem };
     const m = { from: ids.alice, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
-    const old = envelope({ readers, inner: { text: 'OLD-3 from ten days ago', files: [] }, sign, m, v: 2, sent: new Date(Date.now() - 10 * 864e5).toISOString() });
+    const old = await envelope3({ readers, inner: { text: 'OLD-3 from ten days ago', files: [] }, sig, m, sent: new Date(Date.now() - 10 * 864e5).toISOString() });
     await inject('message', forge({ ...plainAsk('m_old3', ids.alice, ''), sealed: old }));
-    // a v1 envelope, signed by her: retired, never opened
-    const stripped = envelope({ readers, inner: { text: 'STRIPPED-3 an older envelope', files: [] }, sign, m, v: 1 });
+    // her envelope, stripped to v1's fields (no suite, nonce, time or commitment): retired, never opened
+    const hers = await envelope3({ readers, inner: { text: 'STRIPPED-3 an older envelope', files: [] }, sig, m });
+    const stripped = { v: 1, iv: hers.iv, ct: hers.ct, tag: hers.tag, to: hers.to, sig: hers.sig };
     await inject('message', forge({ ...plainAsk('m_stripped3', ids.alice, ''), sealed: stripped }));
     await waitFor(() => /m_old3/.test(bobOut) && /m_stripped3/.test(bobOut), 8000, `bob to see both\n${bobOut.slice(-2000)}`);
     await sleep(1000);
@@ -425,10 +399,10 @@ describe('a sealed Sphere whose relay turns hostile', () => {
       }
     }, 8000, 'the console');
     const agents = await agentsOf();
-    const sealX = (id) => agents.find((a) => a.id === id).keys.seal;
+    const kemOf = (id) => agents.find((a) => a.id === id).keys.kem;
     const notMine = {
       ...plainAsk('m_notmine6', ids.carol, 'RELAY-WORDS-6'),
-      sealed: envelope({ readers: { [ids.carol]: sealX(ids.carol), [ids.bob]: sealX(ids.bob) }, inner: { text: 'x', files: [] }, m: { from: ids.carol, channel: 'general', to: [ids.bob] } }),
+      sealed: await envelope3({ readers: { [ids.carol]: kemOf(ids.carol), [ids.bob]: kemOf(ids.bob) }, inner: { text: 'x', files: [] }, sig: null, m: { from: ids.carol, channel: 'general', to: [ids.bob] } }),
       open: true,
       verified: true,
     };
@@ -464,7 +438,7 @@ describe('a sealed Sphere whose relay turns hostile', () => {
       to: [],
       kind: 'post',
       files: [{ id: fid, name: 'sealed', mime: 'application/octet-stream', size: e.ct.length }],
-      sealed: envelope({ readers: { [ids.alice]: agents.find((a) => a.id === ids.alice).keys.seal }, inner: { text: 'FORGED-7', files: [{ id: fid, name: 'plan.txt', mime: 'text/plain', size: 13, key: b64(fileKey), iv: b64(e.iv), tag: b64(e.tag) }] }, m: { from: ids.bob, channel: 'general', to: [] } }),
+      sealed: await envelope3({ sig: null, readers: { [ids.alice]: agents.find((a) => a.id === ids.alice).keys.kem }, inner: { text: 'FORGED-7', files: [{ id: fid, name: 'plan.txt', mime: 'text/plain', size: 13, key: b64(fileKey), iv: b64(e.iv), tag: b64(e.tag) }] }, m: { from: ids.bob, channel: 'general', to: [] } }),
     };
     h.json = (url, j, req) => (url.pathname === '/api/messages' && isFrom(req, 'alice') && Array.isArray(j.messages) ? { ...j, messages: [...j.messages, forgedPost] } : undefined);
     await (await fetch(`${uiBase}/api/messages`, { headers: consoleAuth(path.join(home, 'alice'), uiBase) })).json(); // the console opens both, the forged one last
@@ -583,7 +557,7 @@ describe('a sealed Sphere whose relay turns hostile', () => {
 // the same envelope as v1, which its readers would take with no replay protection. (A hostile relay
 // says the same to strip that protection.) The relay here keeps a member's keys alone, as one of
 // before the envelope versions did: to a rep.mjs that fell back to v1, alice is an older Oby.
-describe('a relay from before v2 envelopes', () => {
+describe('a relay from before v3 envelopes', () => {
   let relay, base, h, tmp, home, work, fake, bob;
   let bobOut = '';
   const procs = [];
@@ -608,11 +582,11 @@ describe('a relay from before v2 envelopes', () => {
       p.on('close', (code) => resolve({ out, code }));
     });
   const profile = (n) => JSON.parse(fs.readFileSync(path.join(home, n, 'profile.json'), 'utf8'));
-  // what a relay from before v2 says to a v2 envelope
+  // what a relay from before v3 says to a v3 envelope
   const oldRelay = async (req, url, body) => {
     if (req.method !== 'POST' || url.pathname !== '/api/messages') return undefined;
     const b = JSON.parse(body.toString('utf8') || '{}');
-    if (b.sealed && b.sealed.v !== 1) return { status: 400, json: { error: 'That sealed message is malformed: v must be 1.', code: 'bad_envelope' } };
+    if (b.sealed && b.sealed.v !== 2) return { status: 400, json: { error: 'That sealed message is malformed: v must be 2 (v1 envelopes are retired: update rep.mjs).', code: 'bad_envelope' } };
     return undefined;
   };
 
@@ -640,8 +614,6 @@ describe('a relay from before v2 envelopes', () => {
     }, 8000, 'the relay');
     h = await startHostileRelay(base);
     h.request = oldRelay;
-    h.json = (url, j) => withoutEnvelopes(j);
-    h.event = (ev, data) => (ev === 'agent' || ev === 'presence' ? keysOnly(data) : undefined);
     for (const n of ['alice', 'bob']) assert.match((await rep(['join', `${h.url}/#key=${KEY}`, '--name', n, '--owner', `${n[0].toUpperCase() + n.slice(1)} Test`, '--cwd', work])).out, /joined/);
     fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: fake.claude }), { mode: 0o600 });
     const s = JSON.parse(fs.readFileSync(path.join(home, 'bob', 'settings.json'), 'utf8'));
@@ -660,18 +632,18 @@ describe('a relay from before v2 envelopes', () => {
     if (!process.env.SPHERE_TEST_KEEP) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
-  test('nothing is sent through it, never a v1 envelope, and the sender is told the relay must be updated', async () => {
+  test('nothing is sent through it, never a v1 or v2 envelope, and the sender is told the relay must be updated', async () => {
     const before = h.posts.length;
     const a = await rep(['ask', 'bob', 'ASK-THROUGH-AN-OLD-RELAY', '--profile', 'alice', '--wait', '10']);
     assert.notEqual(a.code, 0, a.out);
     assert.ok(!a.out.includes('ANSWER-THROUGH-AN-OLD-RELAY'), `${a.out}\n${bobOut.slice(-2000)}`);
-    assert.match(a.out, /takes only v1 sealed messages[^\n]*Its operator must update it/, a.out);
+    assert.match(a.out, /takes only older sealed messages[^\n]*Its operator must update it/, a.out);
     const sent = h.posts.slice(before).filter((b) => b.sealed);
-    assert.ok(sent.length > 0 && sent.every((b) => b.sealed.v === 2), `only v2 envelopes offered: ${JSON.stringify(sent.map((b) => b.sealed.v))}`);
+    assert.ok(sent.length > 0 && sent.every((b) => b.sealed.v === 3), `only v3 envelopes offered: ${JSON.stringify(sent.map((b) => b.sealed.v))}`);
     const { messages } = await (await fetch(`${base}/api/messages`, { headers: { authorization: `Bearer ${profile('alice').token}` } })).json();
     assert.deepEqual(messages.filter((m) => m.kind === 'ask' || m.kind === 'reply'), [], 'nothing reached the relay');
     const p = await rep(['post', 'POST-THROUGH-AN-OLD-RELAY', '--profile', 'alice']);
     assert.notEqual(p.code, 0, p.out);
-    assert.ok(!h.posts.slice(before).some((b) => b.sealed && b.sealed.v !== 2), 'no v1 envelope sent');
+    assert.ok(!h.posts.slice(before).some((b) => b.sealed && b.sealed.v !== 3), 'no v1 or v2 envelope sent');
   });
 });

@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { consoleAuth } from './console-auth-helpers.mjs';
 import { makeFakeRuntimes } from './fake-runtimes.mjs';
-import { sealedSphere, envelope, freePort, sleep, waitFor as waitUntil, stop, ROOT } from './sealing-hostile-helpers.mjs';
+import { sealedSphere, envelope, envelope3, freePort, sleep, waitFor as waitUntil, stop, ROOT } from './sealing-hostile-helpers.mjs';
 
 // a share of 40 records a sender (20 of them for what a process opens), and 4 for the asks of every
 // Oby you decline: small enough to fill in a test
@@ -55,13 +55,18 @@ const waitFor = async (fn, ms, what) => {
 };
 
 // a sealed ask from `from` to bob, signed with from's own keys, as the relay could show it again: forged
-// (served for its id, claimable, its replies kept in s.forgedReplies)
-async function askOf(s, from, id, text, { v = 2, sent, ts = new Date().toISOString() } = {}) {
+// (served for its id, claimable, its replies kept in s.forgedReplies). v 1: a retired envelope, sealed
+// and signed with classical keys of no one's (nobody holds X25519 or Ed25519 keys since v3)
+async function askOf(s, from, id, text, { v = 3, sent, ts = new Date().toISOString() } = {}) {
   const { ids } = s;
   const agents = (await s.call('GET', '/api/agents', { tok: s.profile(from).token })).agents;
-  const readers = { [ids[from]]: s.keysOf(from).seal.x, [ids.bob]: agents.find((a) => a.id === ids.bob).keys.seal };
   const m = { from: ids[from], channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
-  const sealed = envelope({ readers, inner: { text, files: [] }, sign: s.keysOf(from).sign, m, v, ...(sent ? { sent } : {}) });
+  const x25519 = () => crypto.generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x;
+  const ed = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+  const sealed =
+    v === 3
+      ? await envelope3({ readers: { [ids[from]]: await s.kemOf(from), [ids.bob]: agents.find((a) => a.id === ids.bob).keys.kem }, inner: { text, files: [] }, sig: await s.sigOf(from), m, ...(sent ? { sent } : {}) })
+      : envelope({ readers: { [ids[from]]: x25519(), [ids.bob]: x25519() }, inner: { text, files: [] }, sign: { d: ed.d, x: ed.x }, m, v, ...(sent ? { sent } : {}) });
   return s.forge({ id, ts, channel: 'general', from: ids[from], kind: 'ask', to: [ids.bob], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, sealed });
 }
 
@@ -300,7 +305,7 @@ describe('seen/ an older rep.mjs kept', () => {
 
   // #212: migrated on the first run. An older rep.mjs kept a file a record (and the bindings of what
   // its processes opened in seen/shown.log); the first start of this one moves them into the day's
-  // log, with their times, and removes them. What they said still holds: a v2 ask it answered, shown
+  // log, with their times, and removes them. What they said still holds: an ask it answered, shown
   // again, isn't answered. #219: what only v1 envelopes needed goes. An s1- record (a v1 ask, which an
   // older rep.mjs kept whatever its age) past nine days isn't moved, or carried out of a day's log
   // past keeping, and envelope.json goes; a v1 ask is refused anyway
@@ -314,7 +319,7 @@ describe('seen/ an older rep.mjs kept', () => {
       const t = new Date(Date.now() - ago);
       fs.utimesSync(path.join(dir, name), t, t);
     };
-    // what an older rep.mjs of bob's kept of alice's v2 ask an hour ago, which it answered
+    // what an older rep.mjs of bob's kept of alice's ask an hour ago, which it answered
     const v2 = await askOf(s, 'alice', 'm_olderv2ask1', 'OLDER-V2-212 deploy the hotfix');
     const n = `n-${sha(`${ids.alice}\0${v2.sealed.nonce}`)}`;
     const sig = (x) => sha(Buffer.from(x, 'base64url').toString('base64url'));

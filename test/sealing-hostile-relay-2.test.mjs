@@ -18,7 +18,8 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { consoleAuth } from './console-auth-helpers.mjs';
 import { startHostileRelay } from './hostile-relay.mjs';
-import { sealedSphere, envelope, asV1, keysOnly, withoutEnvelopes, freePort, sleep, waitFor, stop, ROOT, KEY } from './sealing-hostile-helpers.mjs';
+import { sealedSphere, envelope, envelope3, asV2, freePort, sleep, waitFor, stop, ROOT, KEY } from './sealing-hostile-helpers.mjs';
+import * as pq from './pq-helpers.mjs';
 
 const line = (s, w) => String(s).split('\n').find((l) => l.includes(w)) || '(none)';
 const page = () => fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
@@ -361,23 +362,23 @@ describe('a sealed Sphere whose relay turns hostile, again', () => {
   });
 });
 
-// Replays: v1 envelopes carry no time, and are retired (#219): never sent, and never opened, from
-// anyone, whether the relay strips a v2 envelope to v1, says it takes no other, or shows a v1 one a
-// member signed long ago. A refused replay leaves nothing; seen/ that can't be written refuses; an ask
-// sealed too long ago, or ahead of this clock, gets an expired reply. Here the relay keeps from bob, from
-// the start, the envelope versions alice's and carol's Obys listed with their keys before step 3: to a
-// rep.mjs of before it, they're older Obys, whose v1 envelopes it opened.
+// Replays: v1 envelopes carry no time, and are retired (#219), and v2 with them (#254): never sent,
+// and never opened, from anyone, whether the relay relabels a v3 envelope as v2, says it takes no
+// other, or shows a v1 one sealed long ago. A refused replay leaves nothing; seen/ that can't be
+// written refuses; an ask sealed too long ago, or ahead of this clock, gets an expired reply.
 describe('replays, after seen/ forgets', () => {
   let s, bob;
   const inject = async (ev, data) => {
     await waitFor(() => s.h.streams() > 0, 5000, 'a stream');
     s.h.inject(ev, data);
   };
-  const hidden = (ev, data) => (ev === 'agent' || ev === 'presence' ? keysOnly(data) : undefined);
-  const reset = () => {
-    s.reset();
-    s.h.json = (url, j, req) => (s.isFrom(req, 'bob') ? withoutEnvelopes(j) : undefined);
-    s.h.event = hidden;
+  const reset = () => s.reset();
+  // an envelope sealed and signed with classical keys of no one's (nobody holds X25519 or Ed25519 keys
+  // since v3): a v1 one, as an older Oby sent or a relay forces
+  const classical = (readers, inner, m) => {
+    const x25519 = () => crypto.generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x;
+    const ed = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+    return envelope({ readers: Object.fromEntries(readers.map((id) => [id, x25519()])), inner, sign: { d: ed.d, x: ed.x }, m, v: 1 });
   };
   // days pass: every record in seen/ is that much older. A line keeps its time, in the log of its day
   // (a file, as an older rep.mjs kept them, its time on the disk)
@@ -408,37 +409,37 @@ describe('replays, after seen/ forgets', () => {
     await s?.close();
   });
 
-  test('R12: v1 asks (forced by the relay, stripped, or signed long ago) never run, before or after seen/ is pruned', async () => {
+  test('R12: retired asks (forced by the relay, relabelled, or sealed long ago) never run, before or after seen/ is pruned', async () => {
     reset();
     const { h, ids, isFrom } = s;
-    // alice's v2 ask goes, and runs once
+    // alice's ask goes, and runs once
     s.fake.control({ text: 'DEPLOYED-ONCE' });
     const a = await s.rep(['ask', 'bob', 'DEPLOY-A run ./deploy.sh production', '--profile', 'alice', '--wait', '45']);
     assert.ok(a.out.includes('DEPLOYED-ONCE'), `${a.out}\n${bob.out.slice(-2000)}`);
     const { messages } = await s.call('GET', '/api/messages', { tok: s.profile('alice').token });
-    asks.a = messages.find((m) => m.kind === 'ask' && m.from === ids.alice && m.sealed?.v === 2);
+    asks.a = messages.find((m) => m.kind === 'ask' && m.from === ids.alice && m.sealed?.v === 3);
     assert.equal(s.runsWith('DEPLOY-A').length, 1);
-    // carol's v2 envelope is refused "v must be 1." (her relay pretends to be old; she never sent v2 here):
-    // nothing is sent, not the same ask as v1
+    // carol's v3 envelope is refused "v must be 2" (her relay pretends to be from before v3): nothing is
+    // sent, not the same ask in an older envelope
     const before = h.posts.length;
     h.request = async (req, url, body) => {
       if (req.method === 'POST' && url.pathname === '/api/messages' && isFrom(req, 'carol')) {
         const b = JSON.parse(body.toString('utf8') || '{}');
-        if (b.sealed?.v === 2) return { status: 400, json: { error: 'That sealed message is malformed: v must be 1.', code: 'bad_envelope' } };
+        if (b.sealed?.v === 3) return { status: 400, json: { error: 'That sealed message is malformed: v must be 2 (v1 envelopes are retired: update rep.mjs).', code: 'bad_envelope' } };
       }
       return s.serveForged(req, url, body);
     };
     const c = await s.rep(['ask', 'bob', 'DEPLOY-C rotate the database password', '--profile', 'carol', '--wait', '10']);
     assert.notEqual(c.code, 0, c.out);
-    assert.match(c.out, /takes only v1 sealed messages/, c.out);
-    assert.ok(!h.posts.slice(before).some((x) => x.sealed && x.sealed.v !== 2), 'no v1 envelope sent');
-    // alice's next v2 ask goes, and the relay strips it to v1 in everything bob reads
-    const strip = (m) => (m && m.from === ids.alice && m.sealed?.v === 2 ? { ...m, sealed: asV1(m.sealed) } : m);
+    assert.match(c.out, /takes only older sealed messages/, c.out);
+    assert.ok(!h.posts.slice(before).some((x) => x.sealed && x.sealed.v !== 3), 'no v1 or v2 envelope sent');
+    // alice's next ask goes, and the relay relabels it v2 in everything bob reads
+    const strip = (m) => (m && m.from === ids.alice && m.sealed?.v === 3 ? { ...m, sealed: asV2(m.sealed) } : m);
     s.reset();
-    h.event = (ev, data) => (ev === 'message' ? strip(data) : hidden(ev, data));
+    h.event = (ev, data) => (ev === 'message' ? strip(data) : undefined);
     h.json = (url, j, req) => {
       if (!isFrom(req, 'bob')) return undefined;
-      const o = withoutEnvelopes(j);
+      const o = { ...j };
       if (Array.isArray(j.messages)) o.messages = j.messages.map(strip);
       if (j.message) o.message = strip(j.message);
       if (Array.isArray(j.replies)) o.replies = j.replies.map(strip);
@@ -447,12 +448,9 @@ describe('replays, after seen/ forgets', () => {
     s.fake.control({ text: 'RAN-A-STRIPPED-ONE' });
     const a2 = await s.rep(['ask', 'bob', 'DEPLOY-A2 and once more', '--profile', 'alice', '--wait', '10']);
     assert.ok(!a2.out.includes('RAN-A-STRIPPED-ONE'), a2.out);
-    await waitFor(() => /not answering alice's ask [^\n]*v1 envelope/.test(bob.out), 10000, `bob to refuse it\n${bob.out.slice(-2000)}`);
-    // carol's ask, sealed in a v1 envelope she signed (an older Oby's, or one a relay forced)
-    const keys = s.keysOf('carol');
-    const agents = (await s.call('GET', '/api/agents', { tok: s.profile('carol').token })).agents;
-    const readers = { [ids.carol]: keys.seal.x, [ids.bob]: agents.find((x) => x.id === ids.bob).keys.seal };
-    asks.c = s.forge({ id: 'm_carolv10001', ts: new Date().toISOString(), channel: 'general', from: ids.carol, kind: 'ask', to: [ids.bob], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, sealed: envelope({ readers, inner: { text: 'DEPLOY-C1 rotate the database password', files: [] }, sign: { d: keys.sign.d, x: keys.sign.x }, m: { from: ids.carol, channel: 'general', to: [ids.bob] }, v: 1 }) });
+    await waitFor(() => /not answering alice's ask [^\n]*v2 envelope/.test(bob.out), 10000, `bob to refuse it\n${bob.out.slice(-2000)}`);
+    // carol's ask, in a v1 envelope (an older Oby's, or one a relay forced)
+    asks.c = s.forge({ id: 'm_carolv10001', ts: new Date().toISOString(), channel: 'general', from: ids.carol, kind: 'ask', to: [ids.bob], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, sealed: classical([ids.carol, ids.bob], { text: 'DEPLOY-C1 rotate the database password', files: [] }, { from: ids.carol, channel: 'general', to: [ids.bob] }) });
     s.forgedReplies.length = 0;
     await inject('message', asks.c);
     await waitFor(() => /not answering carol's ask m_carolv10001[^\n]*v1 envelope/.test(bob.out), 10000, `bob to refuse carol's v1 ask\n${bob.out.slice(-2000)}`);
@@ -463,9 +461,9 @@ describe('replays, after seen/ forgets', () => {
     await sleep(500);
     const now = () => new Date().toISOString();
     for (const [id, m] of [
-      ['m_replayA0001', { ...asks.a, sealed: asV1(asks.a.sealed) }],
+      ['m_replayA0001', { ...asks.a, sealed: asV2(asks.a.sealed) }],
       ['m_replayC0001', asks.c],
-      [asks.a.id, { ...asks.a, sealed: asV1(asks.a.sealed) }],
+      [asks.a.id, { ...asks.a, sealed: asV2(asks.a.sealed) }],
       [asks.c.id, asks.c],
     ]) {
       const r = s.forge({ ...m, id, ts: now() });
@@ -474,7 +472,7 @@ describe('replays, after seen/ forgets', () => {
     await waitFor(() => ['m_replayA0001', 'm_replayC0001'].every((id) => bob.out.includes(id)), 8000, `bob to see the replays\n${bob.out.slice(-2000)}`);
     await sleep(2000);
     assert.equal(s.runsWith('DEPLOY-A').length, 1, `alice's ask ran once\n${bob.out.slice(-3000)}`);
-    assert.deepEqual(s.runsWith('DEPLOY-A2'), [], `alice's stripped ask never ran\n${bob.out.slice(-3000)}`);
+    assert.deepEqual(s.runsWith('DEPLOY-A2'), [], `alice's relabelled ask never ran\n${bob.out.slice(-3000)}`);
     assert.deepEqual(s.runsWith('DEPLOY-C'), [], `carol's v1 ask never ran\n${bob.out.slice(-3000)}`);
     assert.deepEqual(s.forgedReplies, [], 'nothing sent to a v1 ask');
   });
@@ -483,7 +481,7 @@ describe('replays, after seen/ forgets', () => {
     reset();
     const { ids } = s;
     const dir = path.join(s.home, 'bob', 'seen');
-    // carol's v2 ask, answered once
+    // carol's ask, answered once
     s.fake.control({ text: 'R38-ANSWERED' });
     const c = await s.rep(['ask', 'bob', 'R38-ASK what is the plan?', '--profile', 'carol', '--wait', '45']);
     assert.ok(c.out.includes('R38-ANSWERED'), `${c.out}\n${bob.out.slice(-2000)}`);
@@ -518,16 +516,15 @@ describe('replays, after seen/ forgets', () => {
   test('R65: an ask sealed too long ago, or ahead of this clock, gets an expired reply once, and never runs', async () => {
     reset();
     const { ids } = s;
-    const keys = s.keysOf('alice');
-    const sign = { d: keys.sign.d, x: keys.sign.x };
+    const sig = await s.sigOf('alice');
     const agents = (await s.call('GET', '/api/agents', { tok: s.profile('alice').token })).agents;
-    const readers = { [ids.alice]: keys.seal.x, [ids.bob]: agents.find((a) => a.id === ids.bob).keys.seal };
+    const readers = { [ids.alice]: await s.kemOf('alice'), [ids.bob]: agents.find((a) => a.id === ids.bob).keys.kem };
     const m = { from: ids.alice, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
-    const ask = (id, text, sent) => s.forge({ id, ts: new Date().toISOString(), channel: 'general', from: ids.alice, kind: 'ask', to: [ids.bob], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, sealed: envelope({ readers, inner: { text, files: [] }, sign, m, v: 2, sent }) });
+    const ask = async (id, text, sent) => s.forge({ id, ts: new Date().toISOString(), channel: 'general', from: ids.alice, kind: 'ask', to: [ids.bob], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, sealed: await envelope3({ readers, inner: { text, files: [] }, sig, m, sent }) });
     s.fake.control({ text: 'RAN-A-STALE-ONE' });
     s.forgedReplies.length = 0;
-    const old = ask('m_stale00001', 'STALE-65 from ten days ago', new Date(Date.now() - 10 * 864e5).toISOString());
-    const ahead = ask('m_ahead00001', 'AHEAD-65 from the future', new Date(Date.now() + 3600e3).toISOString());
+    const old = await ask('m_stale00001', 'STALE-65 from ten days ago', new Date(Date.now() - 10 * 864e5).toISOString());
+    const ahead = await ask('m_ahead00001', 'AHEAD-65 from the future', new Date(Date.now() + 3600e3).toISOString());
     await inject('message', old);
     await inject('message', ahead);
     await waitFor(() => s.forgedReplies.length >= 2, 10000, `two expired replies\n${bob.out.slice(-2000)}`);
@@ -548,10 +545,7 @@ describe('replays, after seen/ forgets', () => {
   test("R12: a v1 ask an older rep.mjs already kept in seen/ (s-) isn't taken after the update", async () => {
     reset();
     const { ids } = s;
-    const keys = s.keysOf('carol');
-    const agents = (await s.call('GET', '/api/agents', { tok: s.profile('carol').token })).agents;
-    const readers = { [ids.carol]: keys.seal.x, [ids.bob]: agents.find((a) => a.id === ids.bob).keys.seal };
-    const sealed = envelope({ readers, inner: { text: 'KEPT-BEFORE-12 what changed?', files: [] }, sign: { d: keys.sign.d, x: keys.sign.x }, m: { from: ids.carol, channel: 'general', to: [ids.bob] }, v: 1 });
+    const sealed = classical([ids.carol, ids.bob], { text: 'KEPT-BEFORE-12 what changed?', files: [] }, { from: ids.carol, channel: 'general', to: [ids.bob] });
     const id = 'm_keptold0001';
     // what an older rep.mjs of bob's left when it saw this ask (stopped before answering it)
     const sig = crypto.createHash('sha256').update(String(sealed.sig)).digest('hex');
@@ -632,8 +626,9 @@ describe('keys.json, made by several processes at once', () => {
       );
       const file = JSON.parse(fs.readFileSync(path.join(dir, 'keys.json'), 'utf8'));
       assert.ok(posted.length > 0, 'they published keys');
-      // (with the envelope versions it sends, #219)
-      for (const k of posted) assert.deepEqual({ seal: k?.seal, sign: k?.sign }, { seal: file.seal.x, sign: file.sign.x }, `round ${round}: a process published keys that aren't in keys.json`);
+      // its keys v2, as the reference derives them from the seeds in keys.json, and nothing else
+      const pub = { kem: pq.b64((await pq.kemKeys(pq.unb64(file.kem.seed))).pub), sig: pq.b64((await pq.sigKeys(pq.unb64(file.sig.seed), pq.unb64(file.sig.ec))).pub) };
+      for (const k of posted) assert.deepEqual(k, pub, `round ${round}: a process published keys that aren't in keys.json`);
       assert.deepEqual(fs.readdirSync(dir).filter((n) => /keys/.test(n)), ['keys.json'], 'no temp file left');
     }
   });
