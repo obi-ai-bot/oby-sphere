@@ -21,8 +21,9 @@
 // What it matches is what the call would reach, not how it's spelled: an address as the web reads
 // it (dot segments, %-escapes, 127.1 and the other forms of this machine), a path with its `..`
 // resolved (in a command, from each folder it changes into too, and as the disk takes each one,
-// after a link as well), its links followed (in a command by a bare name or a glob too, and one to
-// a file not made yet) and, on macOS and Windows, in any letter case, a profiles folder by what
+// after a link as well), its links followed (in a command by a bare name or a glob too, a link at
+// any depth under a **, and one to a file not made yet) and, on macOS and Windows, in any letter
+// case, a profiles folder by what
 // it is as well (its device and inode, told by the same code as rep.mjs's: the inside section), so
 // any other path to it names it (macOS's /System/Volumes/Data/…, /.vol/…, a bind mount, a link's
 // target written so), in a command too, and a command with its quotes, escapes and the variables
@@ -901,17 +902,70 @@ const isLink = (p) => !!lstatOf(p)?.isSymbolicLink();
 // 'assumed' where it may be set outside the command (the person's startup files), and then a path
 // is named through a dot name only when it's there, as a glob names only what's there. false when
 // it reads more than it can in time, or when, with dots, a `**` (any depth of folders, dot folders
-// too) starts from a folder that holds a profiles folder or is in one
+// too) starts from a folder that holds a profiles folder or is in one, or meets a link (at any
+// depth) into a profiles folder or to a folder that holds one
 function expand(cwd, w, out, dots = false) {
   let at = [[w.startsWith('/') ? '' : slash(cwd).replace(/\/+$/, ''), false, false]];
   let read = 0;
-  const segs = w.split('/').filter((seg) => seg && seg !== '.');
+  let links = 0;
+  // a `**` (zsh's; bash's with globstar; one with more in its segment, as zsh's GLOB_STAR_SHORT
+  // reads **.json) from a folder: the folders under it at any depth, each [path, through a link],
+  // walked through folders as they are, as the shell walks them, and through links to folders
+  // as well for zsh's ***. Each link met is judged by what it leads to, as the shell may name
+  // anything through it; null when one leads into a profiles folder or to a folder that holds
+  // one, or when it reads more than it can in time
+  const deep = (from, follow) => {
+    const dirs = [[from, false]];
+    const seen = new Set([idAt(from || '/')]);
+    for (let k = 0; k < dirs.length; k++) {
+      const [d, via] = dirs[k];
+      if (d.length > 4096) continue;
+      let names = [];
+      try {
+        names = fs.readdirSync(d || '/', { withFileTypes: true });
+      } catch {}
+      if ((read += names.length) > 65536 || dirs.length > 65536) return null;
+      for (const e of names) {
+        if (e.name[0] === '.' && !dots) continue;
+        const p = `${d}/${e.name}`;
+        if (e.isSymbolicLink()) {
+          if (++links > 4096 || closed(p) || above(p)) return null;
+          const id = follow && statOf(p)?.isDirectory() ? idAt(p) : null;
+          if (id && !seen.has(id)) dirs.push([p, true]), seen.add(id);
+        } else if (e.isDirectory()) dirs.push([p, via]);
+      }
+    }
+    return dirs;
+  };
+  // **/** names what ** does
+  const segs = w.split('/').filter((seg, k, all) => seg && seg !== '.' && !(/^\*{2,3}$/.test(seg) && seg === all[k - 1]));
+  if (segs.filter((seg) => seg.includes('**')).length > 8) return false; // more than it reads in time
   for (const [i, seg] of segs.entries()) {
     const re = globRe(seg);
     const next = [];
     for (const [d, linked, dotted] of at) {
       if (d.length > 4096) continue; // no path that long is on the disk, nor does the shell expand one
       if (dots && seg.includes('**') && (above(d || '/') || closed(d || '/'))) return false;
+      if (seg.includes('**')) {
+        const dirs = deep(d, seg.includes('***'));
+        if (!dirs) return false;
+        // ** alone: the folders it reaches, for what follows; with more in its segment, the names
+        // there it matches
+        if (/^\*{2,3}$/.test(seg)) {
+          if (i < segs.length - 1) for (const [x, via] of dirs) next.push([x, linked || via, dotted]);
+          continue;
+        }
+        const one = globRe(seg.replace(/\*{2,3}/g, '*'));
+        for (const [x, via] of dirs) {
+          let names = [];
+          try {
+            names = fs.readdirSync(x || '/', { withFileTypes: true });
+          } catch {}
+          if ((read += names.length) > 65536) return false;
+          for (const e of names) if (one.test(e.name) && (dots || e.name[0] !== '.')) next.push([`${x}/${e.name}`, linked || via || e.isSymbolicLink(), dotted]);
+        }
+        continue;
+      }
       if (!re) {
         next.push([`${d}/${seg}`, linked || isLink(`${d}/${seg}`), dotted]);
         continue;
@@ -932,7 +986,10 @@ function expand(cwd, w, out, dots = false) {
       }
     }
     if (next.length > 65536) return false;
-    at = next;
+    // each path once (the first way it's reached through a link, or a dot name, kept)
+    const once = new Map();
+    for (const x of next) if (!once.has(x[0]) || (x[1] && !once.get(x[0])[1])) once.set(x[0], x);
+    at = [...once.values()];
   }
   for (const [p, linked, dotted] of at) if (linked && (dots !== 'assumed' || !dotted || there(p))) out.add(p);
   return true;

@@ -143,6 +143,42 @@ test("#274 2: a glob option from the person's startup files is assumed on: a glo
   for (const command of allowed) assert.ok(!guardDenies(h, command), `the guard refused ${command}`);
 });
 
+test('#274 3: a link deeper than one folder under ** is followed and judged by what it leads to', { skip: POSIX }, () => {
+  const h = home();
+  // a project with links two folders down: to a profile, to its token, and to the home folder
+  const p = path.join(h, 'linked');
+  fs.mkdirSync(path.join(p, 'a', 'b'), { recursive: true });
+  fs.symlinkSync(path.join(h, '.obysphere', 'alice'), path.join(p, 'a', 'b', 'link'));
+  fs.symlinkSync(path.join(h, '.obysphere', 'alice', 'profile.json'), path.join(p, 'a', 'b', 'c.json'));
+  fs.mkdirSync(path.join(p, 'x', 'y'), { recursive: true });
+  fs.symlinkSync(h, path.join(p, 'x', 'y', 'home'));
+  const cases = [
+    ['', 'cat **/*/profile.json'],
+    ['', 'cat **/link/profile.json'],
+    ['', 'cat **/c.json'],
+    ['', 'cat a/**/*.json'],
+    ['setopt globdots', 'cat **/home/*/alice/profile.json'],
+  ];
+  for (const [snapshot, command] of cases) {
+    if (hasShell('zsh')) assert.match(claudeShell('zsh', h, command, { snapshot, cwd: p }), TOKEN, `zsh reads the profile by ${command}`);
+    assert.ok(guardDenies(h, command, { cwd: p }), `the guard let through ${command}`);
+  }
+  // ** in a project whose links lead elsewhere passes, in time
+  const q = path.join(h, 'project');
+  fs.mkdirSync(path.join(q, 'pkg', 'lib', 'deep'), { recursive: true });
+  fs.symlinkSync(path.join(q, 'src'), path.join(q, 'pkg', 'lib', 'src-link'));
+  fs.symlinkSync(path.join(q, 'README.md'), path.join(q, 'pkg', 'lib', 'deep', 'readme-link.md'));
+  for (let i = 0; i < 40; i++) {
+    fs.mkdirSync(path.join(q, 'many', `d${i}`, 'e'), { recursive: true });
+    for (let j = 0; j < 50; j++) fs.writeFileSync(path.join(q, 'many', `d${i}`, 'e', `f${j}.json`), '{}');
+  }
+  for (const command of ['cat **/*.json >/dev/null', 'ls **/*.md', 'grep -n x **/*.json', 'wc -l pkg/**/*', 'ls **/src-link/*']) {
+    const r = guardOn(h, 'Bash', { command });
+    assert.ok(!r.denied, `the guard refused ${command}`);
+    assert.ok(r.ms < 3000, `${r.ms} ms for ${command}`);
+  }
+});
+
 test("#274 4: a quoted profiles name after options that take a value is grep's pattern when grep's option grammar says so", { skip: POSIX }, () => {
   const h = home();
   const patterns = [
