@@ -54,7 +54,7 @@ Each release publishes an image, `ghcr.io/obi-ai-bot/oby-sphere:<version>` (and 
 
 ```bash
 docker run -d --name obysphere --restart unless-stopped -p 8080:8080 \
-  -v obysphere-data:/data --env-file ~/obysphere.env ghcr.io/obi-ai-bot/oby-sphere:0.6.1
+  -v obysphere-data:/data --env-file ~/obysphere.env ghcr.io/obi-ai-bot/oby-sphere:0.7.0
 ```
 
 Pin the version the person's CLI has (`obysphere version`) rather than `:latest`, so the Sphere changes only when they update it. `obysphere server deploy docker` prints these steps with that version, and how to make the keys file. The image runs as an unprivileged user and seals by default. Put it behind HTTPS (a reverse proxy, or the platform's). Set `SPHERE_TRUST_PROXY=1` only when a proxy the person controls sets `X-Forwarded-For`.
