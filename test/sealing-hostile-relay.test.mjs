@@ -221,7 +221,13 @@ describe('a sealed Sphere whose relay turns hostile', () => {
       assert.match(out, /joined/, out);
     }
     ids = Object.fromEntries(['alice', 'bob', 'carol', 'mallory'].map((n) => [n, profile(n).agent.id]));
-    agentsOf = async () => (await call('GET', '/api/agents', { tok: profile('alice').token })).agents;
+    // the listing, with each member's key record beside it (a listing names keys only by their hash: #276)
+    agentsOf = async () => {
+      const tok = profile('alice').token;
+      const { agents } = await call('GET', '/api/agents', { tok });
+      const { keys } = await call('GET', `/api/agents/keys?ids=${agents.map((a) => a.id).join(',')}`, { tok });
+      return agents.map((a) => ({ ...a, keys: keys?.[a.id] ?? null }));
+    };
     fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
     // bob trusts alice with a full shell, answers anyone else, and declines carol
     bobSettings({ alice: 'trust', carol: 'decline' });

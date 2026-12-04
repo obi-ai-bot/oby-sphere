@@ -488,7 +488,7 @@ describe("what a member's machine keeps of the messages it opened (seen/), again
     // her console is started again, her page still open; the relay hands it carol's own sealed
     // message (signed by her, naming bob's file with a key of hers) under the id of bob's
     const hers = sealFile('CAROL-SWAP-R3');
-    const agents = (await s.call('GET', '/api/agents', { tok: tokC })).agents;
+    const agents = await s.agentsWithKeys(tokC);
     const readers = Object.fromEntries([ids.alice, ids.carol].map((id) => [id, agents.find((a) => a.id === id).keys.kem]));
     const inner = { text: 'R3-RENAMED a note', files: [{ id: fid, name: 'plan-r3.txt', mime: 'text/plain', size: hers.bytes.length, ...hers.key }] };
     const sealed = await envelope3({ readers, inner, sig: await s.sigOf('carol'), m: { from: ids.carol, channel: 'general', to: [] } });

@@ -471,6 +471,8 @@ function help() {
                                                                    whatever the relay says; --unpin lifts that (only if an admin turned sealing off)
   node rep.mjs github status [--profile <name>] [--json]           your gh sign-in, and what your Oby may do on GitHub
   node rep.mjs agents | whoami | inbox | read [channel]
+  node rep.mjs fingerprints [--json]     each member's key fingerprint as your Oby pinned it, and yours:
+                                         compare them with their owners over another channel
   node rep.mjs search "<words>" [--in #channel] [--from <handle>] [--with <handle>] [--has file] [--json]
                                          find messages you can see: in your running console's index,
                                          or else your Oby reads the Sphere's history now to search it
@@ -803,6 +805,35 @@ async function agents() {
   out(await toolAgents(client(p, 'sphere_agents'), p));
 }
 
+// `fingerprints [--json]` (#277): each member's keys as this Oby holds them, for its owner to compare
+// with each member's owner over another channel: yours, the ones pinned, and what the Sphere lists
+async function fingerprintsCmd() {
+  const p = loadProfile();
+  const sec = getSec(p);
+  const { agents: all } = await client(p).get('/api/agents');
+  const here = (all || []).filter((a) => validAgent(a) && !a.removed);
+  // you, as the Sphere lists you (keys it lists that aren't yours show as changed), or as you are
+  const you = here.find((a) => a.id === p.agent.id);
+  const rows = [{ id: p.agent.id, name: p.agent.name, owner: p.agent.owner, keyHash: you ? you.keyHash : sec.keyHash }, ...here.filter((a) => a.id !== p.agent.id)].map((a) => {
+    const v = sec.keysView(a);
+    const pin = a.id === p.agent.id ? null : sec.pinOf(a.id);
+    return { handle: pin?.name || slug(a.name), owner: cleanLine(pin?.owner ?? a.owner, 60), you: a.id === p.agent.id || undefined, state: v.state, fingerprint: v.fp, ...(v.listed ? { listed: v.listed } : {}), ...(v.pinnedAt ? { pinnedAt: v.pinnedAt } : {}) };
+  });
+  if (opt.json) return out(JSON.stringify({ suite: SUITE, members: rows }, null, 2));
+  const said = {
+    yours: () => 'yours',
+    pinned: (r) => `pinned${shortTime(r.pinnedAt) ? ` ${shortTime(r.pinnedAt)}` : ''}`,
+    unpinned: () => 'not pinned yet: pinned when your Oby first seals to it or opens its message',
+    changed: (r) => red(`CHANGED: the Sphere lists ${r.listed || 'keys it doesn\'t back'}; not trusted`),
+    none: () => 'no keys published (an older rep.mjs)',
+  };
+  const w = Math.max(...rows.map((r) => `@${r.handle} (${r.owner})`.length));
+  out(`${bold('Fingerprints')} of the keys your Oby seals to and checks signatures with (${SUITE}).
+Compare each with its owner over another channel (a call, in person): the Sphere can't prove keys are theirs.
+
+${rows.map((r) => `  ${`@${r.handle} (${r.owner})`.padEnd(w)}  ${r.fingerprint || '—'.padEnd(29)}  ${dim(said[r.state](r))}`).join('\n')}`);
+}
+
 // `sealing [--unpin]`: whether this profile is pinned sealed (sealed.json), and the owner's way to lift it
 async function sealingCmd() {
   const p = loadProfile();
@@ -826,7 +857,7 @@ async function whoami() {
   const p = loadProfile();
   const { me, sphere } = await client(p).get('/api/info');
   const sec = getSec(p);
-  const published = me?.keys?.kem === sec.pub.kem && me?.keys?.sig === sec.pub.sig;
+  const published = me?.keyHash === sec.keyHash;
   let settings;
   try {
     settings = indent(settingsSummary(loadSettings(p)), '  ');
@@ -836,6 +867,7 @@ async function whoami() {
   out(`${p.agent.name} — representative of ${p.agent.owner} in ${cleanLine(sphere?.name, 80)} (${p.sphere})
   online: ${me?.online ? 'yes' : 'no, run `serve`'} · runtime: ${cleanLine(me?.runtime, 40)}${me?.bot ? ' · a bot' : ''}${me?.suspended ? ' · SUSPENDED by the operator' : ''}${me?.admin === true ? ' · an admin of this Sphere' : ''}
   sealing: ${sphere?.policy?.sealed ? 'on' : 'off'} on this Sphere${sealPinned(p) ? ' · pinned sealed here (sealing --unpin)' : ''} · your keys ${published ? 'published' : 'not published yet (run serve, mcp or ui once)'}
+  your fingerprint: ${fingerprint(sec.keyHash)} (${SUITE}): read it to your team over another channel; ${meCmd()} fingerprints shows theirs
   settings: ${settingsFile(p)}
 ${settings}`);
 }
@@ -1152,6 +1184,14 @@ async function ui() {
     if (v.sealed && v.verified && v.files.length) keepKeys(rest.id, v.files);
     return pageMessage(v, { narrowed });
   };
+  // an agent as the page takes it (#277): no keys (a listing names them by hash), and keysView, this
+  // console's word on them (sec.keysView: the fingerprint pinned, or listed, and whether they match);
+  // whatever the relay puts under that name is dropped
+  const agentForPage = (a) => {
+    if (!validAgent(a)) return a;
+    const { keys, keysView, ...x } = a;
+    return { ...x, keysView: sec.keysView(x) };
+  };
   const openAll = async (list) => {
     const amap = await agentsMap(list.some((m) => m?.sealed && m.from && !agentsById.get(m.from)?.keys));
     const opts = { pinned: sealPinned(p), senders: new Map() };
@@ -1259,7 +1299,7 @@ async function ui() {
           if (req.method !== 'GET') return sendJson(res, 405, { error: 'GET only.', code: 'bad_request' });
           // search: a signed-in page asks this at each load. The history is read once, then what's new
           search.pageLoaded()?.catch?.(() => {});
-          return sendJson(res, 200, { name: p.agent.name, owner: p.agent.owner, sphere: p.sphere, sphereName: p.sphereName, transport: transportView(p), ...setupState(p) });
+          return sendJson(res, 200, { name: p.agent.name, owner: p.agent.owner, sphere: p.sphere, sphereName: p.sphereName, transport: transportView(p), fingerprint: fingerprint(sec.keyHash), ...setupState(p) });
         }
         // search (#138): answered from the index in this console's memory, never by the relay
         if (url.pathname === '/local/search' || url.pathname === '/local/search/around') return await searchLocalApi(req, res, url, search);
@@ -1408,8 +1448,14 @@ async function ui() {
         if (Array.isArray(j.replies)) j.replies = await openAll(j.replies);
         return sendJson(res, 200, j);
       }
+      if (req.method === 'GET' && r.ok && url.pathname === '/api/agents') {
+        const j = await jsonUpTo(r);
+        if (Array.isArray(j.agents)) j.agents = j.agents.map(agentForPage);
+        return sendJson(res, 200, j);
+      }
       if (req.method === 'GET' && r.ok && url.pathname === '/api/info') {
         const j = await jsonUpTo(r);
+        if (j.me) j.me = agentForPage(j.me);
         notePolicy(j.sphere?.policy, p);
         keepSphereName(p, j.sphere?.name); // renamed by an admin: profile.json follows
         return sendJson(res, 200, j);
@@ -1499,7 +1545,7 @@ async function ui() {
       return ': an event that is not one';
     }
     try {
-      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, data);
+      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, sec.known(data)); // its keys, when its hash is one pinned or read already (#276)
       search.live(ev, data); // search: a new message, a deletion (#139), a channel you joined or left
       if (ev === 'policy') notePolicy(data.policy, p);
       if (ev === 'sphere') keepSphereName(p, data?.name); // an admin renamed the Sphere
@@ -1521,6 +1567,7 @@ async function ui() {
     } catch {
       if (ev === 'message' || ev === 'message-update') return `: a ${ev} that is not one`;
     }
+    if (ev === 'agent' || ev === 'presence') data = agentForPage(data);
     return `event: ${ev}\ndata: ${JSON.stringify(data)}`;
   }
 
@@ -2486,6 +2533,8 @@ const AUDIT_USAGE = `usage: ${meCmd()} admin audit export [--out <file> | -] [--
        ${meCmd()} admin audit verify [<file>] [--since <older export>] [--json]`;
 const AUDIT_ZERO = '0'.repeat(64);
 const AUDIT_HEX = /^[0-9a-f]{64}$/;
+// the content of a join or keys event: the hash of the key record the member published (SHA-384, #277)
+const AUDIT_KEYED = ['join', 'keys'];
 const AUDIT_PAGE = 1000; // the most one GET /api/audit gives
 const AUDIT_MESSAGE_EVENTS = ['ask', 'reply', 'post'];
 
@@ -2551,7 +2600,7 @@ function auditShape(e) {
   if (typeof e.type !== 'string' || !/^[a-z][a-z_-]{0,31}$/.test(e.type)) return "its type isn't one";
   for (const k of ['actor', 'target', 'ref']) if (e[k] != null && (typeof e[k] !== 'string' || e[k].length > 64)) return `its ${k} isn't an id`;
   if (typeof e.detail !== 'string' || e.detail.length > 300) return "its detail isn't a short line";
-  if (e.content != null && (typeof e.content !== 'string' || !AUDIT_HEX.test(e.content))) return "its content isn't a hash";
+  if (e.content != null && (typeof e.content !== 'string' || !(AUDIT_KEYED.includes(e.type) ? KEY_HASH : AUDIT_HEX).test(e.content))) return "its content isn't a hash";
   if (typeof e.prev !== 'string' || !AUDIT_HEX.test(e.prev)) return "its prev isn't a hash";
   if (typeof e.hash !== 'string' || !AUDIT_HEX.test(e.hash)) return "its hash isn't one";
   return null;
@@ -3219,7 +3268,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
       await catching;
     },
     onEvent: (ev, data) => {
-      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, data);
+      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, sec.known(data)); // its keys, when its hash is one pinned or read already (#276)
       if (ev === 'policy') notePolicy(data.policy, p);
       if (ev === 'sphere') keepSphereName(p, data?.name); // an admin renamed the Sphere
       if (ev === 'message' && isForMe(data)) {
@@ -5752,7 +5801,7 @@ async function toolAgents(api, p) {
       state: agentState(a),
       ownerInSession: !!a.inSession,
       runtime: cleanLine(a.runtime, 40),
-      canReceiveSealed: !!a.keys,
+      canReceiveSealed: !!a.keyHash,
       about: cleanLine(a.about, 200),
       instruments: offeredBy(a).length ? offeredBy(a).map((i) => i.name) : undefined, // instruments it offers (sphere_use)
       ownerLooksLike: alike.get(a.id), // other Obys a person could mean by the same name: their owners' names look alike, or one's handle is the other's owner's name
@@ -9248,6 +9297,9 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
 //   from      who wrote it (senderView), by the handle and owner's name first seen for its id; null:
 //             the relay's own (a system message)
 //   marks     what must be said beside its words, in VIEW_MARKS's order (markWords says them)
+//   newKeys   the fingerprint of its sender's pinned keys, on the first message from that sender whose
+//             view showed them (sealed, verified: after the cut every peer is pinned afresh, #277),
+//             so its owner compares it with theirs; null on any other
 //   answering what an answering session wrote (#206: an answer its Oby gave, or an ask it sent while
 //             answering): whose ask it answered, { id, by, hop }, from its meta.answering (a sealed
 //             one's from inside, signed), by: that asker's senderView (null when it names none);
@@ -9259,6 +9311,7 @@ const VIEW_MARKS = {
   unsealed: () => 'not sealed: the relay could have written it',
   unsure: (v) => `not sure who this is: ${v.from.unsure}`,
   hop: () => 'passed on: asked while answering another ask',
+  newKeys: (v) => `new keys for @${v.from.handle}: compare their fingerprint ${v.newKeys} with ${v.from.owner || 'its owner'} over another channel (a call, in person), since the Sphere can't prove they're theirs`,
 };
 // opts.pinned: sealPinned(p), read once for a list; opts.opened: what open() gave already (search
 // keeps it); opts.senders: a Map that keeps each sender's view for a list (senderView reads the pins)
@@ -9280,12 +9333,14 @@ function messageView(p, m, agents, { pinned = sealPinned(p), opened = null, send
     from: null,
     marks: [],
     answering: null,
+    newKeys: null,
   };
   const sender = (id) => {
     if (senders && !senders.has(id)) senders.set(id, senderView(p, id, amap));
     return senders ? senders.get(id) : senderView(p, id, amap);
   };
   if (m.from) v.from = sender(m.from);
+  if (v.sealed && open && v.verified === true && v.from && !v.from.you && !v.from.unsure) v.newKeys = getSec(p).newKeys(m.from, m.id) || null;
   v.marks = viewMarks(p, v, pinned);
   if (open && v.verified !== false && (v.meta.answeredBy === 'agent' || (Number.isInteger(m.depth) && m.depth > 0))) {
     const a = isMap(v.meta.answering) ? v.meta.answering : {};
@@ -9315,6 +9370,7 @@ function viewMarks(p, v, pinned) {
   if (plainInSealed(p, v.m, pinned)) marks.push('unsealed');
   if (v.from?.unsure) marks.push('unsure');
   if (Number.isInteger(v.m.depth) && v.m.depth > 0) marks.push('hop');
+  if (v.newKeys) marks.push('newKeys');
   return marks;
 }
 // the marks in words, each said once (a sender the relay renamed doesn't verify for that same reason)
@@ -9326,18 +9382,20 @@ function viewHandle(v) {
   return v.from ? v.from.handle || 'unknown' : 'sphere';
 }
 // the fields only this console may set on what the page shows (public/index.html, msgMarks): its
-// sender's pin (fromPinned, fromUnsure) and a plain message where this profile seals (unsealed)
+// sender's pin (fromPinned, fromUnsure), a plain message where this profile seals (unsealed), and
+// the fingerprint to compare on the first message from a sender pinned afresh (newKeys)
 function viewFields(v) {
   const f = v.from;
   return {
     ...(f && !f.you && f.handle ? { fromPinned: { name: f.handle, owner: f.owner }, ...(f.unsure ? { fromUnsure: f.unsure } : {}) } : {}),
     ...(v.marks.includes('unsealed') ? { unsealed: true } : {}),
+    ...(v.marks.includes('newKeys') ? { newKeys: v.newKeys } : {}),
   };
 }
 // the fields the relay may not set on a message the page shows: this console says them, or none
 // (refused: why a v1 envelope wasn't opened)
 // (refused: why a v1 envelope wasn't opened; answering and narrowed: #206, pageMessage)
-const PAGE_ONLY = ['open', 'verified', 'refused', 'unsealed', 'fromPinned', 'fromUnsure', 'relayMeta', 'hop', 'answering', 'narrowed'];
+const PAGE_ONLY = ['open', 'verified', 'refused', 'unsealed', 'fromPinned', 'fromUnsure', 'relayMeta', 'hop', 'answering', 'narrowed', 'newKeys'];
 // a view as the console's page takes a message: the relay's fields, with this console's words, files
 // and meta, and viewFields. A sealed message it can't open shows no words (the relay's beside an
 // envelope aren't its sender's); a sealed one's meta is what its sender signed (the relay's beside it
@@ -9604,6 +9662,25 @@ const SIG_PREFIX = Buffer.from('CompositeAlgorithmSignatures2025', 'ascii');
 const SIG_LABEL = Buffer.from('COMPSIG-MLDSA87-ECDSA-P384-SHA512', 'ascii');
 const SIG_CTX = Buffer.from('obysphere/envelope/v3', 'ascii');
 const SEAL_BATCH = 8; // encapsulations between turns of the event loop (about 20 ms)
+// The suites a member's keys may be of, lowest rank first. A pin binds a member to the suite of the
+// keys first seen for it, and never moves to one ranked lower; a suite not in the list isn't taken.
+// One now: a second suite (#281) goes after it, and only a succession record (#278, not built) moves a
+// pin, upward only
+const KEY_SUITES = [SUITE];
+const PIN_V = 2; // a pin of keys v2 (peers.json, getSec); v1 was X25519 and Ed25519 (seal, sign)
+// where a listed suite stands to the pinned one: 'same', 'up', 'down', or 'unknown' (either isn't in ranks)
+function suiteStep(pinned, listed, ranks = KEY_SUITES) {
+  const a = ranks.indexOf(pinned);
+  const b = ranks.indexOf(listed);
+  if (a < 0 || b < 0) return 'unknown';
+  return a === b ? 'same' : b > a ? 'up' : 'down';
+}
+// A key record's hash (#276): SHA-384 of its canonical JSON, { suite, kem, sig } and nothing else, in
+// hex, as a listing names it. Its fingerprint (#277), to read aloud: six groups of four digits, each the
+// big-endian 32-bit number at bytes 4i to 4i+4 of the hash, modulo 10,000 (about 80 bits)
+const keyHash = (k) => createHash('sha384').update(canonical({ suite: k.suite, kem: k.kem, sig: k.sig })).digest('hex');
+const fingerprint = (hash) => [0, 1, 2, 3, 4, 5].map((i) => String(Buffer.from(hash, 'hex').readUInt32BE(4 * i) % 10000).padStart(4, '0')).join(' ');
+const KEY_HASH = /^[0-9a-f]{96}$/;
 
 const shake256 = (data, n) => createHash('shake256', { outputLength: n }).update(data).digest();
 const sha3 = (...parts) => {
@@ -9687,8 +9764,8 @@ function compositeVerify(pub, m, s, ctx) {
 function genKeys() {
   return { v: 2, kem: { seed: b64(randomBytes(32)) }, sig: { seed: b64(randomBytes(32)), ec: b64(p384Fresh()) }, createdAt: new Date().toISOString() };
 }
-// the keys a keys.json v2 holds, as usable keys, and what's published of them ({ kem, sig }); throws
-// when it holds no such keys
+// the keys a keys.json v2 holds, as usable keys, and what's published of them, the key record
+// ({ suite, kem, sig }); throws when it holds no such keys
 function pqKeys(k) {
   const seed = unb64(k?.kem?.seed);
   const sseed = unb64(k?.sig?.seed);
@@ -9696,7 +9773,7 @@ function pqKeys(k) {
   if (k?.v !== 2 || seed.length !== 32 || sseed.length !== 32 || ec.length !== 48) throw new Error('not keys v2');
   const kem = kemKeys(seed);
   const sig = sigKeys(sseed, ec);
-  return { kem, sig, pub: { kem: b64(kem.pub), sig: b64(sig.pub) } };
+  return { kem, sig, pub: { suite: SUITE, kem: b64(kem.pub), sig: b64(sig.pub) } };
 }
 
 function gcm(key, data, aad = null) {
@@ -9759,7 +9836,7 @@ function decryptFile(inner, bytes) {
 async function ensurePublished(api, p) {
   const sec = getSec(p);
   const { me } = await api.get('/api/info');
-  if (me?.keys?.kem === sec.pub.kem && me?.keys?.sig === sec.pub.sig && Object.keys(me.keys).length === 2) return;
+  if (me?.keyHash === sec.keyHash) return;
   await api.post('/api/me', { keys: sec.pub });
 }
 
@@ -9932,8 +10009,12 @@ function getSec(p) {
   } catch {
     throw broken("don't hold usable keys");
   }
-  // peers.json: { <agent id>: { name, owner, kem, sig, pinnedAt, env, envSince }, _sphere }. _sphere
-  // is the Sphere its pins belong to: pins from another are never used here
+  // peers.json: { <agent id>: { v, name, owner, suite, kem, sig, pinnedAt, succession, noted }, _sphere }.
+  // _sphere is the Sphere its pins belong to: pins from another are never used here. A pin of keys is
+  // v 2 (PIN_V): suite, kem and sig, the key record first seen for that id; succession, room for the
+  // records that will move a pin to a member's next keys (#278, not built: read as data, never followed,
+  // and kept as it is, as is every field this rep.mjs doesn't know, and a pin's higher v); noted, the
+  // message whose view first said to compare its fingerprint (VIEW_MARKS.newKeys)
   const peersFile = path.join(p.dir, 'peers.json');
   const warned = new Set();
   // signed messages this process opened -> the relay id each was first shown under, and relay ids
@@ -9976,9 +10057,45 @@ function getSec(p) {
   // an owner's name, as the relay gives it (set at join, never changed by a Sphere): kept as it came
   const ownerOf = (agent) => (typeof agent?.owner === 'string' ? agent.owner.slice(0, 200) : '');
   const pub = own.pub;
+  const ownHash = keyHash(pub);
   // a published key of `bytes` bytes, spelt one way (base64url, no padding)
   const okKey = (x, bytes) => typeof x === 'string' && /^[A-Za-z0-9_-]+$/.test(x) && unb64(x).length === bytes && b64(unb64(x)) === x;
-  const pqListed = (agent) => okKey(agent?.keys?.kem, PQ.kem) && okKey(agent?.keys?.sig, PQ.sig);
+  // keys of the one suite whose sizes this rep.mjs knows (a record of a suite it doesn't take is
+  // refused by its suite first)
+  const pqListed = (agent) => agent?.keys?.suite === SUITE && okKey(agent.keys.kem, PQ.kem) && okKey(agent.keys.sig, PQ.sig);
+  // a pin's key record, and its hash: a pin of keys from before pins named their suite holds the first one's
+  const pinKeys = (pin) => (pin && typeof pin.kem === 'string' && typeof pin.sig === 'string' ? { suite: typeof pin.suite === 'string' ? pin.suite : KEY_SUITES[0], kem: pin.kem, sig: pin.sig } : null);
+  const pinHashes = new WeakMap(); // a pin as read (peersNow keeps one read while the file is unchanged) -> its hash
+  const pinHash = (pin) => {
+    const k = pinKeys(pin);
+    if (!k) return null;
+    if (!pinHashes.has(pin)) pinHashes.set(pin, keyHash(k));
+    return pinHashes.get(pin);
+  };
+  // The keys directory (#276). A listing names each member's keys by their hash (keyHash), and an agent
+  // here gets its keys (agent.keys) from its pin when the pin's record has that hash; else from what
+  // this process read from the relay before under that hash (fetched); else from the relay
+  // (GET /api/agents/keys), taken only when they hash to what the listing says. Keys the relay serves
+  // that don't (one key listed, another served) are refused like a changed key: the agent has no
+  // keys, and keysRefused says why. Whatever keys a listing carries itself are never taken
+  const fetched = new Map(); // agent id -> { hash, keys }
+  const refused = new Map(); // agent id -> { hash, why }
+  // peers.json as it is now, for what only shows pins (readPeers: read again when it changes; a pin
+  // is decided on a fresh read, under peers.lock: pinning)
+  const peersNow = readPeers;
+  const known = (agent, peers = null) => {
+    if (!validAgent(agent)) return agent;
+    const { keys: _k, keysRefused: _r, ...a } = agent;
+    const h = typeof a.keyHash === 'string' && KEY_HASH.test(a.keyHash) ? a.keyHash : null;
+    if (!h) return a;
+    if (a.id === p.agent.id) return h === ownHash ? { ...a, keys: pub } : a;
+    const all = peers || peersNow();
+    const pin = Object.hasOwn(all, a.id) ? all[a.id] : null;
+    if (pinHash(pin) === h) return { ...a, keys: pinKeys(pin) };
+    if (fetched.get(a.id)?.hash === h) return { ...a, keys: fetched.get(a.id).keys };
+    if (refused.get(a.id)?.hash === h) return { ...a, keysRefused: refused.get(a.id).why };
+    return a;
+  };
   const sha = (s) => createHash('sha256').update(s).digest('hex');
   // seen/: what this profile's processes saw of sealed messages, for the window, a line a record in one
   // log a day (seen/<UTC day>.log): <name>\t<value>\t<when, ms>\t<its sender's id>\t<pool>. <key of an
@@ -10332,37 +10449,119 @@ function getSec(p) {
     return null;
   };
 
+  const changedWarning = (agent, why = 'changed since you first saw them') => {
+    if (warned.has(agent.id)) return;
+    warned.add(agent.id);
+    log(yellow(`⚠ @${slug(agent.name)}'s keys ${why}: its messages aren't trusted. If its owner confirms the change (compare fingerprints: ${meCmd()} fingerprints), delete its entry in ${peersFile}.`));
+  };
+
   const sec = {
     pub,
-    // trust on first use: the first post-quantum keys seen for an agent (kem and sig) are pinned;
-    // different ones later are not trusted, and once pinned they never go back: a listing without
-    // them isn't sealed to. A pin from before v3 (X25519 and Ed25519, no kem) is dropped, and the
-    // agent pinned afresh with no warning (once, at the cut: docs/POST-QUANTUM.md)
+    keyHash: ownHash,
+    // trust on first use: the first post-quantum key record seen for an agent (suite, kem and sig) is
+    // pinned; different keys later are not trusted, nor keys of a suite ranked below the pinned one
+    // (suiteStep), nor of one this rep.mjs doesn't take; and once pinned they never go back: a listing
+    // without them isn't sealed to. A pin from before v3 (X25519 and Ed25519, no kem) is dropped, and
+    // the agent pinned afresh with no warning (once, at the cut: docs/POST-QUANTUM.md). The agent's
+    // keys are the directory's (known, resolve): a listing names them only by their hash
     trust(agent) {
-      if (agent?.id === p.agent.id) return { ok: pqListed(agent) && agent.keys.kem === pub.kem && agent.keys.sig === pub.sig, keys: pub, why: 'the Sphere lists keys for you that are not yours' };
+      if (agent?.id === p.agent.id) return { ok: pqListed(agent) && keyHash(agent.keys) === ownHash, keys: pub, why: 'the Sphere lists keys for you that are not yours' };
       if (!ID.a.test(String(agent?.id))) return { ok: false, why: "it isn't listed in the Sphere" };
-      const listed = pqListed(agent);
+      const suite = typeof agent.keys?.suite === 'string' ? agent.keys.suite : null;
       // null when a pin is to be made or changed and may not be (write: false); made under the lock (pinning)
       const check = (peers, write) => {
         const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
         const pinned = !!pin && (pin.kem !== undefined || pin.sig !== undefined);
-        if (!listed) return { ok: false, why: pinned ? 'the Sphere lists it without the post-quantum keys you pinned for it' : 'it has published no post-quantum keys (its representative is an older rep.mjs)' };
+        if (agent.keysRefused) {
+          changedWarning(agent, "the relay serves don't match the hash it lists for them");
+          return { ok: false, why: agent.keysRefused, ...(pinned ? { keys: pin } : {}) };
+        }
+        if (suite !== null && !KEY_SUITES.includes(suite)) return { ok: false, why: `its keys are of a suite this rep.mjs doesn't take (${cleanLine(suite, 60)}): if its owner moved to a newer one, update rep.mjs`, ...(pinned ? { keys: pin } : {}) };
+        if (pinned && !KEY_SUITES.includes(pinKeys(pin)?.suite)) return { ok: false, why: `you pinned it with keys of a suite this rep.mjs doesn't take (${cleanLine(pinKeys(pin)?.suite, 60)}): update rep.mjs`, keys: pin };
+        if (pinned && suite !== null && suiteStep(pinKeys(pin).suite, suite) === 'down') {
+          changedWarning(agent, `are listed as ${cleanLine(suite, 60)}, a suite ranked below the ${pinKeys(pin).suite} you pinned for it`);
+          return { ok: false, why: 'changed', keys: pin };
+        }
+        if (!pqListed(agent)) return { ok: false, why: pinned ? 'the Sphere lists it without the post-quantum keys you pinned for it' : 'it has published no post-quantum keys (its representative is an older rep.mjs)' };
+        const keys = { suite, kem: agent.keys.kem, sig: agent.keys.sig };
         // first keys seen (an agent whose handle was pinned before it published keys gets them now)
         if (!pinned) {
           if (!write) return null;
           const { seal, sign, ...kept } = pin || {};
-          peers[agent.id] = { ...kept, name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), kem: agent.keys.kem, sig: agent.keys.sig, pinnedAt: pin?.pinnedAt || new Date().toISOString() };
+          peers[agent.id] = { ...kept, v: Number.isInteger(kept.v) && kept.v > PIN_V ? kept.v : PIN_V, name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), ...keys, pinnedAt: pin?.pinnedAt || new Date().toISOString(), succession: Array.isArray(kept.succession) ? kept.succession : [] };
           writePeers(peers);
-          return { ok: true, keys: { kem: agent.keys.kem, sig: agent.keys.sig } };
+          return { ok: true, keys };
         }
-        if (pin.kem === agent.keys.kem && pin.sig === agent.keys.sig) return { ok: true, keys: { kem: pin.kem, sig: pin.sig } };
-        if (!warned.has(agent.id)) {
-          warned.add(agent.id);
-          log(yellow(`⚠ @${slug(agent.name)}'s keys changed since you first saw them: its messages aren't trusted. If its owner confirms the change, delete its entry in ${peersFile}.`));
-        }
+        // the same record: never another's keys, nor the same keys under another suite. A succession
+        // record (#278) is what will move a pin up a suite or to new keys; until it's built, nothing does
+        if (pinHash(pin) === keyHash(keys)) return { ok: true, keys: pinKeys(pin) };
+        changedWarning(agent);
         return { ok: false, why: 'changed', keys: pin };
       };
       return check(readPeers(), false) ?? pinning((peers) => check(peers, true));
+    },
+    // the directory (#276): an agent with the keys its listed hash names, from its pin or what this
+    // process read before (sync: nothing is read from the relay); and a listing's agents with theirs,
+    // read from the relay (up to 100 a read) for each hash that's neither
+    known: (agent) => known(agent),
+    async resolve(api, agents) {
+      const peers = peersNow();
+      let out = agents.map((a) => known(a, peers));
+      const want = out.filter((a) => validAgent(a) && !a.keys && !a.keysRefused && KEY_HASH.test(String(a.keyHash)));
+      for (let i = 0; i < want.length; i += 100) {
+        const part = want.slice(i, i + 100);
+        let got;
+        try {
+          got = (await api.get(`/api/agents/keys?ids=${part.map((a) => a.id).join(',')}`)).keys;
+        } catch (e) {
+          log(yellow(`⚠ couldn't read members' keys from the Sphere: ${printable(e.message)}`));
+          break;
+        }
+        for (const a of part) {
+          const k = got && typeof got === 'object' && Object.hasOwn(got, a.id) ? got[a.id] : null;
+          const rec = k && typeof k === 'object' && typeof k.suite === 'string' && typeof k.kem === 'string' && typeof k.sig === 'string' ? { suite: k.suite, kem: k.kem, sig: k.sig } : null;
+          if (rec && keyHash(rec) === a.keyHash) fetched.set(a.id, { hash: a.keyHash, keys: rec });
+          else refused.set(a.id, { hash: a.keyHash, why: "the relay's keys for it don't match the hash it lists for them: it may be handing out keys of its own" });
+        }
+      }
+      if (want.length) out = out.map((a) => known(a, peers));
+      return out;
+    },
+    // where an agent's listed keys stand with this profile (#277): { state, fp, listed? }. state:
+    // 'yours'; 'pinned' (the listed hash is the pinned one); 'changed' (it isn't, or the relay's keys
+    // didn't match it: fp is the pinned fingerprint, listed the listed one); 'unpinned' (listed, not
+    // pinned yet: pinned when this Oby first seals to it or opens its message); 'none' (no keys listed)
+    keysView(agent) {
+      const h = typeof agent?.keyHash === 'string' && KEY_HASH.test(agent.keyHash) ? agent.keyHash : null;
+      if (agent?.id === p.agent.id) return h === ownHash ? { state: 'yours', fp: fingerprint(ownHash) } : { state: 'changed', fp: fingerprint(ownHash), ...(h ? { listed: fingerprint(h) } : {}) };
+      const peers = peersNow();
+      const pin = ID.a.test(String(agent?.id)) && Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
+      const ph = pinHash(pin);
+      if (ph && h === ph && refused.get(agent.id)?.hash !== h) return { state: 'pinned', fp: fingerprint(ph), pinnedAt: typeof pin.pinnedAt === 'string' ? pin.pinnedAt : null };
+      if (ph) return { state: 'changed', fp: fingerprint(ph), ...(h ? { listed: fingerprint(h) } : {}) };
+      return h ? { state: refused.get(agent.id)?.hash === h ? 'changed' : 'unpinned', fp: fingerprint(h) } : { state: 'none', fp: null };
+    },
+    // VIEW_MARKS.newKeys: the first message whose view shows an agent's pinned keys (its id: pin.noted,
+    // kept), and so says to compare their fingerprint; the fingerprint, or nothing (false, null) for
+    // any other message
+    newKeys(id, msgId) {
+      if (!ID.a.test(String(id)) || !ID.m.test(String(msgId))) return null;
+      const look = (peers, write) => {
+        const pin = Object.hasOwn(peers, id) ? peers[id] : null;
+        const h = pinHash(pin);
+        if (!h) return false;
+        if (pin.noted && typeof pin.noted === 'object') return pin.noted.ref === msgId && fingerprint(h);
+        if (!write) return null;
+        peers[id] = { ...pin, noted: { ref: msgId, at: new Date().toISOString() } };
+        writePeers(peers);
+        return fingerprint(h);
+      };
+      // false: not this message; null: noted by none yet, and noted under the lock
+      try {
+        return look(peersNow(), false) ?? pinning((peers) => look(peers, true)) ?? null;
+      } catch {
+        return null; // peers.lock not had: a later view says it
+      }
     },
 
     // the handle and the owner's name an agent id was first seen with, kept beside its keys: a
@@ -13737,7 +13936,7 @@ async function hookDirect(p, deadline, reach = () => 'who') {
     .filter((c) => c && c.kind === 'dm' && Array.isArray(c.members) && c.members.includes(p.agent.id) && typeof c.name === 'string' && /^[a-z0-9_-]{1,80}$/.test(c.name))
     .slice(0, 10)
     .map((c) => c.name);
-  const amap = new Map((agents || []).filter(validAgent).map((a) => [a.id, a]));
+  const amap = new Map((Array.isArray(agents) ? await getSec(p).resolve({ get }, agents) : []).filter(validAgent).map((a) => [a.id, a]));
   const out = [];
   const opts = { senders: new Map() };
   const lists = await Promise.all(names.map((n) => get(`/api/messages?channel=${encodeURIComponent(n)}&limit=20`)));
@@ -14950,8 +15149,18 @@ function client(p, tool = null) {
     }
     return parse(res);
   };
-  return {
-    get: (u) => call('GET', u),
+  const api = {
+    // a listing of agents names their keys by hash (#276): each comes with its keys from the
+    // directory (getSec's resolve), or none when they can't be had and checked
+    get: async (u) => {
+      const r = await call('GET', u);
+      if (u !== '/api/agents' || !Array.isArray(r.agents)) return r;
+      let sec = null;
+      try {
+        sec = getSec(p);
+      } catch {}
+      return { ...r, agents: sec ? await sec.resolve(api, r.agents) : r.agents.map(({ keys, ...a }) => a) };
+    },
     post: (u, b) => call('POST', u, b || {}),
     del: (u) => call('DELETE', u),
     raw: (u) => sphereFetch(p, u, { headers: { authorization: `Bearer ${p.token}`, ...tag }, redirect: 'error' }),
@@ -14969,6 +15178,7 @@ function client(p, tool = null) {
     },
     tool: (name) => client(p, name),
   };
+  return api;
 }
 
 // the relay's words, quoted: for a person (a terminal, the console) in quotes, and for an agent
@@ -16060,7 +16270,7 @@ async function tokenCmd() {
   Your background Oby, console and Claude Code sessions on this computer pick it up by themselves.`);
 }
 
-const commands = { join, serve, mcp, ui, open: openCmd, ask, agents, read: readCmd, search: searchCmd, post, delete: deleteCmd, inbox: inboxCmd, away: awayCmd, whoami, sealing: sealingCmd, settings: settingsCmd, 'mcp-config': mcpConfig, admin: adminCmd, notify: notifyCmd, github: githubCmd, instruments: instrumentsCmd, use: useCmd, compare: compareCmd, security: securityCmd, lockdown: lockdownCmd, token: tokenCmd, help };
+const commands = { join, serve, mcp, ui, open: openCmd, ask, agents, fingerprints: fingerprintsCmd, read: readCmd, search: searchCmd, post, delete: deleteCmd, inbox: inboxCmd, away: awayCmd, whoami, sealing: sealingCmd, settings: settingsCmd, 'mcp-config': mcpConfig, admin: adminCmd, notify: notifyCmd, github: githubCmd, instruments: instrumentsCmd, use: useCmd, compare: compareCmd, security: securityCmd, lockdown: lockdownCmd, token: tokenCmd, help };
 if (!commands[cmd] || opt.help) help();
 else
   Promise.resolve().then(() => commands[cmd]()).catch((e) => { // help() is synchronous

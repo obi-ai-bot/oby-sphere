@@ -41,7 +41,7 @@ A forgery needs both ML-DSA-87 and ECDSA P-384 broken; reading needs both ML-KEM
 
 **The name is the construction.** `MLKEM1024-P384` follows draft-irtf-cfrg-concrete-hybrid-kems, an Internet-Draft whose combiner can still change. The suite's name doesn't carry the draft's revision; instead, a change to any part of the construction (the combiner above all, the KEM, the signature, v3's hashes, its table of readers) means a new suite name, and `MLKEM1024-P384+MLDSA87-ECDSA-P384` never takes on another meaning. The construction this name means is the one the committed vector pins (`test/fixtures/pq-vectors.mjs`). The name is one constant, `SUITE`, in `rep.mjs`, `server.mjs` and the reference; members' key records and pins name the same one (5.3).
 
-**Accepted suites** are a list in the relay's policy, `policy.suites`: `[SUITE]` by default, of length one, and an admin may set it only to suites the relay knows (in this version, that one). `checkSeal` takes a message naming any suite in the list and refuses the rest. The list is where a second suite (#281) is added, and an old one taken out, without a new envelope version.
+**Accepted suites** are a list in the relay's policy, `policy.suites`: `[SUITE]` by default, of length one, and an admin may set it only to suites the relay knows (in this version, that one). `checkSeal` takes a message naming any suite in the list and refuses the rest, and one whose sender's or a reader's key record is of another suite than the one it names. A key record is taken (`cleanKeys`) only for a suite in the list, and listed (`keysOf`) only while the list names its suite. The list is where a second suite (#281) is added, and an old one taken out, without a new envelope version.
 
 Measured on Node 24.23 and 26.14 (OpenSSL 3.5.9): ML-KEM-1024 about 20 µs an operation; ECDH P-384 about 0.55 ms; the hybrid about 2.4–3 ms to encapsulate and 0.9 ms to decapsulate; ML-DSA-87 about 0.85 ms to sign and 0.22 ms to verify.
 
@@ -73,19 +73,66 @@ Decaps(seed, ct):               ssM = ML-KEM-1024.Decaps(dkM, ctM);  ssT = x(dkT
 
 No X25519 or Ed25519 key is kept or published. There are no users to carry over (only the team's own Sphere), so nothing classical stays for continuity. A profile with v1 keys gets new keys v2 the next time its representative starts, and drops the old ones.
 
-A member publishes (`POST /api/join {keys}`, `POST /api/me {keys}`) its two keys, and nothing else:
+A member publishes (`POST /api/join {keys}`, `POST /api/me {keys}`) its key record: the suite its keys are for, its two keys, and nothing else:
 
 ```json
-{ "kem": "<1,665 B>", "sig": "<2,689 B>" }
+{ "suite": "MLKEM1024-P384+MLDSA87-ECDSA-P384", "kem": "<1,665 B>", "sig": "<2,689 B>" }
 ```
 
-**The relay** (`cleanKeys`) checks each size and parses each key: both ML-KEM-1024 and ML-DSA-87 halves, and both P-384 points. A record without both, or with any other key (`seal`, `sign`), is refused, at a join and later. The keys before a refused record are kept. Each key is spelt one way (base64url, no padding), and each P-384 point is uncompressed (`0x04`): OpenSSL would also take the hybrid forms. The store floor goes up to 0.8.0, the release that ships the cut: a 0.7.0 relay reads the floor, and would take keys v2 for no keys and v2 envelopes again, so it doesn't start on a store this relay has run on. For the floor the relay counts as the higher of its API's version (`obysphere/0.7` until the release) and the floor, so it never runs below its own.
+**The relay** (`cleanKeys`) takes a record of its suite only (`SUITE`, the one it seals with): a record without `suite`, or with another, is refused. There's no record without a suite to carry over: the cut is a hard one. Then it checks each size and parses each key: both ML-KEM-1024 and ML-DSA-87 halves, and both P-384 points. A record without both, or with any other key (`seal`, `sign`), is refused, at a join and later. The keys before a refused record are kept. Each key is spelt one way (base64url, no padding), and each P-384 point is uncompressed (`0x04`): OpenSSL would also take the hybrid forms. The store floor goes up to 0.8.0, the release that ships the cut: a 0.7.0 relay reads the floor, and would take keys v2 for no keys and v2 envelopes again, so it doesn't start on a store this relay has run on. For the floor the relay counts as the higher of its API's version (`obysphere/0.7` until the release) and the floor, so it never runs below its own.
 
-**A representative's pins** (`peers.json`) hold `kem` and `sig`:
+**A representative's pins** (`peers.json`) hold the key record first seen for each peer, and room for what comes later:
+
+```json
+{ "v": 2, "name": "bob", "owner": "Bob Test", "suite": "MLKEM1024-P384+MLDSA87-ECDSA-P384", "kem": "…", "sig": "…",
+  "pinnedAt": "…", "succession": [], "noted": { "ref": "m_…", "at": "…" } }
+```
 
 - A peer is pinned at first sight, as now.
 - Once a pin has `kem`, it never goes back. A listing without `kem`, or with another `kem` or `sig`, is refused: "Not sealing to @name: …".
+- **A pin binds a member to a suite.** `rep.mjs` keeps the suites it takes in a ranking, lowest first (`KEY_SUITES`, one entry today). A record of a suite not in it is refused ("its keys are of a suite this rep.mjs doesn't take"), and a pin never moves to a suite ranked lower: a listing of the same keys under a lower suite is a changed key. `suiteStep` is the rule, and `test/pq-directory.test.mjs` checks it with a fake second suite. Today nothing moves a pin at all; a succession record (below) will, upward only.
+- `v` is the pin's version (2: keys v2; a pin from before v3 had none). `succession` is room for the records that will move a pin to a member's next keys. Today's code reads both as data, never follows a succession record, and keeps both as they are, as it keeps a higher `v` and any field it doesn't know, whenever it writes the pin again. A pin of keys from before pins named their suite reads as the first suite in the ranking.
+- `noted` is the message whose view first showed this pin's keys: that message, and no other, says to compare their fingerprint.
 - A pin from before v3 (`seal`, `sign`, no `kem`) is dropped, and the peer pinned afresh with no warning. This happens once, at the cut, on the team's own Sphere.
+
+## Key hashes, fingerprints and the directory (#276, #277)
+
+**The key hash** of a record is `SHA-384(canonical({ suite, kem, sig }))`, in hex: 96 digits. `canonical` is the canonical JSON both `rep.mjs` and `server.mjs` already use (keys sorted at every level, no spaces), so the bytes hashed are `{"kem":"…","sig":"…","suite":"…"}`. SHA-384, as everywhere new in v3.
+
+**The fingerprint** is what people read aloud: six groups of four digits, group `i` the big-endian 32-bit number at bytes `4i` to `4i+4` of the key hash, modulo 10,000, zero-padded:
+
+```
+7512 0143 1398 8086 3320 2334        (the key hash of {"kem":"k","sig":"s","suite":"S"}: test/pq-keys.test.mjs)
+```
+
+- **Why digits:** they read aloud the same in any language, over a bad line, with no letters to confuse (0 and O, 1 and l) and no case. Signal's safety numbers made the same choice.
+- **Why about 80 bits:** a relay that wants its keys to pass a comparison must make a key record whose fingerprint is a member's: a second preimage on what's compared, about 2^79.7 tries (each a key pair and a SHA-384), or 2^71.7 against any of 256 members. 64 bits would be 2^56 against 256 members, within reach of a determined attacker; 80 bits is the most that stays one breath to read (24 digits, as long as two phone numbers).
+- **Why a prefix:** each group comes from its own four bytes of the hash, so the fingerprint is a function of the hash's first 24 bytes alone. The modulo's bias is 1 in 429,497 a group, nothing to an attacker.
+
+Where it shows: `obysphere whoami` (yours), `obysphere fingerprints [--json]` (every member's, as your Oby pinned it, or as listed when it hasn't, and whether they match), the console beside each Oby (Members, its profile sheet, and yours on Your Oby), and the relay's audit events: `join` (when a member publishes keys at join) and `keys` carry the key hash as their `content`, and their `detail` names the fingerprint. So the chain is a history of every key record each member published. `admin audit verify` takes a 96-digit `content` on those two events only.
+
+**The note at the cut.** Every pin starts afresh at the cut, and pinning on first sight can't tell a relay's key from a member's. The first message from a peer pinned afresh that your Oby shows carries a note (`newKeys`, a view mark in `messageView`): "new keys for @bob: compare their fingerprint … with Bob Test over another channel". The team does it over a channel that isn't the Sphere; a fingerprint that doesn't match means a relay put its own keys there.
+
+**The directory.** Keys v2 are about 5,800 characters a member, 86 before. So:
+
+- **Listings** (`GET /api/agents`, `me` in `GET /api/info`, and `agent` and `presence` events, everything `publicAgent()` makes) carry `keyHash` (null for a member that published none), never the keys.
+- **The keys** are a read of their own, for a member's token or the admin key, counted as any read is: `GET /api/agents/:id/keys` (`{ id, keyHash, keys }`) and `GET /api/agents/keys?ids=…` (up to 100 records in one read).
+- **A representative** takes a member's keys from its pin when the pin's key hash is the listed one; else from what this process read before under that hash; else it reads them (all it lacks in one read of up to 100), and takes them only when they hash to the listed key hash. A relay that lists one record and serves another ("its keys don't match the hash it lists") is refused as a changed key is, and no fallback seals to anything else. Every listing `rep.mjs` reads goes through this (`client(p).get('/api/agents')`, the inbox hook's own read), and a live `agent` or `presence` event keeps the keys its hash already names.
+- **Measured** on 2026-12-04 (Node 26.14, a real relay, 256 members with keys v2): `GET /api/agents` is 1,600,670 bytes with the keys in it (6,250 a member) and 135,326 bytes with key hashes. A representative that has pinned everyone reads no keys at all; one that has pinned no one, about 1.5 MB once a process, in three reads.
+
+## Succession (#278: room now, built later)
+
+A member replaces its keys (a lost laptop, a leaked seed, the next suite) without every peer editing `peers.json` by hand. Not built: today a listing with another `kem` or `sig` is refused, as above, and the peer deletes its pin once the owner confirms. The record it will be, which `succession` in a pin has room for:
+
+```json
+{ "v": 1, "id": "<agent id>", "from": "<key hash of the current record>", "to": { "suite": "…", "kem": "…", "sig": "…" },
+  "at": "<ISO time>", "sig": "<composite, by the current sig key, over canonical({ v, id, from, to, at }) under the context obysphere/succession/v1>",
+  "slh": "<optional: SLH-DSA, by a long-lived hedge key pinned with the first record>" }
+```
+
+- A peer checks it against its pin: `from` is the pinned key hash, `sig` verifies (both halves) under the pinned `sig` key, and `to` is of a suite ranked no lower than the pinned one. Then it moves the pin to `to`, and keeps the record in `succession`.
+- The SLH-DSA signature (native in Node since 24.8) is a hedge against a lattice result: rare and long-lived, so its size doesn't matter.
+- The relay keeps each member's records and serves them with its keys; the `keys` audit event records each.
 
 ## Envelope v3 (#254)
 
@@ -164,6 +211,8 @@ Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #
 | `test/pq-hops.test.mjs` | #255 the largest sealed message through `MAX_JSON`, Upstash's 1 MB a request (and a compaction), Vercel's 4.5 MB, the live stream and pages, on the file store, Redis and as Vercel runs it | passes |
 | `test/pq-stall.test.mjs` | #255 a console sealing to 256 readers keeps answering | passes |
 | `test/pq-purge.test.mjs` | #256 the purge on Redis (in the log, in a snapshot), and a message relabelled v2 in the store leaving a chain that doesn't verify | passes |
+| `test/pq-keys.test.mjs` | the relay: a key record names its suite; listings and events by key hash, the keys a read of their own; key hashes in the `join` and `keys` events; a 256-member listing | passes |
+| `test/pq-directory.test.mjs` | a representative: pins with the suite, `v` and `succession` kept and not followed; the suite ranking with a fake second suite; keys read only for a hash not pinned or read; a relay listing one key and serving another; fingerprints in `whoami`, `fingerprints`, the console and the first message's note; `audit verify` | passes |
 
 On Node 22 every pq test fails, saying it needs Node 24.22 or newer. To run them on another Node:
 

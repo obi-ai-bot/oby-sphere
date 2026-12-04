@@ -128,7 +128,8 @@ test('checking a key a member publishes keeps nothing; the sig keys kept for che
     return src.slice(a, b);
   };
   const code = [part('const B64U =', '// canonical JSON'), part('const SUITE =', '// Checks a sealed envelope'), part('const KEYS_RULE =', '// ======')].join('\n');
-  const { signKeys, sigKey, cleanKeys } = new Function('crypto', 'createHash', `${code}\nreturn { signKeys, sigKey, cleanKeys };`)(crypto, crypto.createHash);
+  // S: the relay's state, before any policy is read (cleanKeys takes the suites policy.suites lists)
+  const { signKeys, sigKey, cleanKeys } = new Function('crypto', 'createHash', 'S', `${code}\nreturn { signKeys, sigKey, cleanKeys };`)(crypto, crypto.createHash, { policy: null });
   for (let i = 0; i < 200; i++) assert.ok(cleanKeys((await sealKeys()).pub));
   assert.equal(signKeys.size, 0, 'checking a published key caches nothing');
   assert.equal(cleanKeys({ kem: 'x', sig: 'y' }), null, 'a bad key is still refused');

@@ -151,7 +151,7 @@ describe("sec3 round 2, client fixes: on members' machines", () => {
     // carol's own sealed post, signed with her keys, for alice: it names bob's file, with a key of
     // hers that opens bytes of hers
     const hers = sealFile('CAROL-SWAP-R2');
-    const agents = (await s.call('GET', '/api/agents', { tok })).agents;
+    const agents = await s.agentsWithKeys(tok);
     const readers = Object.fromEntries([ids.alice, ids.carol].map((id) => [id, agents.find((a) => a.id === id).keys.kem]));
     const inner = { text: 'R2-RENAMED a note', files: [{ id: fid, name: 'plan-r2.txt', mime: 'text/plain', size: hers.bytes.length, ...hers.key }] };
     const sealed = await sealedEnvelope({ readers, inner, sig: await s.sigOf('carol'), m: { from: ids.carol, channel: 'general', to: [] } });

@@ -1,7 +1,8 @@
 // A relay's catch-up doesn't burst more than a stream can hold (#255). An instance on Redis applies
 // what other instances wrote in reads of up to 200 entries, and sends each to its live streams at
-// once. With members' keys v2 a member's record is about 9 KB as an event, so one read of profile
-// changes was 1.8 MB, past the 1 MB a stream may have waiting: a console that read as fast as it
+// once. A member's record with a full profile (the instruments it offers, its folders and tools; with
+// keys v2 before listings named them by hash, #276) is about 10 KB as an event, so one read of profile
+// changes was 2 MB, past the 1 MB a stream may have waiting: a console that read as fast as it
 // could was dropped, and an instance with no stream left stopped following the log. Now a stream
 // that falls behind holds what comes next and takes it as its reader reads; a reader that takes
 // nothing for LIMITS.stallMs is still dropped.
@@ -32,8 +33,9 @@ test("on Redis, a console following one instance gets every event of a catch-up 
     await hears.ready;
     // A writes that alice's console connected: once that's in, it has nothing of its own to write
     assert.ok(await until(() => hears.got.some(([ev, d]) => ev === 'audit' && d?.type === 'session'), 10000), 'A recorded the console');
-    // profile changes through B: each is a member's whole record, its keys v2 included
-    const declared = { folders: Array.from({ length: 20 }, (_, i) => `folder-${i}-`.padEnd(80, 'f')), tools: Array.from({ length: 20 }, (_, i) => `tool.${i}.`.padEnd(64, 't')), runtime: 'claude', runtimes: ['claude'] };
+    // profile changes through B: each is a member's whole record, the instruments it offers included
+    const instruments = Array.from({ length: 6 }, (_, i) => ({ name: `inst-${i}`, description: `instrument ${i} `.padEnd(200, 'd'), kind: 'prompt', inputSchema: { type: 'object', properties: Object.fromEntries(Array.from({ length: 4 }, (_, j) => [`in_${j}`, { type: 'string', description: `input ${j} `.padEnd(160, 'x') }])), required: [] } }));
+    const declared = { folders: Array.from({ length: 20 }, (_, i) => `folder-${i}-`.padEnd(80, 'f')), tools: Array.from({ length: 20 }, (_, i) => `tool.${i}.`.padEnd(64, 't')), runtime: 'claude', runtimes: ['claude'], instruments };
     const want = new Set();
     for (let i = 0; i < 150; i++)
       for (const who of ['alice', 'bob']) {

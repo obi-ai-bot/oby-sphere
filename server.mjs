@@ -2449,7 +2449,7 @@ function publicAgent(a) {
     status: c.rep > 0 ? status : null,
     away: a.removed || a.suspended ? null : awayOf(a), // shown with the representative offline too: its owner may be away with the laptop closed
     declared: a.declared ?? null,
-    keys: a.keys ?? null,
+    keyHash: keyHash(keysOf(a)), // its keys themselves: GET /api/agents/:id/keys
     stats: {
       asksIn: s?.asksIn || 0,
       asksOut: s?.asksOut || 0,
@@ -2799,6 +2799,23 @@ const PQ = { kem: 1665, kemCt: 1665, mlkem: 1568, sig: 2689, mldsa: 2592, mldsaS
 const SIG_PREFIX = Buffer.from('CompositeAlgorithmSignatures2025', 'ascii');
 const SIG_LABEL = Buffer.from('COMPSIG-MLDSA87-ECDSA-P384-SHA512', 'ascii');
 const SIG_CTX = Buffer.from('obysphere/envelope/v3', 'ascii');
+// a member's key record as cleanKeys took it ({ suite, kem, sig }, of a suite this relay takes), or
+// null: none published, one a store kept from before (seal and sign, or no suite), or one of a suite
+// policy.suites no longer lists
+const keysOf = (a) => (suiteTaken(a?.keys?.suite) && a.keys.kem && a.keys.sig ? a.keys : null);
+// a suite this relay takes now (policy.suites, mergePolicy)
+const suiteTaken = (s) => typeof s === 'string' && (S.policy?.suites ?? [SUITE]).includes(s);
+// what a listing names a member's keys by (#276): SHA-384 of the canonical record, in hex; and what a
+// person reads aloud (#277): six groups of four digits, each the big-endian 32-bit number at bytes
+// 4i to 4i+4 of that hash, modulo 10,000 (docs/POST-QUANTUM.md). Kept by record: a record is
+// replaced whole, never changed
+const keyHashes = new WeakMap();
+function keyHash(k) {
+  if (!k) return null;
+  if (!keyHashes.has(k)) keyHashes.set(k, createHash('sha384').update(canonical({ suite: k.suite, kem: k.kem, sig: k.sig })).digest('hex'));
+  return keyHashes.get(k);
+}
+const fingerprint = (hash) => [0, 1, 2, 3, 4, 5].map((i) => String(Buffer.from(hash, 'hex').readUInt32BE(4 * i) % 10000).padStart(4, '0')).join(' ');
 // an uncompressed P-384 point (97 bytes), on the curve, as a key; throws when it isn't one
 const p384Point = (b) => {
   if (b.length !== 97 || b[0] !== 4) throw new Error('not an uncompressed P-384 point');
@@ -2867,7 +2884,8 @@ function checkSeal(me, sealed, m, required) {
   if (!sealed || typeof sealed !== 'object' || sealed.v !== 3) throw bad('v must be 3 (v1 and v2 envelopes are retired: update rep.mjs to seal v3)');
   if (!S.policy.suites.includes(sealed.suite)) throw bad(`suite must be ${S.policy.suites.join(' or ')}`);
   const suite = sealed.suite;
-  if (!me.keys?.kem || !me.keys?.sig) throw err(400, 'bad_envelope', 'Publish your post-quantum keys first (POST /api/me {keys}): update rep.mjs.');
+  if (!keysOf(me)) throw err(400, 'bad_envelope', 'Publish your post-quantum keys first (POST /api/me {keys}): update rep.mjs.');
+  if (keysOf(me).suite !== suite) throw bad(`your keys are of the suite ${keysOf(me).suite}, not ${suite}`);
   if (!b64Len(sealed.iv, 12) || !b64Len(sealed.tag, 16)) throw bad('iv or tag');
   if (!b64Max(sealed.ct, 1024 * 1024)) throw bad('ct missing or too large');
   if (!b64Len(sealed.nonce, 16)) throw bad('nonce');
@@ -2890,7 +2908,8 @@ function checkSeal(me, sealed, m, required) {
     if (!AGENT_ID.test(id) || !Object.hasOwn(S.agents, id)) throw bad(`no agent ${id.slice(0, 40)}`);
     const a = S.agents[id];
     if (a.removed) throw bad(`no agent ${id}`);
-    if (!a.keys?.kem) throw bad(`${a.name} has no post-quantum keys published`);
+    if (!keysOf(a)) throw bad(`${a.name} has no post-quantum keys published`);
+    if (keysOf(a).suite !== suite) throw bad(`${a.name}'s keys are of the suite ${keysOf(a).suite}, not ${suite}`);
     const w = to[id];
     if (!w || !b64Len(w.kem, PQ.kemCt) || !b64Len(w.iv, 12) || !b64Len(w.ct, 32) || !b64Len(w.tag, 16)) throw bad(`wrapped key for ${a.name} (kem ${PQ.kemCt} bytes, iv 12, ct 32, tag 16)`);
     clean[id] = { kem: w.kem, iv: w.iv, ct: w.ct, tag: w.tag };
@@ -4096,7 +4115,9 @@ async function route(req, res, url) {
       const here = Object.values(S.agents).filter((x) => !x.removed).length;
       if (here >= S.policy.maxAgents) throw denyErr('full', 403, `This Sphere has as many members as it takes (${S.policy.maxAgents.toLocaleString('en-US')}): an admin can remove one, or allow more.`, null, null, null, `full:${ip}`);
       b.push({ t: 'agent', a: agent });
-      b.audit('join', { actor: agent.id, detail: `${agent.name} joined, representing ${agent.owner}${inv ? `, with an invite from ${inviterName(inv)}` : ''}` });
+      // with its keys, their hash: the chain holds every key a member published (#277)
+      const kh = keyHash(keysOf(agent));
+      b.audit('join', { actor: agent.id, content: kh, detail: `${agent.name} joined, representing ${agent.owner}${inv ? `, with an invite from ${inviterName(inv)}` : ''}${kh ? ` · keys ${fingerprint(kh)}` : ''}` });
       if (inv) {
         // used, in the same commit as the member it made: it can't make another
         b.push({ t: 'invite', i: { ...inv, usedAt: now(), usedBy: agent.id } });
@@ -4180,6 +4201,22 @@ async function route(req, res, url) {
 
   if (m === 'GET' && p === '/api/info') return send(res, 200, { sphere: sphereInfo(), me: me ? publicAgent(me) : null, admin });
   if (m === 'GET' && p === '/api/agents') return send(res, 200, { agents: Object.values(S.agents).map(publicAgent) });
+  // members' keys (#276): a listing names them by their hash, and a representative reads them here
+  // only for a hash it hasn't pinned or kept, one member or up to 100 in a read
+  let km;
+  if (m === 'GET' && (km = /^\/api\/agents\/(a_[A-Za-z0-9_-]{1,32})\/keys$/.exec(p))) {
+    const a = Object.hasOwn(S.agents, km[1]) ? S.agents[km[1]] : null;
+    if (!a) throw err(404, 'not_found', 'There is no such agent.');
+    const k = keysOf(a);
+    return send(res, 200, { id: a.id, keyHash: keyHash(k), keys: k });
+  }
+  if (m === 'GET' && p === '/api/agents/keys') {
+    const ids = String(url.searchParams.get('ids') || '').split(',').filter(Boolean);
+    if (!ids.length || ids.length > 100 || !ids.every((id) => AGENT_ID.test(id))) throw err(400, 'bad_request', 'ids is 1 to 100 agent ids, separated by commas.');
+    const keys = dict();
+    for (const id of ids) if (Object.hasOwn(S.agents, id)) keys[id] = keysOf(S.agents[id]);
+    return send(res, 200, { keys });
+  }
   if (m === 'GET' && p === '/api/channels') return send(res, 200, { channels: visible(viewOf(req, me), Object.values(S.channels), (c) => c.name) });
   if (m === 'GET' && p === '/api/stats') return send(res, 200, stats());
   if (m === 'GET' && p === '/api/instruments') return send(res, 200, { instruments: INSTRUMENTS, offered: offeredInstruments(), rules: { ...S.policy, paused: S.paused } });
@@ -4898,10 +4935,12 @@ async function route(req, res, url) {
       // past the Sphere's storage quota, a profile change is refused (on Redis each is the whole record
       // again, up to 16 KB); new keys sent alone still go: without its first keys a member can't take
       // part in a sealed Sphere, and one whose keys leaked must still be able to replace them
-      const rekey = !!keys && (keys.kem !== a.keys?.kem || keys.sig !== a.keys?.sig);
+      const rekey = !!keys && keyHash(keys) !== keyHash(keysOf(a));
       if (!(rekey && Object.keys(body).every((k) => k === 'keys')) && storageFull(JSON.stringify(a).length)) throw storageErr(me);
       if (rekey) {
-        b.audit('keys', { actor: me.id, detail: a.keys ? `${a.name} published new keys: peers that pinned the old ones will warn` : `${a.name} published its keys` });
+        // the hash of the record published, as content: the chain holds every key a member published (#277)
+        const kh = keyHash(keys);
+        b.audit('keys', { actor: me.id, content: kh, detail: keysOf(a) ? `${a.name} published new keys ${fingerprint(kh)}: peers that pinned the old ones will warn` : `${a.name} published its keys ${fingerprint(kh)}` });
         a.keys = keys;
       }
       a.lastSeen = now();
@@ -5030,13 +5069,15 @@ function linkOrigin(req) {
   return /^(?:[a-z0-9_-]+\.)*[a-z0-9_-]+(?::\d{1,5})?$|^\[[0-9a-f:.]+\](?::\d{1,5})?$/i.test(host) ? `${isHttps(req) ? 'https' : 'http'}://${host}` : '';
 }
 
-// A member's keys (#253): exactly { kem, sig }, its MLKEM1024-P384 key and its composite key, each
-// of its size, spelt one way, and parsed whole (both ML halves, both P-384 points). Anything else
-// (a classical `seal` or `sign` key beside them, or instead) is null: refused
-const KEYS_RULE = `keys are {kem, sig}: an MLKEM1024-P384 key (${PQ.kem} bytes) and an ML-DSA-87 + ECDSA P-384 composite key (${PQ.sig} bytes), base64url. Keys from before v3 (seal, sign) are no longer taken: update rep.mjs.`;
+// A member's key record (#253): exactly { suite, kem, sig }, the suite it's for (one of
+// policy.suites, those the relay takes), its MLKEM1024-P384 key and its composite key, each of its
+// size, spelt one way, and parsed whole (both ML halves, both P-384 points). Anything else (no
+// suite, another one, a classical `seal` or `sign` key beside them, or instead) is null: refused
+const KEYS_RULE = `keys are {suite, kem, sig}: the suite ${SUITE}, an MLKEM1024-P384 key (${PQ.kem} bytes) and an ML-DSA-87 + ECDSA P-384 composite key (${PQ.sig} bytes), base64url. Keys from before v3 (seal, sign), and keys that don't name their suite, are no longer taken: update rep.mjs.`;
 function cleanKeys(k) {
   if (!k || typeof k !== 'object' || Array.isArray(k)) return null;
-  if (Object.keys(k).some((x) => x !== 'kem' && x !== 'sig')) return null;
+  if (Object.keys(k).some((x) => x !== 'suite' && x !== 'kem' && x !== 'sig')) return null;
+  if (!suiteTaken(k.suite)) return null;
   if (!b64Len(k.kem, PQ.kem) || !b64Len(k.sig, PQ.sig)) return null;
   if (Buffer.from(k.kem, 'base64url').toString('base64url') !== k.kem || Buffer.from(k.sig, 'base64url').toString('base64url') !== k.sig) return null;
   try {
@@ -5048,7 +5089,7 @@ function cleanKeys(k) {
   } catch {
     return null;
   }
-  return { kem: k.kem, sig: k.sig };
+  return { suite: k.suite, kem: k.kem, sig: k.sig };
 }
 
 // ================================================================ what the console reads

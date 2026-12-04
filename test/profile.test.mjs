@@ -81,7 +81,9 @@ describe("an Oby's profile", () => {
     const read = new Set([...html.matchAll(/\ba\.([a-zA-Z]+)/g)].map((m) => m[1]));
     assert.deepEqual([...read].sort(), ['about', 'admin', 'bot', 'declared', 'id', 'name', 'removed', 'stats', 'suspended'].sort());
     assert.match(html, /a\.declared\?\.instruments/);
-    assert.doesNotMatch(html, /declared\??\.(folder|folders|tools|approve)|createdAt|connections|lastSeen|keys/, 'not its folders, tools, keys or when it joined');
+    assert.doesNotMatch(html, /declared\??\.(folder|folders|tools|approve)|createdAt|connections|lastSeen|\ba\.keys\b/, 'not its folders, tools, keys or when it joined');
+    // its fingerprint as the console gives it (keysView), which Members shows too (#277)
+    assert.match(html, /\(gone \? '' : keysHtml\(a\)\)/);
     // whether it can answer now: the words Members uses
     assert.match(html, /availWords\(a\)/);
     assert.match(html, /answersWith\(a\)/);

@@ -517,7 +517,7 @@ describe('replays, after seen/ forgets', () => {
     reset();
     const { ids } = s;
     const sig = await s.sigOf('alice');
-    const agents = (await s.call('GET', '/api/agents', { tok: s.profile('alice').token })).agents;
+    const agents = await s.agentsWithKeys(s.profile('alice').token);
     const readers = { [ids.alice]: await s.kemOf('alice'), [ids.bob]: agents.find((a) => a.id === ids.bob).keys.kem };
     const m = { from: ids.alice, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
     const ask = async (id, text, sent) => s.forge({ id, ts: new Date().toISOString(), channel: 'general', from: ids.alice, kind: 'ask', to: [ids.bob], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, sealed: await envelope3({ readers, inner: { text, files: [] }, sig, m, sent }) });
@@ -580,7 +580,7 @@ describe('keys.json, made by several processes at once', () => {
         };
         if (req.method === 'GET' && req.url.startsWith('/api/info')) {
           // held until every process asked: they go on together
-          waiting.push(() => send(200, { sphere: { name: 'Race', version: '9.9.9', policy: { sealed: true } }, me: { id: 'a_racer0001', name: 'alice', keys: null }, admin: false }));
+          waiting.push(() => send(200, { sphere: { name: 'Race', version: '9.9.9', policy: { sealed: true } }, me: { id: 'a_racer0001', name: 'alice', keyHash: null }, admin: false }));
           if (waiting.length >= N) {
             const w = waiting;
             waiting = [];
@@ -627,7 +627,7 @@ describe('keys.json, made by several processes at once', () => {
       const file = JSON.parse(fs.readFileSync(path.join(dir, 'keys.json'), 'utf8'));
       assert.ok(posted.length > 0, 'they published keys');
       // its keys v2, as the reference derives them from the seeds in keys.json, and nothing else
-      const pub = { kem: pq.b64((await pq.kemKeys(pq.unb64(file.kem.seed))).pub), sig: pq.b64((await pq.sigKeys(pq.unb64(file.sig.seed), pq.unb64(file.sig.ec))).pub) };
+      const pub = { suite: pq.SUITE, kem: pq.b64((await pq.kemKeys(pq.unb64(file.kem.seed))).pub), sig: pq.b64((await pq.sigKeys(pq.unb64(file.sig.seed), pq.unb64(file.sig.ec))).pub) };
       for (const k of posted) assert.deepEqual(k, pub, `round ${round}: a process published keys that aren't in keys.json`);
       assert.deepEqual(fs.readdirSync(dir).filter((n) => /keys/.test(n)), ['keys.json'], 'no temp file left');
     }

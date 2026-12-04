@@ -669,6 +669,7 @@ describe("the console page's admin markup", () => {
       MEM: { open: new Set(S?.open || []) },
       MEM_DOTS: '',
       profAttr: () => '', // what opens an Oby's profile: profile.test.mjs checks it
+      keysOf: () => null, // an Oby's fingerprint, as the console gives it: pq-directory.test.mjs checks it
     };
     vm.createContext(ctx);
     return vm.runInContext(`${fnSource('agentIdOk')}; ${fnSource(fn)}; ${fn}()`, ctx);

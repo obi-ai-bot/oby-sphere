@@ -107,6 +107,8 @@ Ask and read
                                    (--instrument review-pr [--input '<json>']: each runs its own)
   obysphere post "<message>" [--channel <name>] [--file <path>]
   obysphere agents | whoami | inbox | read [channel]
+  obysphere fingerprints [--json]  each member's key fingerprint as your Oby pinned it, and yours (whoami
+                                   shows yours too): compare them with their owners over another channel
   obysphere search "<words>" [--in #design] [--from bob] [--with bob] [--has file] [--json]
                                    find messages you can see, in your running console's index (or your
                                    Oby reads the Sphere's history now, and says so)

@@ -13,7 +13,8 @@ import { sealedSphere, envelope as envelopeV2, ADMIN } from './sealing-hostile-h
 import * as pq from './pq-helpers.mjs';
 
 const need = () => assert.ok(pq.pqReady(), pq.PQ_SKIP || '');
-const withoutKem = (a) => (a?.keys ? { ...a, keys: Object.fromEntries(Object.entries(a.keys).filter(([k]) => k !== 'kem')) } : a);
+// a listing that says a member published no keys (a listing names keys only by their hash: #276)
+const withoutKeys = (a) => (a ? { ...a, keyHash: null } : a);
 const x25519 = () => crypto.generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x;
 
 describe('a representative and post-quantum sealing', () => {
@@ -21,16 +22,18 @@ describe('a representative and post-quantum sealing', () => {
   before(async () => {
     need();
     s = await sealedSphere('pq-rep', { members: ['alice', 'bob', 'carol', 'mallory'] });
-    listed = async (n) => (await s.call('GET', '/api/agents', { tok: s.profile('alice').token })).agents.find((a) => a.id === s.ids[n]);
+    listed = async (n) => s.call('GET', `/api/agents/${s.ids[n]}/keys`, { tok: s.profile('alice').token }); // { id, keyHash, keys }: a listing names keys only by hash (#276)
   });
   after(async () => {
     await s?.close();
   });
   // the relay's answers to `who`, with `fn` applied to the member `id` wherever it's listed
-  const rewrite = (who, id, fn) => (url, j, req) => {
+  // and `keys`, when given, served as `id`'s key record (GET /api/agents/keys, /api/agents/:id/keys)
+  const rewrite = (who, id, fn, keys = null) => (url, j, req) => {
     if (!s.isFrom(req, who) || !j || typeof j !== 'object') return undefined;
     const f = (a) => (a?.id === id ? fn(a) : a);
-    return { ...j, ...(Array.isArray(j.agents) ? { agents: j.agents.map(f) } : {}), ...(j.agent ? { agent: f(j.agent) } : {}) };
+    const served = keys && j.keys && typeof j.keys === 'object' ? (url.pathname === '/api/agents/keys' ? (Object.hasOwn(j.keys, id) ? { keys: { ...j.keys, [id]: keys } } : {}) : j.id === id ? { keys, keyHash: pq.keyHash(keys) } : {}) : {};
+    return { ...j, ...(Array.isArray(j.agents) ? { agents: j.agents.map(f) } : {}), ...(j.agent ? { agent: f(j.agent) } : {}), ...served };
   };
 
   test('each Oby makes keys v2 at join, keeps them as seeds, and publishes only its two post-quantum keys', async () => {
@@ -41,7 +44,9 @@ describe('a representative and post-quantum sealing', () => {
       assert.ok(!k.seal && !k.sign, `${n}'s keys.json holds no X25519 or Ed25519 key`);
       assert.ok(JSON.stringify(k).length < 600, `private keys are kept as seeds, not expanded (keys.json is ${JSON.stringify(k).length} characters)`);
       const a = await listed(n);
-      assert.deepEqual(Object.keys(a.keys || {}).sort(), ['kem', 'sig'], `${n} publishes kem and sig only`);
+      assert.deepEqual(Object.keys(a.keys || {}).sort(), ['kem', 'sig', 'suite'], `${n} publishes its suite, kem and sig only`);
+      assert.equal(a.keys.suite, pq.SUITE);
+      assert.equal(a.keyHash, pq.keyHash(a.keys));
       assert.equal(pq.unb64(a.keys.kem).length, pq.SIZES.kem, `${n} publishes an MLKEM1024-P384 key`);
       assert.equal(pq.unb64(a.keys.sig).length, pq.SIZES.sig, `${n} publishes a composite key`);
     }
@@ -75,12 +80,13 @@ describe('a representative and post-quantum sealing', () => {
     s.reset();
     assert.ok(JSON.stringify(s.peersOf('alice')[s.ids.bob] || {}).includes((await listed('bob')).keys.kem), "alice's Oby pinned bob's kem when it sealed to him");
     const before = (await s.call('GET', '/api/messages?channel=general', { tok: s.profile('alice').token })).messages.length;
-    s.h.json = rewrite('alice', s.ids.bob, withoutKem);
-    s.h.event = (ev, data) => (data?.id === s.ids.bob ? withoutKem(data) : undefined);
+    s.h.json = rewrite('alice', s.ids.bob, withoutKeys);
+    s.h.event = (ev, data) => (data?.id === s.ids.bob ? withoutKeys(data) : undefined);
     const hidden = await s.rep(['ask', 'bob', 'PQ-HIDDEN seal this without a kem', '--profile', 'alice', '--wait', '2']);
     assert.match(hidden.out, /Not sealing to @bob/, hidden.out);
     const mallory = await listed('mallory');
-    s.h.json = rewrite('alice', s.ids.bob, (a) => ({ ...a, keys: { ...a.keys, kem: mallory.keys.kem } }));
+    // bob listed with mallory's keys' hash, and served as bob's: a swap the relay keeps consistent
+    s.h.json = rewrite('alice', s.ids.bob, (a) => ({ ...a, keyHash: mallory.keyHash }), mallory.keys);
     s.h.event = null;
     const swapped = await s.rep(['ask', 'bob', 'PQ-SWAPPED seal this to mallory', '--profile', 'alice', '--wait', '2']);
     assert.match(swapped.out, /Not sealing to @bob/, swapped.out);
