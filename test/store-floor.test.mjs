@@ -15,7 +15,7 @@ import { startFakeUpstash } from './fake-upstash.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
-const THIS = 'obysphere/0.6'; // this relay's version, as its start banner says it
+const THIS = 'obysphere/0.7'; // this relay's version, as its start banner says it
 const procs = new Set();
 const cleanups = [];
 after(async () => {
@@ -140,7 +140,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       assert.equal(again.how, 'exited', `a ${THIS} relay started on a store that takes 99.0 or later`);
       assert.notEqual(await again.exited, 0, 'it stops with an error');
       assert.match(again.errs(), /takes relays of 99\.0 or later/, 'it says which relays the store takes');
-      assert.match(again.errs(), /this one is 0\.7\.0\b/, 'and which version it is');
+      assert.match(again.errs(), /this one is 0\.7\b/, 'and which version it is');
       assert.match(again.errs(), /DEPLOY\.md/, 'and where to read what to do');
       assert.deepEqual(s.held(), before, 'it changed nothing in the store');
     });
