@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADMIN, KEY, relay, call, audit, tempDir, members, until, listen, stopAll, sealKeys } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
+import * as pq from './pq-helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MB = 1024 * 1024;
@@ -443,7 +444,7 @@ test("on Redis, past the quota a member's own profile changes don't take the sto
     assert.equal(pub.status, 200, JSON.stringify(pub));
     const rekey = await call(R.base, 'POST', '/api/me', { token: j.token, body: { keys: keysOf(3) } });
     assert.equal(rekey.status, 200, `carol's new keys: ${JSON.stringify(rekey)}`);
-    assert.equal(rekey.agent.keys.kem, keysOf(3).kem);
+    assert.equal(rekey.agent.keyHash, pq.keyHash(keysOf(3)));
     // (keys v2 are about 6 KB, so beside a small change: with the largest one they'd pass POST /api/me's 16 KB)
     assert.equal((await call(R.base, 'POST', '/api/me', { token: j.token, body: { keys: keysOf(5), declared: { folder: 'work' } } })).code, 'storage_full');
   } finally {

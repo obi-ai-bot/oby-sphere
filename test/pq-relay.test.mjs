@@ -31,6 +31,8 @@ async function join(base, names, keysFor = () => pq.memberKeys()) {
   return out;
 }
 const listed = async (base, tok, id) => (await call(base, 'GET', '/api/agents', { token: tok })).agents.find((a) => a.id === id);
+// a member's key record, as the relay serves it (a listing names it only by its hash: #276)
+const keysOf = async (base, tok, id) => (await call(base, 'GET', `/api/agents/${id}/keys`, { token: tok })).keys;
 const fields = (from, to, channel = 'general') => ({ from, channel, to, replyTo: null, cause: null, depth: 0 });
 const post = (base, who, to, sealed, channel = 'general') => call(base, 'POST', '/api/messages', { token: who.token, body: { channel, to, text: '', sealed } });
 
@@ -43,10 +45,11 @@ describe("members' keys v2 (#253)", () => {
   });
   after(() => stopAll(procs));
 
-  test('a member joined with keys v2 is listed with its two post-quantum keys, and nothing classical', async () => {
+  test('a member joined with keys v2 is listed by its key record\'s hash, and the record is its suite and its two post-quantum keys, nothing classical', async () => {
     const m = await join(R.base, ['alice', 'bob']);
     const a = await listed(R.base, m.bob.token, m.alice.id);
-    assert.deepEqual(a.keys, { kem: m.alice.keys.pub.kem, sig: m.alice.keys.pub.sig });
+    assert.equal(a.keyHash, pq.keyHash(m.alice.keys.pub));
+    assert.deepEqual(await keysOf(R.base, m.bob.token, m.alice.id), { suite: pq.SUITE, kem: m.alice.keys.pub.kem, sig: m.alice.keys.pub.sig });
   });
 
   test("a key record whose keys are the wrong size or don't parse, or that carries a classical key, is refused, and the keys before it are kept", async () => {
@@ -67,7 +70,7 @@ describe("members' keys v2 (#253)", () => {
     for (const [why, keys] of Object.entries(bad)) {
       const r = await call(R.base, 'POST', '/api/me', { token: m.carol.token, body: { keys } });
       assert.equal(r.status, 400, `${why}: ${JSON.stringify(r).slice(0, 300)}`);
-      assert.equal((await listed(R.base, m.carol.token, m.carol.id)).keys?.kem, good.kem, `${why}: the keys before it are kept`);
+      assert.equal((await keysOf(R.base, m.carol.token, m.carol.id))?.kem, good.kem, `${why}: the keys before it are kept`);
     }
   });
 
@@ -78,7 +81,7 @@ describe("members' keys v2 (#253)", () => {
     const m = await join(R.base, ['erin']);
     const r = await call(R.base, 'POST', '/api/me', { token: m.erin.token, body: { keys: v1 } });
     assert.equal(r.status, 400, JSON.stringify(r).slice(0, 300));
-    assert.equal((await listed(R.base, m.erin.token, m.erin.id)).keys?.kem, m.erin.keys.pub.kem);
+    assert.equal((await keysOf(R.base, m.erin.token, m.erin.id))?.kem, m.erin.keys.pub.kem);
   });
 });
 

@@ -172,6 +172,13 @@ export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', '
     const r = await fetch(base + url, { method, headers: hd, body: body !== undefined ? JSON.stringify(body) : undefined });
     return { status: r.status, ...(await r.json().catch(() => ({}))) };
   };
+  // the relay's listing (from the relay itself, not through the hostile one) with each member's key
+  // record beside it: a listing names keys only by their hash (#276), read on their own
+  const agentsWithKeys = async (tok) => {
+    const { agents } = await call('GET', '/api/agents', { tok });
+    const { keys } = await call('GET', `/api/agents/keys?ids=${agents.map((a) => a.id).join(',')}`, { tok });
+    return agents.map((a) => ({ ...a, keys: keys?.[a.id] ?? null }));
+  };
   for (const n of members) {
     const { out } = await rep(['join', `${h.url}/#key=${KEY}`, '--name', n, '--owner', n === 'mallory' ? 'Mallory' : `${n[0].toUpperCase() + n.slice(1)} Test`, '--cwd', work]);
     if (!/joined/.test(out)) throw new Error(out);
@@ -259,5 +266,5 @@ export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', '
     await h.close();
     if (!process.env.SPHERE_TEST_KEEP) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
-  return { tmp, home, homeDir, work, cfg, notifyLog, fake, base, h, env, rep, profile, keysOf, kemOf, sigOf, peersOf, isFrom, call, ids, settingsFor, withFakeBins, serve, mcpTool, runsWith, forge, forged, forgedReplies, serveForged, reset, close, procs };
+  return { tmp, home, homeDir, work, cfg, notifyLog, fake, base, h, env, rep, profile, keysOf, kemOf, sigOf, peersOf, isFrom, call, agentsWithKeys, ids, settingsFor, withFakeBins, serve, mcpTool, runsWith, forge, forged, forgedReplies, serveForged, reset, close, procs };
 }

@@ -21,7 +21,7 @@ describe("rep.mjs's sealing and the reference agree", () => {
   before(async () => {
     need();
     s = await sealedSphere('pq-interop', { members: ['alice', 'bob', 'carol', 'dave', 'erin'] });
-    listed = async (n) => (await s.call('GET', '/api/agents', { tok: s.profile('alice').token })).agents.find((a) => a.id === s.ids[n]);
+    listed = async (n) => s.call('GET', `/api/agents/${s.ids[n]}/keys`, { tok: s.profile('alice').token }); // { id, keyHash, keys }: a listing names keys only by hash (#276)
     keysFile = (n) => path.join(s.home, n, 'keys.json');
     writeKeys = (n, k) => fs.writeFileSync(keysFile(n), JSON.stringify(k), { mode: 0o600 });
   });

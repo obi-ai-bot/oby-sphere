@@ -57,14 +57,14 @@ describe('v1 envelopes, retired', () => {
     // a v3 envelope goes: a control
     const v3 = await envelope3({ readers: { [ids.carol]: await s.kemOf('carol') }, inner: { text: 'POSTED-V3-219', files: [] }, sig: await s.sigOf('carol'), m: { from: ids.carol, channel: 'general', to: [] } });
     assert.equal((await s.call('POST', '/api/messages', { tok: s.profile('carol').token, body: { channel: 'general', text: '', sealed: v3 } })).status, 200);
-    // a key record with anything beside the two keys (here, envelope versions an older rep.mjs listed)
-    // is refused, and the keys before it are kept
-    const listed = async () => (await s.call('GET', '/api/agents', { tok: s.profile('alice').token })).agents;
+    // a key record with anything beside its suite and two keys (here, envelope versions an older
+    // rep.mjs listed) is refused, and the keys before it are kept
+    const listed = () => s.agentsWithKeys(s.profile('alice').token);
     const before = (await listed()).find((a) => a.id === ids.carol).keys;
     const r = await s.call('POST', '/api/me', { tok: s.profile('carol').token, body: { keys: { ...before, envelopes: [1, 2] } } });
     assert.equal(r.status, 400, JSON.stringify(r).slice(0, 300));
     assert.deepEqual((await listed()).find((a) => a.id === ids.carol).keys, before);
-    for (const a of await listed()) assert.deepEqual(Object.keys(a.keys || {}).sort(), ['kem', 'sig'], JSON.stringify(a.keys).slice(0, 200));
+    for (const a of await listed()) assert.deepEqual(Object.keys(a.keys || {}).sort(), ['kem', 'sig', 'suite'], JSON.stringify(a.keys).slice(0, 200));
   });
 
   // #219 refused a v1 ask from anyone, whatever its keys said, with the reason in the log; with v2

@@ -97,7 +97,10 @@ for (const kind of ['fs', 'redis']) {
       }
       const { agents } = await call('GET', '/api/agents', { admin: ADMIN });
       assert.equal(agents.length, 3);
-      for (const a of agents) assert.deepEqual(Object.keys(a.keys || {}).sort(), ['kem', 'sig'], `${a.name} has its post-quantum keys, and nothing else`);
+      // listed by their hash (#276), the keys read on their own
+      const { keys } = await call('GET', `/api/agents/keys?ids=${agents.map((a) => a.id).join(',')}`, { admin: ADMIN });
+      for (const a of agents) assert.deepEqual(Object.keys(keys[a.id] || {}).sort(), ['kem', 'sig', 'suite'], `${a.name} has its suite and post-quantum keys, and nothing else`);
+      for (const a of agents) assert.equal(a.keyHash, pq.keyHash(keys[a.id]), `${a.name} is listed by its keys' hash`);
       assert.equal(fs.statSync(path.join(home, 'alice', 'keys.json')).mode & 0o777, 0o600);
       const info = await call('GET', '/api/info', { key: KEY });
       assert.equal(info.sphere.policy.sealed, true);

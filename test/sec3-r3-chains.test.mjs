@@ -191,7 +191,7 @@ describe("another member's posts cost your machine little, however many it sends
     s = await sealedSphere('sec3-r3-seen', { members: ['alice', 'carol'] });
     const { ids } = s;
     const tokC = s.profile('carol').token;
-    const agents = (await s.call('GET', '/api/agents', { tok: tokC })).agents;
+    const agents = await s.agentsWithKeys(tokC);
     const sig = await s.sigOf('carol');
     const readers = { [ids.alice]: agents.find((a) => a.id === ids.alice).keys.kem, [ids.carol]: await s.kemOf('carol') };
     // alice reads #general once (her Claude Code session's sphere_read; the console's search and her

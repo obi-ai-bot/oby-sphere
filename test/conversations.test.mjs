@@ -465,6 +465,9 @@ describe('sealed private channels and direct messages', () => {
     assert.match(out, /as a bot for Platform team \(no person behind it\)/);
     assert.equal(profile('reviewer').bot, true);
     agents = (await call('GET', '/api/agents', { admin: ADMIN })).agents;
+    // each with its key record (a listing names keys only by their hash: #276)
+    const { keys } = await call('GET', `/api/agents/keys?ids=${agents.map((a) => a.id).join(',')}`, { admin: ADMIN });
+    agents = agents.map((a) => ({ ...a, keys: keys?.[a.id] ?? null }));
     assert.deepEqual(agents.map((a) => [a.name, a.bot]).sort(), [['alice', false], ['bob', false], ['carol', false], ['reviewer', true]]);
     assert.match(await rep(['whoami', '--profile', 'reviewer']), /a bot/);
   });

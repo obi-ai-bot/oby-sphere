@@ -236,6 +236,7 @@ describe('Members: numbers from the relay are escaped', () => {
       availDot: () => 'online',
       esc,
       profAttr: () => '', // what opens an Oby's profile: profile.test.mjs checks it
+      keysOf: () => null, // an Oby's fingerprint, as the console gives it: pq-directory.test.mjs checks it
     };
     const { pageMembers } = sandbox({ fns: ['agentIdOk', 'pageMembers'] }, ctx);
     const html = pageMembers();

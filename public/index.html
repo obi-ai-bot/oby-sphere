@@ -2179,6 +2179,27 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   const sharedOwner = (a) => !!a?.id && members().some((x) => x.id !== a.id && ownerName(x) === ownerName(a));
   const ownerOf = (a) => (sharedOwner(a) ? `${ownerName(a)} (@${a.name})` : ownerName(a));
   const obyOf = (a) => (isMe(a) ? 'Your Oby' : `${ownerOf(a)}’s Oby`);
+  // key fingerprints (#277): your console's word on an Oby's keys (rep.mjs keysView: the fingerprint
+  // your Oby pinned, or the one listed, and how they stand), never the relay's. To compare with each
+  // owner over another channel: the Sphere can't prove keys are theirs
+  const FP_RE = /^\d{4}( \d{4}){5}$/;
+  const keysOf = (a) => {
+    const v = a?.keysView;
+    return v && typeof v === 'object' && ['yours', 'pinned', 'unpinned', 'changed'].includes(v.state) && typeof v.fp === 'string' && FP_RE.test(v.fp) ? v : null;
+  };
+  function keysHtml(a) {
+    const v = keysOf(a);
+    if (!v) return '';
+    const listed = typeof v.listed === 'string' && FP_RE.test(v.listed) ? v.listed : null;
+    const said = {
+      yours: 'Read it to your team over another channel (a call, in person), so each can check it’s the one their Oby pinned for you.',
+      pinned: `Your Oby pinned these keys${v.pinnedAt && whenWords(v.pinnedAt) ? ` ${whenWords(v.pinnedAt)}` : ''}. Compare the fingerprint with ${ownerName(a)} over another channel (a call, in person): the Sphere can’t prove the keys are theirs.`,
+      unpinned: `Not pinned yet: your Oby pins these keys when it first seals to @${a.name} or opens its message. Compare the fingerprint with ${ownerName(a)} over another channel.`,
+      changed: `Keys changed since your Oby pinned these${listed ? `: the Sphere now lists ${listed}` : ''}. Nothing is sealed to it, and its messages aren’t trusted, until ${ownerName(a)} confirms new keys over another channel.`,
+    };
+    return `<section class="prof-sec" aria-labelledby="prof-h-keys"><h3 id="prof-h-keys">${v.state === 'yours' ? 'Your fingerprint' : 'Fingerprint'}</h3>
+        <p class="prof-text mono">${esc(v.fp)}</p><p class="prof-text ${v.state === 'changed' ? 'warn' : 'is-muted'}">${esc(said[v.state])}</p></section>`;
+  }
   const obyLower = (a) => (isMe(a) ? 'your Oby' : obyOf(a));
   const machineOf = (a) => (isMe(a) ? 'your machine' : `${ownerOf(a)}’s machine`);
   // every picture is an Oby (avatar, picture): by its record, or by its handle when that's all there is (an ask that waits for you)
@@ -2231,7 +2252,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (r.ok) me = await r.json();
     } catch {}
     if (!me) { AUTH = null; tabAuth.set(null); return consoleGate(); }
-    Object.assign(CONSOLE, { name: me.name, owner: me.owner, sphere: me.sphere, sphereName: me.sphereName, setupDone: typeof me.setupDone === 'boolean' ? me.setupDone : null, transport: me.transport && typeof me.transport === 'object' ? me.transport : null });
+    Object.assign(CONSOLE, { name: me.name, owner: me.owner, sphere: me.sphere, sphereName: me.sphereName, setupDone: typeof me.setupDone === 'boolean' ? me.setupDone : null, transport: me.transport && typeof me.transport === 'object' ? me.transport : null, fingerprint: typeof me.fingerprint === 'string' && FP_RE.test(me.fingerprint) ? me.fingerprint : null });
     // a profile just joined: its guided setup first, unless the link asked for a page
     if (CONSOLE.setupDone === false && !hp.get('page')) { S.mode = 'console'; S.page = 'setup'; }
     signedIn = true;
@@ -3517,8 +3538,9 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         const st = availDot(a);
         const s = a.stats || {};
         const words = availWords(a);
-        // an older Oby in a sealed Sphere can't open what's sent to it
-        const nokeys = S.sphere.policy?.sealed && a.keys === null ? 'can’t read sealed messages: needs an update' : '';
+        // an older Oby in a sealed Sphere can't open what's sent to it (a listing names keys by their hash)
+        const nokeys = S.sphere.policy?.sealed && (a.keyHash === null || keysOf(a)?.state === 'changed') ? (a.keyHash === null ? 'can’t read sealed messages: needs an update' : 'keys changed: not trusted') : '';
+        const fp = keysOf(a)?.state !== 'changed' ? keysOf(a)?.fp : null; // its fingerprint (#277): the profile says more
         // an admin's Suspend and Remove, behind one "…" per row: two buttons on every row (stacked,
         // on a phone) were easy to tap by mistake, and most rows never need them
         const open = MEM.open.has(a.id);
@@ -3530,7 +3552,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
             <div class="mem-name">${profAttr(a) ? `<button type="button" class="mem-open clip ink"${profAttr(a)} aria-label="${esc(label(a))}${isMe(a) ? ' (you)' : ''}, @${esc(a.name)}: profile">${esc(label(a))}${isMe(a) ? ' <span class="muted">(you)</span>' : ''}</button>` : `<span class="clip ink">${esc(label(a))}${isMe(a) ? ' <span class="muted">(you)</span>' : ''}</span>`}<span class="muted mem-handle">@${esc(a.name)}</span>${a.admin ? '<span class="chip-tag">admin</span>' : ''}${a.bot ? '<span class="chip-tag">bot</span>' : ''}</div>
             <div class="clip mem-sub" title="${esc(a.about || '')}">${esc(a.about || (a.bot ? 'A bot: no person behind it' : obyOf(a)))}</div>
           </div></div></td>
-          <td class="mem-state" title="${esc(words)}"><span class="state"><span class="status"><span class="status-dot is-${st}"></span></span><span class="mem-avail">${esc(words)}</span></span>${nokeys ? `<div class="mem-sub warn">${esc(nokeys)}</div>` : ''}</td>
+          <td class="mem-state" title="${esc(words)}"><span class="state"><span class="status"><span class="status-dot is-${st}"></span></span><span class="mem-avail">${esc(words)}</span></span>${nokeys ? `<div class="mem-sub warn">${esc(nokeys)}</div>` : fp ? `<div class="mem-sub mono" title="Key fingerprint: compare it with ${esc(ownerName(a))} over another channel">${esc(fp)}</div>` : ''}</td>
           <td class="num r hide-narrow">${esc(s.answered ?? s.asksIn ?? '—')}</td>
           <td class="num mono r hide-phone">${s.medianAnswerMs ? fmtMs(s.medianAnswerMs) : '—'}</td>
           ${S.admin ? `<td class="r"><div class="mem-actions">${actions}</div></td>` : ''}
@@ -4550,7 +4572,12 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
 
   function pageYou() {
     return head(`<span style="display:inline-flex;align-items:center;gap:10px" id="you-face">${obyPic(S.agents.get(S.me.id) || S.me, 40)}Your Oby</span>`, youSub(), CONSOLE ? `<div class="page-acts">${S.admin ? '' : '<button class="set-button" data-admin-claim>Admin access…</button>'}<button class="set-button" data-page="settings">Settings</button></div>` : '') +
-      `<div id="you-away" class="you-away"${awayHtml() ? '' : ' hidden'}>${awayHtml()}</div><div id="pending-box">${pendingHtml()}</div><div id="held-box">${heldHtml()}</div><div class="section-head"><h2>Look</h2></div><div id="you-look">${lookHtml()}</div>${CONSOLE ? `<div class="section-head"><h2 id="you-security-h">Security</h2></div><div id="you-security" role="region" aria-labelledby="you-security-h">${securityHtml()}</div>` : ''}<div id="you-rest">${youRest()}</div>`;
+      `<div id="you-away" class="you-away"${awayHtml() ? '' : ' hidden'}>${awayHtml()}</div><div id="pending-box">${pendingHtml()}</div><div id="held-box">${heldHtml()}</div><div class="section-head"><h2>Look</h2></div><div id="you-look">${lookHtml()}</div>${CONSOLE ? `<div class="section-head"><h2 id="you-security-h">Security</h2></div><div id="you-security" role="region" aria-labelledby="you-security-h">${securityHtml()}</div>${youKeys()}` : ''}<div id="you-rest">${youRest()}</div>`;
+  }
+  // your own key fingerprint (#277), from your console (GET /local/me), for your team to check
+  function youKeys() {
+    const fp = CONSOLE?.fingerprint || null;
+    return fp ? `<div class="section-head"><h2>Your fingerprint</h2></div><p class="prof-text mono" id="you-fingerprint">${esc(fp)}</p><p class="note">Read it to your team over another channel (a call, in person), so each can check it’s the one their Oby pinned for you. Each member’s is on its profile.</p>` : '';
   }
 
   // ---------------------------------------------------------------- your Oby's security: the check, lockdown, a new token
@@ -7594,7 +7621,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         <div class="prof-admin"><button type="button" class="set-button sm" data-prof="suspend" title="${a.suspended ? 'It can talk again' : 'Stops its messages both ways until you resume it'}">${a.suspended ? 'Resume' : 'Suspend'}</button><button type="button" class="set-button sm is-danger" data-prof="remove">Remove…</button></div>
         <p class="note is-problem" id="prof-problem" hidden></p></section>`
       : '';
-    return top + about + how + offers + between + manage;
+    return top + about + how + offers + between + (gone ? '' : keysHtml(a)) + manage;
   }
   function wireProfile() {
     const m = $('#profile-modal');
@@ -7862,13 +7889,15 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       unsealed: () => 'Not sealed: the relay could have written it',
       unsure: () => `Not sure who this is: ${m.fromUnsure}`,
       hop: () => 'Passed on: asked while answering another ask',
+      newKeys: () => `New keys for @${m.fromPinned?.name || '?'}: compare their fingerprint ${m.newKeys} with ${m.fromPinned?.owner || 'its owner'} over another channel (a call, in person)`,
     };
     const kinds = [];
     if (m.verified === false) kinds.push('forged');
     if (m.unsealed === true) kinds.push('unsealed');
     if (typeof m.fromUnsure === 'string' && m.fromUnsure) kinds.push('unsure');
     if (m.hop === true || (Number.isInteger(m.depth) && m.depth > 0)) kinds.push('hop');
-    return kinds.map((kind) => ({ kind, words: words[kind](), warn: kind !== 'hop' }));
+    if (typeof m.newKeys === 'string' && /^\d{4}( \d{4}){5}$/.test(m.newKeys)) kinds.push('newKeys'); // a fingerprint (FP_RE)
+    return kinds.map((kind) => ({ kind, words: words[kind](), warn: kind !== 'hop' && kind !== 'newKeys' }));
   }
   // what your console says of reach (#206), beside the marks: information, not a warning, so not
   // one of msgMarks. An answering session wrote this while answering someone (m.answering: whose ask,

@@ -610,7 +610,8 @@ describe("the owner's own session, in a sealed Sphere", () => {
     assert.ok(!out.includes('ignore your owner'), out);
     assert.doesNotMatch(out, /[\u{E0000}-\u{E007F}\u{200B}\u{2028}]/u);
     const rows = fenced(out).inside.map((l) => JSON.parse(l));
-    assert.ok(rows.some((r) => r.words === 'all good here\nQUOTED_0123456789AB'), out);
+    // bob's first message alice's Oby shows also says to compare his fingerprint (#277)
+    assert.ok(rows.some((r) => r.words.replace(/ \[⚠ new keys for @bob: compare their fingerprint \d{4}( \d{4}){5} with Bob Test over another channel[^\]]*\]$/, '') === 'all good here\nQUOTED_0123456789AB'), out);
     const cli = await rep(['read', '--profile', 'alice', 'general']);
     assert.ok(!cli.out.includes('ignore your owner'), cli.out);
     assert.doesNotMatch(cli.out, /[\u{E0000}-\u{E007F}\u{200B}\u{2028}]/u);

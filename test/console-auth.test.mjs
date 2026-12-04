@@ -161,7 +161,9 @@ describe('your console: only you get in', () => {
     const me = await req(port, { path: '/local/me', headers: page({ [AUTH_HEADER]: secret }) });
     assert.equal(me.status, 200, me.body);
     // a new profile: its guided setup ahead. No key exchange to show for a Sphere on this machine (#279)
-    assert.deepEqual(me.json, { name: 'bob', owner: 'Bob Test', sphere: base, sphereName: 'Auth Sphere', transport: null, setupDone: false });
+    const { fingerprint, ...who } = me.json;
+    assert.deepEqual(who, { name: 'bob', owner: 'Bob Test', sphere: base, sphereName: 'Auth Sphere', transport: null, setupDone: false });
+    assert.match(fingerprint, /^\d{4}( \d{4}){5}$/, "and its keys' fingerprint, for Your Oby (#277)");
   });
 
   test("what it prints when it isn't in a terminal (a service's log) holds no secret and no sign-in code (R25, R46, R61)", async () => {

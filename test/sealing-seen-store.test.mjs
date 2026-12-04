@@ -59,7 +59,7 @@ const waitFor = async (fn, ms, what) => {
 // and signed with classical keys of no one's (nobody holds X25519 or Ed25519 keys since v3)
 async function askOf(s, from, id, text, { v = 3, sent, ts = new Date().toISOString() } = {}) {
   const { ids } = s;
-  const agents = (await s.call('GET', '/api/agents', { tok: s.profile(from).token })).agents;
+  const agents = await s.agentsWithKeys(s.profile(from).token);
   const m = { from: ids[from], channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
   const x25519 = () => crypto.generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x;
   const ed = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });

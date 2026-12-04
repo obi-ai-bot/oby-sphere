@@ -9,6 +9,7 @@
 //               a 1,665-byte key, a 1,665-byte ciphertext, a 32-byte shared secret
 //   composite   id-MLDSA87-ECDSA-P384-SHA512 (RFC 10073): a 2,689-byte key, a signature of up to
 //               4,731 bytes, each half checked
+//   key record  { suite, kem, sig }, named by its key hash (SHA-384) and read aloud as a fingerprint
 import crypto from 'node:crypto';
 
 const { subtle } = crypto.webcrypto;
@@ -136,12 +137,24 @@ export function compositeVerify(pub, m, s, ctx) {
 
 // ---------------------------------------------------------------- members' keys v2 (#253)
 
-// what a member publishes: its two post-quantum keys, nothing classical
+// what a member publishes: its key record, the suite and its two post-quantum keys, nothing classical
 export async function memberKeys() {
   const kem = await kemKeys();
   const sig = await sigKeys();
-  return { kem, sig, pub: { kem: b64(kem.pub), sig: b64(sig.pub) } };
+  return { kem, sig, pub: { suite: SUITE, kem: b64(kem.pub), sig: b64(sig.pub) } };
 }
+
+// ---------------------------------------------------------------- key hashes and fingerprints (#276, #277)
+
+// a key record's hash: SHA-384 of its canonical JSON, { suite, kem, sig } and nothing else, in hex.
+// What a listing names a member's keys by, and what the relay's keys and join events carry
+export const keyHash = (rec) => crypto.createHash('sha384').update(canonical({ suite: rec.suite, kem: rec.kem, sig: rec.sig })).digest('hex');
+// what a person reads aloud: six groups of four digits, each the big-endian 32-bit number at bytes
+// 4i to 4i+4 of the key hash, modulo 10,000 (about 79.7 bits, from the hash's first 24 bytes)
+export const fingerprint = (hash) => {
+  const b = Buffer.from(hash, 'hex');
+  return [0, 1, 2, 3, 4, 5].map((i) => String(b.readUInt32BE(4 * i) % 10000).padStart(4, '0')).join(' ');
+};
 
 // ---------------------------------------------------------------- envelope v3 (#254)
 

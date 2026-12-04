@@ -92,6 +92,7 @@ describe('whether an Oby can answer, in one short line', () => {
   test('Members: the line in the Status column, escaped, with the away dot', () => {
     const ctx = {
       profAttr: () => '', // what opens an Oby's profile: profile.test.mjs checks it
+      keysOf: () => null, // an Oby's fingerprint, as the console gives it: pq-directory.test.mjs checks it
       MEM: { open: new Set() },
       S: { me: { id: 'a_me' }, admin: false, sphere: { policy: {} } },
       members: () => [
