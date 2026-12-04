@@ -1589,14 +1589,22 @@ function ripgrepReaches(root, glob) {
     from = g.slice(0, cut) || '/';
     g = g.slice(cut + 1);
   }
-  const r = fold(slash(canon(path.resolve(from)))).replace(/\/+$/, '');
+  // a glob that starts above the folder searched, from there
+  for (g = g.replace(/^(?:\.\/)+/, ''); g.startsWith('../'); g = g.slice(3).replace(/^(?:\.\/)+/, '')) from = path.dirname(path.resolve(from));
+  // each profiles folder in the folder searched, by what the two are, and the names down to it
+  const id = idAt(path.resolve(from));
+  if (!id) return false;
   let re;
   for (const [dir, files] of profilesFiles()) {
-    const d = fold(slash(dir));
-    if (!d.startsWith(`${r}/`)) continue;
+    const hit = insideOf(dir, new Set([id]), upMemo);
+    if (!hit || hit.k < 1) continue;
     if (!files) return true;
     re ??= ripRe(g);
-    const prefix = slash(dir).slice(r.length + 1);
+    const prefix = hit.up
+      .slice(0, hit.k)
+      .map(([p]) => path.basename(p))
+      .reverse()
+      .join('/');
     if (files.some((f) => re.test(`${prefix}/${f}`))) return true;
   }
   return false;

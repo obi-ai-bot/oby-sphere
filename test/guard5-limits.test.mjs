@@ -256,6 +256,10 @@ test("#274 5: Claude Code's Glob and Grep tools match dot folders (ripgrep --hid
     }
     assert.ok(guardOn(h, tool, input).denied, `the guard let through ${tool} ${JSON.stringify(input)}`);
   }
+  // a glob that starts above the folder searched is read from there, and the folder searched is
+  // known by any path to it (macOS's /System/Volumes/Data/…)
+  assert.ok(guardOn(h, 'Glob', { pattern: '../*/alice/*' }).denied, 'the guard let through Glob ../*/alice/*');
+  if (process.platform === 'darwin' && fs.existsSync(`/System/Volumes/Data${h}`)) assert.ok(guardOn(h, 'Glob', { pattern: '*.json', path: `/System/Volumes/Data${h}` }).denied, "the guard let through Glob *.json from the home folder's other path");
   const allowed = [
     ['Glob', { pattern: '**/notes.md', path: h }],
     ['Glob', { pattern: '**/*.md', path: h }],
