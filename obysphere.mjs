@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
+import tls from 'node:tls';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -1349,6 +1350,42 @@ function tokenForSphere(url) {
   return null;
 }
 
+// The key exchange of this machine's connection to a Sphere (#279), as rep.mjs reads it
+// (transportTarget, tlsGroup): one TLS connection that sends nothing, never to a Sphere on this
+// machine or over http:// (OBYSPHERE_TEST_TLS_LOOPBACK=1, for tests, reads one on this machine).
+// { group, hybrid }: a group with MLKEM in its name is a post-quantum hybrid
+function transportTarget(sphere) {
+  let u;
+  try {
+    u = new URL(sphere);
+  } catch {
+    return null;
+  }
+  const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const loopback = h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
+  return u.protocol === 'https:' && (!loopback || /^(1|true|yes|on)$/i.test(process.env.OBYSPHERE_TEST_TLS_LOOPBACK || '')) ? u : null;
+}
+function tlsGroup(u, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    const sock = tls.connect({ host, port: Number(u.port) || 443, ...(net.isIP(host) ? {} : { servername: host }) }, () => {
+      const k = sock.getEphemeralKeyInfo() || {};
+      const name = k.name || (k.type && k.size ? `${k.type}-${k.size}` : null); // a finite-field group has no name: DH-2048
+      sock.end();
+      resolve({ group: name ? clean(String(name), 40) : null, hybrid: /MLKEM/i.test(String(name || '')) });
+    });
+    sock.setTimeout(timeoutMs, () => sock.destroy(new Error('timed out')));
+    sock.on('error', reject);
+  });
+}
+// whether this profile requires the hybrid (rep.mjs refuses a classical connection then):
+// OBYSPHERE_REQUIRE_HYBRID, or connection.requireHybrid in its settings
+function hybridRequired(name) {
+  if (/^(1|true|yes|on)$/i.test(process.env.OBYSPHERE_REQUIRE_HYBRID || '')) return true;
+  return readJson(path.join(HOME, name, 'settings.json'), {})?.connection?.requireHybrid === true;
+}
+const PQ_HOW = 'Whoever runs it can offer X25519MLKEM768: docs/DEPLOY.md, "Post-quantum key exchange".';
+
 // your Oby against the Sphere's relay, by major.minor: 'same', 'client-older' or 'relay-older'
 function handshake(client, relay) {
   if (!client || !relay) return null;
@@ -1374,7 +1411,15 @@ function clientVersion() {
 async function statusOf(name, client, { runningOnly = false } = {}) {
   const p = publicProfile(name);
   const port = savedPort(name);
-  const health = async () => (p.sphere ? relayHealth(p.sphere, tokenOf(name)) : { ok: false, error: 'no Sphere address' });
+  const requireHybrid = hybridRequired(name);
+  // the key exchange first (not for the menu bar's look every 30 seconds): when the profile requires
+  // the hybrid and this isn't one, the token isn't sent over it
+  const health = async () => {
+    if (!p.sphere) return { ok: false, error: 'no Sphere address' };
+    const target = runningOnly ? null : transportTarget(p.sphere);
+    const transport = target ? await tlsGroup(target).catch((e) => ({ error: clean(e.code || e.message, 80) })) : null;
+    return { ...(await relayHealth(p.sphere, requireHybrid && target && !transport?.hybrid ? null : tokenOf(name))), transport };
+  };
   const [running, relay] = runningOnly
     ? await consoleAnswers(name, port).then(async (up) => [up, up ? await health() : { ok: false, error: 'not asked: not running' }])
     : await Promise.all([consoleAnswers(name, port), health()]);
@@ -1384,9 +1429,19 @@ async function statusOf(name, client, { runningOnly = false } = {}) {
     port,
     service: serviceInstalled(name),
     running,
-    relay: { reachable: relay.ok, version: relay.version || null, sealed: relay.sealed ?? null, error: relay.error || null },
+    relay: { reachable: relay.ok, version: relay.version || null, sealed: relay.sealed ?? null, error: relay.error || null, transport: relay.transport ?? null },
+    requireHybrid,
     versions: handshake(client, relay.version),
   };
+}
+
+// the key exchange, for status's Sphere line
+function transportWords(r) {
+  const t = r.relay.transport;
+  if (!t) return '';
+  if (t.hybrid) return ` · ${t.group} (post-quantum)`;
+  const what = t.group ? `${t.group} (classical key exchange)` : `key exchange unknown (${t.error || 'none given'})`;
+  return ` · ${(r.requireHybrid ? red : yellow)(what)}${r.requireHybrid ? ": this profile requires post-quantum, so its Oby won't connect" : ''}`;
 }
 
 async function status() {
@@ -1402,7 +1457,7 @@ async function status() {
     const where = r.service ? 'in the background' : 'in a terminal';
     const flag = names.length > 1 ? ` --profile ${r.profile}` : '';
     say(`  console   ${r.running ? `${green('●')} running at ${cyan(r.console)} ${dim(`(${where})`)}` : r.service ? `${yellow('○')} not answering, though its service is set up: obysphere logs${flag} shows why` : `${dim('○')} not running: obysphere start${flag}`}`);
-    say(`  Sphere    ${r.sphere || '?'}  ${r.relay.reachable ? `${green('✓')} reachable${r.relay.version ? ` · relay ${r.relay.version}` : ''}${r.relay.sealed ? ' · sealed' : ''}` : `${red('✗')} unreachable${r.relay.error ? ` (${r.relay.error})` : ''}`}`);
+    say(`  Sphere    ${r.sphere || '?'}  ${r.relay.reachable ? `${green('✓')} reachable${r.relay.version ? ` · relay ${r.relay.version}` : ''}${r.relay.sealed ? ' · sealed' : ''}${transportWords(r)}` : `${red('✗')} unreachable${r.relay.error ? ` (${r.relay.error})` : ''}`}`);
     if (r.relay.version) say(`  versions  your Oby ${client}, the Sphere ${r.relay.version}: ${HANDSHAKE_WORDS[r.versions] || '?'}`);
   }
 }
@@ -1460,6 +1515,11 @@ async function doctor() {
     else note('not running', `obysphere start --profile ${r.profile}`);
     if (r.relay.reachable) ok(`the Sphere answers: ${r.sphere}`, r.relay.version ? `relay ${r.relay.version}` : '');
     else no(`can't reach the Sphere at ${r.sphere}${r.relay.error ? ` (${r.relay.error})` : ''}`, 'Check your network, or ask whoever runs it.');
+    const t = r.relay.transport;
+    const refused = ": this profile requires post-quantum, so its Oby won't connect";
+    if (t?.hybrid) ok(`post-quantum key exchange with the Sphere (${t.group})`);
+    else if (t?.group) (r.requireHybrid ? no : note)(`classical key exchange with the Sphere (${t.group})${r.requireHybrid ? refused : ', not post-quantum'}`, PQ_HOW);
+    else if (t && r.requireHybrid) no(`couldn't read the key exchange with the Sphere (${t.error || 'none given'})${refused}`);
     if (r.versions && r.versions !== 'same') note(HANDSHAKE_WORDS[r.versions]);
   }
 

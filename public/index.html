@@ -2231,7 +2231,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (r.ok) me = await r.json();
     } catch {}
     if (!me) { AUTH = null; tabAuth.set(null); return consoleGate(); }
-    Object.assign(CONSOLE, { name: me.name, owner: me.owner, sphere: me.sphere, sphereName: me.sphereName, setupDone: typeof me.setupDone === 'boolean' ? me.setupDone : null });
+    Object.assign(CONSOLE, { name: me.name, owner: me.owner, sphere: me.sphere, sphereName: me.sphereName, setupDone: typeof me.setupDone === 'boolean' ? me.setupDone : null, transport: me.transport && typeof me.transport === 'object' ? me.transport : null });
     // a profile just joined: its guided setup first, unless the link asked for a page
     if (CONSOLE.setupDone === false && !hp.get('page')) { S.mode = 'console'; S.page = 'setup'; }
     signedIn = true;
@@ -2910,9 +2910,17 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function renderHealth() {
     const st = S.stats;
     const paused = S.sphere.paused;
-    a11yDraw($('#health-line'), `<span class="status"><span class="status-dot is-${paused ? 'paused' : 'healthy'}"></span></span>${paused ? 'Paused by an admin' : 'Healthy'} · ${S.sphere.policy?.sealed ? 'Sealed' : 'Not sealed'}`); // (Overview said it before)
+    a11yDraw($('#health-line'), `<span class="status"><span class="status-dot is-${paused ? 'paused' : 'healthy'}"></span></span>${paused ? 'Paused by an admin' : 'Healthy'} · ${S.sphere.policy?.sealed ? 'Sealed' : 'Not sealed'}${transportWords()}`); // (Overview said it before)
     // the Sphere's version and how long it has been up: nothing else
     $('#console-foot').textContent = [versionWords(S.sphere.version), st ? `up ${upFor(st.uptimeMs)}` : ''].filter(Boolean).join(' · ');
+  }
+  // the key exchange of your Oby's connection to the Sphere, as your console read it (#279); none
+  // over http://, for a Sphere on this machine, or on the Sphere's own page
+  function transportWords() {
+    const t = CONSOLE && CONSOLE.transport;
+    if (!t || typeof t.group !== 'string') return '';
+    const tip = t.hybrid ? `Your Oby's connection to the Sphere uses ${t.group}, a post-quantum key exchange.` : `Your Oby's connection to the Sphere uses ${t.group}, a classical key exchange: what crosses it could be read later by whoever records it now and one day has a quantum computer.${t.required ? ' Your settings require a post-quantum one, so your Oby refuses it.' : ' Whoever runs the Sphere can offer X25519MLKEM768.'}`;
+    return ` · <span class="transport" title="${esc(tip)}">${t.hybrid ? 'Post-quantum' : 'Classical'} connection</span>`;
   }
   // "obysphere/0.3" → "v0.3"; a full version stays whole ("obysphere/0.3.1" → "v0.3.1")
   const versionWords = (v) => { const m = /(\d+(?:\.\d+){1,2}(?:-[0-9A-Za-z.-]+)?)/.exec(String(v || '')); return m ? `v${m[1]}` : ''; };
