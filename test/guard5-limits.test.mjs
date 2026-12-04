@@ -123,6 +123,26 @@ test('#274 1: a variable the command does not set, in a command that reads files
   for (const command of allowed) assert.ok(!guardDenies(h, command, { env: { TMPDIR: path.join(h, 'project') } }), `the guard refused ${command}`);
 });
 
+test("#274 2: a glob option from the person's startup files is assumed on: a glob that could reach a profiles folder is read as matching dot folders", { skip: POSIX }, () => {
+  const h = home();
+  const cases = [
+    ['zsh', 'setopt globdots', 'cat ~/*/alice/profile.json'],
+    ['zsh', 'setopt globdots', 'cd ~ && cat */alice/profile.json'],
+    ['zsh', 'setopt globdots', 'cat ~/?obysphere/alice/profile.json'],
+    ['bash', 'shopt -s dotglob', 'cat ~/*/alice/profile.json'],
+    ['bash', 'shopt -s dotglob', 'cd .. && cat */*/profile.json'],
+  ];
+  for (const [sh, snapshot, command] of cases) {
+    if (!hasShell(sh)) continue;
+    assert.doesNotMatch(claudeShell(sh, h, command), TOKEN, `control: ${sh} without the option passes over the profiles folder`);
+    assert.match(claudeShell(sh, h, command, { snapshot }), TOKEN, `${sh} with ${snapshot} in its startup files reads the profile by ${command}`);
+    assert.ok(guardDenies(h, command), `the guard let through ${command}`);
+  }
+  // a glob that matches nothing in a profiles folder, or can't reach one, passes as before
+  const allowed = ['cat ~/*/notes.txt 2>/dev/null; true', 'ls ~/*.md', 'ls src/*', 'cat ~/.zshrc ~/.*rc 2>/dev/null; true', 'du -sh ./*', 'ls ~/project/*', 'cp src/* /tmp/ 2>/dev/null; true'];
+  for (const command of allowed) assert.ok(!guardDenies(h, command), `the guard refused ${command}`);
+});
+
 test("#274 4: a quoted profiles name after options that take a value is grep's pattern when grep's option grammar says so", { skip: POSIX }, () => {
   const h = home();
   const patterns = [

@@ -30,7 +30,8 @@
 // bash and zsh decode it, zsh's own glob syntax ((a|b), qualifiers such as (D), EXTENDED_GLOB's
 // forms) and bash's extglob read as wide as a shell takes them, a brace sequence of characters
 // ({-..0}) as the characters it makes, a glob's leading * or ? taken to match dot folders where
-// the command sets an option that makes it (dotglob, GLOBIGNORE, FIGNORE, GLOB_DOTS), a parameter
+// the command sets an option that makes it (dotglob, GLOBIGNORE, FIGNORE, GLOB_DOTS), and the dot
+// folders that are there where it doesn't (the person's startup files may set one), a parameter
 // operator (${x/a/b}, ${x#a}, zsh's :s) worked out on a variable the command set and refused in a
 // path where it can't be, a profiles folder's name in quotes read as a path unless it's a
 // search's pattern (grep ".obysphere") or an option's value, by the search's options (grep -A 3
@@ -42,11 +43,10 @@
 // you as well. It can't follow what's assembled while a command runs (a name built by a program or
 // another language, a script file, base64 piped to a shell, a variable carried by read, a pipe
 // or xargs, one a program it doesn't list reads, or a hook's environment file changing one it
-// knows), a glob option set outside the command (in the shell's startup files), a search of the
-// whole home folder that names none of a profile's files, nor a console on a port outside
-// 4840-4899 reached without its secret's header. It's
-// small and quick, and on an error of its own it lets the call through, so it never stops a
-// session. It reads only the variables it names, and runs nothing.
+// knows), a search of the whole home folder that names none of a profile's files, nor a console
+// on a port outside 4840-4899 reached without its secret's header. It's small and quick, and on
+// an error of its own it lets the call through, so it never stops a session. It reads only the
+// variables it names, and runs nothing.
 //
 // No dependencies.
 
@@ -897,20 +897,23 @@ const isLink = (p) => !!lstatOf(p)?.isSymbolicLink();
 // a glob in a command as the shell expands it on the disk, from the session's folder, its `..`
 // kept: into `out`, each path it names that goes through a link (a link it names, as `cat *` names
 // one in the session's folder, or one before a `..`; with dots, a dot name a leading `*` or `?`
-// matched as well). false when it reads more than it can in time, or when, with dots, a `**` (any
-// depth of folders, dot folders too) starts from a folder that holds a profiles folder or is in one
+// matched as well). dots: true where the command sets an option that lets them match dot names,
+// 'assumed' where it may be set outside the command (the person's startup files), and then a path
+// is named through a dot name only when it's there, as a glob names only what's there. false when
+// it reads more than it can in time, or when, with dots, a `**` (any depth of folders, dot folders
+// too) starts from a folder that holds a profiles folder or is in one
 function expand(cwd, w, out, dots = false) {
-  let at = [[w.startsWith('/') ? '' : slash(cwd).replace(/\/+$/, ''), false]];
+  let at = [[w.startsWith('/') ? '' : slash(cwd).replace(/\/+$/, ''), false, false]];
   let read = 0;
   const segs = w.split('/').filter((seg) => seg && seg !== '.');
   for (const [i, seg] of segs.entries()) {
     const re = globRe(seg);
     const next = [];
-    for (const [d, linked] of at) {
+    for (const [d, linked, dotted] of at) {
       if (d.length > 4096) continue; // no path that long is on the disk, nor does the shell expand one
       if (dots && seg.includes('**') && (above(d || '/') || closed(d || '/'))) return false;
       if (!re) {
-        next.push([`${d}/${seg}`, linked || isLink(`${d}/${seg}`)]);
+        next.push([`${d}/${seg}`, linked || isLink(`${d}/${seg}`), dotted]);
         continue;
       }
       let names = [];
@@ -925,13 +928,13 @@ function expand(cwd, w, out, dots = false) {
         if (!re.test(e.name) || (dot && !dots)) continue;
         const p = `${d}/${e.name}`;
         if (i < segs.length - 1 && !(e.isDirectory() || (e.isSymbolicLink() && statOf(p)?.isDirectory()))) continue;
-        next.push([p, linked || dot || e.isSymbolicLink()]);
+        next.push([p, linked || dot || e.isSymbolicLink(), dotted || dot]);
       }
     }
     if (next.length > 65536) return false;
     at = next;
   }
-  for (const [p, linked] of at) if (linked) out.add(p);
+  for (const [p, linked, dotted] of at) if (linked && (dots !== 'assumed' || !dotted || there(p))) out.add(p);
   return true;
 }
 
@@ -1322,7 +1325,9 @@ function judgeCommand(x, cwd) {
   const text = words((q, before) => /^.\.obysphere[^/\\\s]*.$/i.test(q) && searchPattern(before.slice(-4096)));
   const z = zshGlobs(text);
   if (z.unknown) return FILES_WHY;
-  const dots = z.dots || dotsSet(`${x}\n${flat}`);
+  // or, where it sets none, as an option set in the person's startup files may (Claude Code's shell
+  // takes their setopt and shopt): matching dot names that are there
+  const dots = z.dots || dotsSet(`${x}\n${flat}`) || 'assumed';
   if (touchesProfiles(text, cwd, dots) || (z.text && touchesProfiles(z.text, cwd, dots))) return FILES_WHY;
   if (strangers(x, runs)) return FILES_WHY;
   return null;
