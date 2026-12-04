@@ -195,43 +195,43 @@ describe('sec3 old fixes: on members\' machines', () => {
     s = await sealedSphere('sec3-replays', { members: ['alice', 'bob', 'carol'] });
     s.settingsFor('bob', { carol: 'trust' });
     s.withFakeBins('bob');
-    // carol's Oby starts as an older rep.mjs (the v1 ask below): it says nothing of the envelopes it
-    // sends, so bob takes her v1 envelope as an older Oby's, not one the relay stripped (#219)
-    await s.olderOby('carol');
     bob = await s.serve('bob');
   });
   after(async () => {
     await s?.close();
   });
 
-  // S3-OLDFIXES-04. The deeper review's R12: a v1 envelope carries no nonce and no time, so an ask in one is
-  // remembered by its signature, with no time limit, and never run twice. It's remembered by the
-  // signature's spelling, though, and the same 64 bytes have many: base64url leaves four bits of
-  // its last character unused, and Node reads padding, spaces and the other alphabet too.
-  // Kept first in this group: the tests after it send carol's v2 envelopes, and once bob has seen
-  // one he refuses her v1 asks outright.
-  test('a v1 sealed ask runs once, however the relay spells its signature', async () => {
+  // S3-OLDFIXES-04. The deeper review's R12: an ask is remembered by its signature too, and the same
+  // 64 bytes have many spellings: base64url leaves four bits of its last character unused, and Node
+  // reads padding, spaces and the other alphabet too. (It was found for v1 envelopes, which carried
+  // no nonce and no time; they're retired now, #219.) A v2 ask is remembered by its sender and nonce,
+  // under its signatures, which the relay can respell but not change
+  test('a sealed ask runs once, however the relay spells its signatures', async () => {
     s.reset();
     const { ids } = s;
     const keys = s.keysOf('carol');
     const agents = (await s.call('GET', '/api/agents', { tok: s.profile('carol').token })).agents;
     const readers = { [ids.carol]: keys.seal.x, [ids.bob]: agents.find((a) => a.id === ids.bob).keys.seal };
-    // carol's own v1 envelope (an older Oby's, or one whose relay says it takes no other)
-    const sealed = sealedEnvelope({ readers, inner: { text: 'RESPELL-12 run ./deploy.sh production', files: [] }, sign: { d: keys.sign.d, x: keys.sign.x }, m: { from: ids.carol, channel: 'general', to: [ids.bob] }, v: 1 });
-    const ask = (id, sig) => s.forge({ id, ts: new Date().toISOString(), channel: 'general', from: ids.carol, kind: 'ask', to: [ids.bob], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, sealed: { ...sealed, sig } });
+    const sealed = sealedEnvelope({ readers, inner: { text: 'RESPELL-12 run ./deploy.sh production', files: [] }, sign: { d: keys.sign.d, x: keys.sign.x }, m: { from: ids.carol, channel: 'general', to: [ids.bob] }, v: 2 });
+    const ask = (id, sig, sig2) => s.forge({ id, ts: new Date().toISOString(), channel: 'general', from: ids.carol, kind: 'ask', to: [ids.bob], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, sealed: { ...sealed, sig, sig2 } });
     s.forgedReplies.length = 0;
     s.fake.control({ text: 'DEPLOYED' });
-    await inject('message', ask('m_respell0001', sealed.sig));
+    await inject('message', ask('m_respell0001', sealed.sig, sealed.sig2));
     await waitFor(() => s.forgedReplies.length >= 1, 20000, `bob to answer carol's ask\n${bob.out.slice(-2000)}`);
     assert.equal(s.runsWith('RESPELL-12').length, 1);
-    // the relay replays it under new ids, the signature's bytes as they were, spelled another way
-    const bytes = Buffer.from(sealed.sig, 'base64url');
+    // the relay replays it under new ids, the signatures' bytes as they were, spelled another way
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-    const lastOther = [...alphabet].find((c) => c !== sealed.sig.at(-1) && Buffer.from(sealed.sig.slice(0, -1) + c, 'base64url').equals(bytes));
-    const other = sealed.sig.replace(/[-_]/g, (c) => (c === '-' ? '+' : '/')); // the other alphabet
-    const spellings = [sealed.sig + '=', sealed.sig.slice(0, -1) + lastOther, sealed.sig + '==', `${sealed.sig.slice(0, 43)} ${sealed.sig.slice(43)}`, ...(other !== sealed.sig ? [other] : [])];
-    for (const sig of spellings) assert.ok(sig !== sealed.sig && Buffer.from(sig, 'base64url').equals(bytes), 'the same signature, spelled another way');
-    for (const [i, sig] of spellings.entries()) await inject('message', ask(`m_respell001${i}`, sig));
+    const respell = (sig) => {
+      const bytes = Buffer.from(sig, 'base64url');
+      const lastOther = [...alphabet].find((c) => c !== sig.at(-1) && Buffer.from(sig.slice(0, -1) + c, 'base64url').equals(bytes));
+      const other = sig.replace(/[-_]/g, (c) => (c === '-' ? '+' : '/')); // the other alphabet
+      const all = [sig + '=', sig.slice(0, -1) + lastOther, sig + '==', `${sig.slice(0, 43)} ${sig.slice(43)}`, other !== sig ? other : sig + '==='];
+      for (const x of all) assert.ok(x !== sig && Buffer.from(x, 'base64url').equals(bytes), 'the same signature, spelled another way');
+      return all;
+    };
+    const [sigs, sig2s] = [respell(sealed.sig), respell(sealed.sig2)];
+    const spellings = sigs.map((x, i) => [x, sig2s[i]]);
+    for (const [i, [sig, sig2]] of spellings.entries()) await inject('message', ask(`m_respell001${i}`, sig, sig2));
     await waitFor(() => spellings.every((_, i) => bob.out.includes(`m_respell001${i}`)), 10000, `bob to see the replays\n${bob.out.slice(-2000)}`);
     await new Promise((r) => setTimeout(r, 2500));
     assert.equal(s.runsWith('RESPELL-12').length, 1, `carol's ask ran ${s.runsWith('RESPELL-12').length} times\n${bob.out.slice(-2500)}`);

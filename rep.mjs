@@ -354,9 +354,8 @@ const SEAL_INFO = 'obysphere/seal/v1';
 // longest hold (7 days), with a day to spare. Older, it's taken for a replay. OBYSPHERE_SEAL_WINDOW_MS for tests.
 const SEAL_WINDOW_MS = Math.max(1000, Number(process.env.OBYSPHERE_SEAL_WINDOW_MS) || 8 * 864e5);
 const SEAL_SKEW_MS = 10 * 60e3; // a sender's clock ahead of this one
-// the envelope versions this rep.mjs sends, published with its keys: a peer then takes a v1 envelope
-// from it for one the relay stripped of its replay protection, from the first (API.md, Versions)
-const ENVELOPES = [2];
+// why a v1 sealed envelope is refused, from anyone (#219): it carries no nonce and no time
+const V1_RETIRED = "it came in a v1 envelope, which has no replay protection and is no longer opened: the relay may have stripped or replayed it, or its sender's rep.mjs is out of date";
 const SEALED_FILE = 'application/octet-stream';
 const ID = { m: /^m_[A-Za-z0-9_-]{1,32}$/, f: /^f_[A-Za-z0-9_-]{1,32}$/, a: /^a_[A-Za-z0-9_-]{1,32}$/ };
 const MAX_EVENT = 4 * 1024 * 1024; // one server-sent event; a relay sending more is dropped
@@ -451,9 +450,9 @@ function help() {
 Profiles live in ${HOME}/<profile>/ (OBYSPHERE_HOME to move them): profile.json
 (your token and invite link), keys.json (your private keys), peers.json (others' pinned keys,
 handles and owners' names), sealed.json (this profile saw its Sphere sealed: it keeps sealing),
-envelope.json (its relay took newer envelopes: it never falls back to older ones), seen/ (sealed messages
-seen, so a replay isn't taken), settings.json (what your Oby may do; see SETTINGS.md) and, once
-you check the audit log, audit-heads.json (where the log ended at your last check). Never share them.
+seen/ (sealed messages seen, so a replay isn't taken), settings.json (what your Oby may do; see
+SETTINGS.md) and, once you check the audit log, audit-heads.json (where the log ended at your last
+check). Never share them.
 Downloads go to ${DOWNLOADS} (OBYSPHERE_DOWNLOADS).`);
 }
 
@@ -628,7 +627,7 @@ async function join() {
   const res = await fetch(relayBase(sphere) + '/api/join', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(code ? { 'x-sphere-invite': code } : { 'x-sphere-key': key }) },
-    body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: { seal: keys.seal.x, sign: keys.sign.x, envelopes: ENVELOPES }, ...(bot ? { bot: true } : {}) }),
+    body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: { seal: keys.seal.x, sign: keys.sign.x }, ...(bot ? { bot: true } : {}) }),
     redirect: 'error',
   });
   const data = await jsonUpTo(res).catch(() => ({}));
@@ -1084,9 +1083,6 @@ async function ui() {
     if (force || Date.now() - agentsAt > 5000) {
       const { agents } = await api.get('/api/agents');
       agentsById = new Map((agents || []).filter(validAgent).map((a) => [a.id, a]));
-      try {
-        getSec(p).heard(agentsById.values());
-      } catch {}
       agentsAt = Date.now();
     }
     return agentsById;
@@ -1098,10 +1094,11 @@ async function ui() {
   // it otherwise now. A sealed message it can't open shows no words (the relay's beside an envelope
   // aren't its sender's); a plain one from a member, where this profile seals, is marked unsealed
   // (the page says the relay could have written it). A sealed message's meta is what its sender
-  // put inside it, signed (the relay's beside it is relayMeta, which the page doesn't show)
+  // put inside it, signed (the relay's beside it is relayMeta, which the page doesn't show). A v1
+  // envelope comes not verified, with refused: why it wasn't opened
   const openForPage = (m, amap, pinned = sealPinned(p)) => {
     if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
-    const { open: _open, verified: _verified, unsealed: _unsealed, fromPinned: _fp, fromUnsure: _fu, relayMeta: _rm, ...rest } = m;
+    const { open: _open, verified: _verified, unsealed: _unsealed, fromPinned: _fp, fromUnsure: _fu, relayMeta: _rm, refused: _rf, ...rest } = m;
     if (!validMessage(rest)) return validTombstone(rest) ? rest : null;
     const named = namedFor(rest, amap);
     if (!rest.sealed) return { ...rest, ...named, ...(plainInSealed(p, rest, pinned) ? { unsealed: true } : {}) };
@@ -1118,6 +1115,7 @@ async function ui() {
       ...relayMeta,
       open: true,
       verified: o.verified,
+      ...(o.retired ? { refused: o.why } : {}),
     };
   };
   const namedFor = (m, amap) => {
@@ -1472,10 +1470,7 @@ async function ui() {
       return ': an event that is not one';
     }
     try {
-      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) {
-        agentsById.set(data.id, data);
-        getSec(p).heard([data]);
-      }
+      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, data);
       search.live(ev, data); // search: a new message, a deletion (#139), a channel you joined or left
       if (ev === 'policy') notePolicy(data.policy, p);
       if (ev === 'sphere') keepSphereName(p, data?.name); // an admin renamed the Sphere
@@ -3016,7 +3011,6 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
   const refreshAgents = async () => {
     const { agents } = await api.get('/api/agents');
     agentsById = new Map((agents || []).filter(validAgent).map((a) => [a.id, a]));
-    sec.heard(agentsById.values());
   };
   // read again at every ask: a change in the console or the file applies at the next one
   const settingsNow = () => withOverrides(lockdownOverlay(p, loadSettings(p)), overrides); // lockdown: laid over your settings
@@ -3180,10 +3174,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
       await catching;
     },
     onEvent: (ev, data) => {
-      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) {
-        agentsById.set(data.id, data);
-        sec.heard([data]);
-      }
+      if ((ev === 'agent' || ev === 'presence') && validAgent(data)) agentsById.set(data.id, data);
       if (ev === 'policy') notePolicy(data.policy, p);
       if (ev === 'sphere') keepSphereName(p, data?.name); // an admin renamed the Sphere
       if (ev === 'message' && isForMe(data)) {
@@ -3519,13 +3510,12 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
         log(yellow(`  an ask from ${asker} is sealed but not for this agent; skipping it`));
         return;
       }
-      if (opened.sealed && !opened.signed) {
-        log(red(`  ⚠ not answering ${asker}'s ask ${msg.id}: its signature doesn't verify (${opened.why || 'bad signature'})`));
+      if (opened.sealed && opened.retired) {
+        log(red(`  ⚠ not answering ${asker}'s ask ${msg.id}: ${opened.why}`));
         return;
       }
-      // an older envelope from an Oby that sends newer ones: stripped of its replay protection, by the relay
-      if (opened.sealed && opened.old && sec.speaks(msg.from).v === 2) {
-        log(red(`  ⚠ not answering ${asker}'s ask ${msg.id}: it came in an older envelope, without the replay protection its sender adds (the relay may have stripped or replayed it)`));
+      if (opened.sealed && !opened.signed) {
+        log(red(`  ⚠ not answering ${asker}'s ask ${msg.id}: its signature doesn't verify (${opened.why || 'bad signature'})`));
         return;
       }
       // a sealed Sphere's relay takes only sealed asks: a plain one is the relay's own doing. Once this
@@ -3605,7 +3595,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
       if (held) log(`\n${cyan('↻')} ${bold(asker)}'s held ask ${dim(`${msg.id} (${KIND_WORDS[held.kind]}; tried ${held.tries === 1 ? 'once' : `${held.tries} times`})`)}`);
       else if (refound) log(`\n${cyan('↻')} ${bold(asker)}'s ask ${dim(`${msg.id}, taken up again (it had no answer when your Oby last stopped)`)}`);
       else {
-        log(`\n${cyan('←')} ${bold(asker)} ${dim(`(for ${printable(cleanLine(from.owner, 60))})`)} asks in #${msg.channel}${msg.depth ? dim(` · hop ${msg.depth}`) : ''}${opened.sealed ? dim(opened.old ? ' · sealed (an older Oby: no replay protection)' : ' · sealed') : ''} ${dim(msg.id)}`);
+        log(`\n${cyan('←')} ${bold(asker)} ${dim(`(for ${printable(cleanLine(from.owner, 60))})`)} asks in #${msg.channel}${msg.depth ? dim(` · hop ${msg.depth}`) : ''}${opened.sealed ? dim(' · sealed') : ''} ${dim(msg.id)}`);
         log(logWords(opened.text));
         for (const f of opened.files) log(dim(`  📎 ${LOG_WORDS ? safeName(f.name) : 'a file'} (${fmtSize(Number(f.size) || 0)})`));
         notifyOwner(p, { type: 'asked', from: asker, channel: msg.channel, body: opened.text, ref: msg.id, sure: who.ok }); // a declined Oby's: none (senderReach)
@@ -9037,32 +9027,6 @@ function plainInSealed(p, m, pinned = sealPinned(p)) {
   return pinned && !!m && !m.sealed && !!m.from;
 }
 
-// v1 only, for a while, to a relay from before v2 envelopes (it refused one): sphere -> when
-const oldRelay = new Map();
-const OLD_RELAY_MS = 10 * 60e3;
-// envelope.json: this profile's Sphere took a v2 envelope from it once ({ sphere, v2Since }). From
-// then on, a relay that says it takes only v1 isn't from before v2: it would strip the replay
-// protection, so nothing is sent (sendMessage). Only its owner lifts it, by deleting the file
-const tookV2Seen = new Set();
-function tookV2File(p) {
-  return path.join(p.dir, 'envelope.json');
-}
-function tookV2(p) {
-  if (tookV2Seen.has(`${p.dir}|${p.sphere}`)) return true;
-  const f = readJsonFile(tookV2File(p), null);
-  const yes = !!f && f.sphere === p.sphere && !!f.v2Since;
-  if (yes) tookV2Seen.add(`${p.dir}|${p.sphere}`);
-  return yes;
-}
-function keepTookV2(p) {
-  try {
-    writeSecret(tookV2File(p), { sphere: p.sphere, v2Since: new Date().toISOString() });
-    tookV2Seen.add(`${p.dir}|${p.sphere}`);
-  } catch (e) {
-    log(yellow(`  couldn't keep that this Sphere takes newer envelopes: ${printable(e.message)}`));
-  }
-}
-
 // One way out for everything this representative says. Sealed when the Sphere's
 // policy says so, or this profile is pinned sealed (or `forceSeal`, a reply to a sealed ask):
 // readers are the asked agents and this one, plus the asker for a reply; a post to everyone goes
@@ -9110,28 +9074,15 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
       if (!w.ok) throw new Error(`Not sealing to @${slug(a.name)}: ${w.why}, so it may not be the Oby you know by that name.`);
     }
     const env = await sec.seal(api, { channel, to: to.map((a) => a.id), replyTo, cause, depth, text, files, readers, meta });
-    const body = { channel, text: '', to: to.map((a) => a.id), replyTo, cause, depth, files: env.files, sealed: env.sealed, meta, ...extra };
-    // a relay from before v2 envelopes takes the same envelope as v1 (its first signature is v1's):
-    // readers then get no replay protection, as from an older Oby. One that took a v2 envelope from
-    // this profile before isn't from before them: it's refused (tookV2)
-    const v1 = () => api.post('/api/messages', { ...body, sealed: asV1(env.sealed) });
-    const took = tookV2(p);
-    if (!took && Date.now() - (oldRelay.get(p.sphere) || 0) < OLD_RELAY_MS) m = (await v1()).message;
-    else
-      try {
-        m = (await api.post('/api/messages', body)).message;
-        if (!took && m?.sealed?.v === 2) keepTookV2(p);
-      } catch (e) {
-        if (!/\[bad_envelope\][^\n]*v must be 1\."/.test(String(e.message))) throw e;
-        if (took) {
-          const why = `The Sphere's relay took newer sealed messages from ${p.profile} before, and now says it takes only older ones, without their replay protection: it may be stripping that protection, so nothing was sent. If its operator really went back to an older relay, delete ${tookV2File(p)} and send again.`;
-          log(red(`⚠ ${why}`));
-          throw new Error(why);
-        }
-        oldRelay.set(p.sphere, Date.now());
-        log(dim("  this Sphere's relay takes only older envelopes: what you send isn't protected from replay until it's updated"));
-        m = (await v1()).message;
-      }
+    // a v1 envelope is never sent: a relay that takes no other is too old, or stripping v2's replay protection
+    try {
+      m = (await api.post('/api/messages', { channel, text: '', to: to.map((a) => a.id), replyTo, cause, depth, files: env.files, sealed: env.sealed, meta, ...extra })).message;
+    } catch (e) {
+      if (!/\[bad_envelope\][^\n]*v must be 1\."/.test(String(e.message))) throw e;
+      const why = `The Sphere's relay says it takes only v1 sealed messages, which have no replay protection and which representatives no longer send, so nothing was sent. Its operator must update it.`;
+      log(red(`⚠ ${why}`));
+      throw new Error(why);
+    }
   }
   if (!validMessage(m)) throw new Error('The Sphere answered with something that is not a message.');
   // an ask's answers are taken by the id the relay gave it, and a reply signs only that id: one the
@@ -9352,11 +9303,11 @@ function canonical(v) {
   if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
   return JSON.stringify(v ?? null);
 }
-// What a sender signs. v1: who, where, to whom, in reply to what, and the envelope. v2 adds the
-// sender's own nonce and send time, so a relay can't pass an old message off as new, and a
-// commitment to the content key, so a sender can't give its readers different words under one
-// signature. A v2 envelope carries both signatures: `sig` (v1's), which an older rep.mjs checks,
-// and `sig2`, which this one does.
+// What a sender signs. `sig` (v1's digest): who, where, to whom, in reply to what, and the envelope.
+// `sig2` (v2's) adds the sender's own nonce and send time, so a relay can't pass an old message off
+// as new, and a commitment to the content key, so a sender can't give its readers different words
+// under one signature. A v2 envelope carries both, and the relay checks both; this one checks `sig2`.
+// A v1 envelope (`sig` alone) is retired: never sent, never opened.
 function sigDigest({ from, channel, to, replyTo, cause, depth, sealed }, v = 1) {
   const signed = { v, from, channel, to: [...to].sort(), replyTo: replyTo ?? null, cause: cause ?? null, depth, epk: sealed.epk, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, readers: Object.keys(sealed.to).sort() };
   if (v === 2) Object.assign(signed, { nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit });
@@ -9364,8 +9315,6 @@ function sigDigest({ from, channel, to, replyTo, cause, depth, sealed }, v = 1) 
 }
 // the commitment to a content key: only that key opens the words every reader is shown
 const cekCommit = (cek) => createHash('sha256').update('obysphere/commit/v2\0').update(cek).digest();
-// an envelope as a relay from before v2 takes it: its first signature is v1's, so the rest goes
-const asV1 = (s) => ({ v: 1, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, to: s.to, sig: s.sig });
 
 // One message's words, for binding something to it (held/, pending/): the hash of its envelope's
 // signature (as its bytes, spelt one way), or of a plain message's sender, words and files
@@ -9380,17 +9329,12 @@ function decryptFile(inner, bytes) {
   return ungcm(unb64(inner.key), unb64(inner.iv), bytes, unb64(inner.tag));
 }
 
-// keys from the profile (made at join, or now for older profiles), and published if the Sphere doesn't
-// have them, with the envelope versions this rep.mjs sends (once a process: a relay from before it kept
-// them drops them)
-const publishedEnvelopes = new Set();
+// keys from the profile (made at join, or now for older profiles), and published if the Sphere doesn't have them
 async function ensurePublished(api, p) {
   const sec = getSec(p);
   const { me } = await api.get('/api/info');
-  const sends = Array.isArray(me?.keys?.envelopes) && me.keys.envelopes.join() === ENVELOPES.join();
-  if (me?.keys?.seal === sec.pub.seal && me?.keys?.sign === sec.pub.sign && (sends || publishedEnvelopes.has(`${p.dir}|${p.sphere}`))) return;
-  publishedEnvelopes.add(`${p.dir}|${p.sphere}`);
-  await api.post('/api/me', { keys: { ...sec.pub, envelopes: ENVELOPES } });
+  if (me?.keys?.seal === sec.pub.seal && me?.keys?.sign === sec.pub.sign) return;
+  await api.post('/api/me', { keys: sec.pub });
 }
 
 // ---- sealed.json: this profile saw its Sphere sealed. From then on it seals what it sends and takes
@@ -9417,9 +9361,8 @@ function pinSealed(p) {
 }
 
 const SEEN_KEEP_MS = SEAL_WINDOW_MS + 864e5; // seen/ keeps a little past the window
-// a v1 envelope carries no time, so one addressed to someone (an ask) is kept whatever its age: the
-// newest this many
-const SEEN_V1_MAX = 100000;
+// the ids the relay gave this Oby's sealed messages (o-), kept whatever their age: the newest this many
+const SEEN_MINE_MAX = 100000;
 const SEEN_IDS_MAX = 20000; // asks a representative remembers taking, in memory
 // what seen/ keeps for one sender in the window, in records (a line each, about 150 bytes): one
 // pinned for longer than the window has a share of its own; the rest, whom the relay could have made
@@ -9576,22 +9519,19 @@ function getSec(p) {
   const ownerOf = (agent) => (typeof agent?.owner === 'string' ? agent.owner.slice(0, 200) : '');
   const pub = { seal: keys.seal.x, sign: keys.sign.x };
   const okKey = (x) => typeof x === 'string' && /^[A-Za-z0-9_-]{43}$/.test(x);
-  // keys of an Oby that says it sends only v2 envelopes: a v1 one from it, from then on, is one the
-  // relay stripped (as once it sent a v2 one: speaks)
-  const v2Only = (k) => Array.isArray(k?.envelopes) && k.envelopes.length > 0 && k.envelopes.every((v) => v === 2);
   const sha = (s) => createHash('sha256').update(s).digest('hex');
   // seen/: what this profile's processes saw of sealed messages, for the window, a line a record in one
   // log a day (seen/<UTC day>.log): <name>\t<value>\t<when, ms>\t<its sender's id>\t<pool>. <key of an
-  // envelope> holds the relay id it first came under (s1-<key>: a v1 envelope addressed to someone,
-  // kept whatever its age, as it carries no time); i-<relay id> the key of the envelope first seen under
-  // that id; a-<relay id> says this Oby answered that ask; p-<relay id>, a plain ask from an Oby this
-  // profile declines (a Sphere that doesn't seal), taken; o-<relay id>, kept whatever its age, that
-  // the relay gave that id to a sealed message this Oby sent. A line is appended whole (O_APPEND), and
-  // of two processes that append the same name, the first line in the log is the one that counts: no
-  // lock, so nothing waits. A day's log goes whole once its records are past keeping (SEEN_KEEP_MS),
-  // what's kept whatever its age carried into today's first. Each sender has a share (SEEN_SENDER_MAX):
-  // one pinned for longer than the window its own, the rest one between them, so senders the relay
-  // makes up can't take what's kept of anyone else's messages. pool '!' is the share of the asks of
+  // envelope> (n-, its sender and nonce; s-, its signature) holds the relay id it first came under;
+  // i-<relay id> the key of the envelope first seen under that id; a-<relay id> says this Oby answered
+  // that ask; p-<relay id>, a plain ask from an Oby this profile declines (a Sphere that doesn't seal),
+  // taken; o-<relay id>, kept whatever its age, that the relay gave that id to a sealed message this Oby
+  // sent. A line is appended whole (O_APPEND), and of two processes that append the same name, the first
+  // line in the log is the one that counts: no lock, so nothing waits. A day's log goes whole once its
+  // records are past keeping (SEEN_KEEP_MS), the o- ones carried into today's first. s1-<signature>, a
+  // v1 ask an older rep.mjs saw, is only read, until it's past keeping too. Each sender has a share
+  // (SEEN_SENDER_MAX): one pinned for longer than the window its own, the rest one between them, so
+  // senders the relay makes up can't take what's kept of anyone else's messages. pool '!' is the share of the asks of
   // Obys this profile declines (SEEN_DECLINED_MAX), '-' the share of messages sealed outside the
   // window (SEEN_STALE_MAX), '~' a line moved here (from an older rep.mjs's files, or carried from an
   // old log), which counts toward no share.
@@ -9812,13 +9752,15 @@ function getSec(p) {
   };
   // at most hourly, in the background (it never holds up the representative), by one process at a time:
   // what an older rep.mjs kept (shown.log, a file a record) moved into today's log, and its files gone;
-  // a day's log whose records are all past keeping gone, what's kept whatever its age (s1-, o-) carried
-  // into today's first: the newest SEEN_V1_MAX of each
-  const lasting = (name) => name.startsWith('s1-') || name.startsWith('o-');
+  // a day's log whose records are all past keeping gone, the o- ones carried into today's first (the
+  // newest SEEN_MINE_MAX). s1- records (v1 asks, which an older rep.mjs kept whatever their age) are
+  // past keeping like the rest; and envelope.json goes (an older rep.mjs's note that its relay took v2)
+  const lasting = (name) => name.startsWith('o-');
   const prune = () => {
     if (pruning || Date.now() - prunedAt < 3600e3) return pruning;
     prunedAt = Date.now();
     pruning = (async () => {
+      await fs.promises.rm(path.join(p.dir, 'envelope.json'), { force: true }).catch(() => {});
       if (!fs.existsSync(seenDir) || !takePrune()) return;
       try {
         const now = Date.now();
@@ -9848,18 +9790,16 @@ function getSec(p) {
         }
         await append(old);
         for (const f of gone) await fs.promises.rm(f, { force: true }).catch(() => {});
-        // a day's log past keeping: what lasts carried (the newest SEEN_V1_MAX of each kind), then it goes
+        // a day's log past keeping: what lasts carried (the newest SEEN_MINE_MAX), then it goes
         listedAt = 0;
         sync(true);
         const past = [...logs.keys()].filter((d) => d !== LEGACY && Date.parse(d) + DAY_MS < now - SEEN_KEEP_MS);
         if (past.length) {
-          const keep = { s1: [], o: [] };
-          for (const [name, e] of index) if (lasting(name)) keep[name.startsWith('o-') ? 'o' : 's1'].push([name, e]);
+          const keep = [];
+          for (const [name, e] of index) if (lasting(name)) keep.push([name, e]);
+          keep.sort((a, b) => b[1].at - a[1].at);
           const carried = [];
-          for (const list of Object.values(keep)) {
-            list.sort((a, b) => b[1].at - a[1].at);
-            for (const [name, e] of list.slice(0, SEEN_V1_MAX)) if (past.includes(e.day) && e.last === e.day) carried.push(`${name}\t${e.v}\t${e.at}\t${ID.a.test(e.from) ? e.from : ''}\t~\n`);
-          }
+          for (const [name, e] of keep.slice(0, SEEN_MINE_MAX)) if (past.includes(e.day) && e.last === e.day) carried.push(`${name}\t${e.v}\t${e.at}\t${ID.a.test(e.from) ? e.from : ''}\t~\n`);
           await append(carried);
           for (const d of past) await fs.promises.rm(logFile(d), { force: true }).catch(() => {});
         }
@@ -9872,13 +9812,8 @@ function getSec(p) {
     return pruning;
   };
 
-  // the name seen/ keeps a sealed message's envelope under (replay's first: its sender and nonce, a
-  // v1 one's signature), and whether another name is the same envelope's (as an older rep.mjs kept it)
-  const envName = (m, v2) => {
-    const sig = sha(b64(unb64(m.sealed.sig)));
-    const k = v2 ? `n-${sha(`${m.from}\0${m.sealed.nonce}`)}` : `${Array.isArray(m.to) && m.to.length ? 's1' : 's'}-${sig}`;
-    return { k, same: (x) => x === k || (!v2 && (x === `s-${sig}` || x === `s1-${sig}`)) };
-  };
+  // the name seen/ keeps a sealed message's envelope under (replay's first: its sender and nonce)
+  const envName = (m) => `n-${sha(`${m.from}\0${m.sealed.nonce}`)}`;
   const keep = (name, value) => {
     bound.set(name, value);
     if (bound.size > SEEN_IDS_MAX) bound.delete(bound.keys().next().value);
@@ -9904,8 +9839,9 @@ function getSec(p) {
   // messages leave nothing on the disk (as for notifications), or its sender's share holds half of
   // what it may (SEEN_SHOWN_MAX; for one sealed outside the window, the share of those holds half:
   // then this process alone remembers it). One refused leaves nothing.
-  const shownBefore = (m, v2, handle) => {
-    const { k, same } = envName(m, v2);
+  const shownBefore = (m, handle) => {
+    const k = envName(m);
+    const same = (x) => x === k;
     const read = (name) => {
       if (bound.has(name)) return bound.get(name);
       const e = get(name);
@@ -9921,8 +9857,8 @@ function getSec(p) {
       prune();
       const want = [...(typeof was !== 'string' ? [[k, m.id]] : []), ...(typeof had !== 'string' ? [[`i-${m.id}`, k]] : [])];
       // one sealed outside the window: in the share of those, not its sender's
-      const t = v2 ? Date.parse(m.sealed.sent) : NaN;
-      const stale = v2 && !(t > Date.now() - SEAL_WINDOW_MS && t <= Date.now() + SEAL_SKEW_MS);
+      const t = Date.parse(m.sealed.sent);
+      const stale = !(t > Date.now() - SEAL_WINDOW_MS && t <= Date.now() + SEAL_SKEW_MS);
       // null: seen/ can't be written, or keeps no more for its sender now, and this process alone remembers it
       const got = claim(want, m.from, stale ? { limit: Math.floor(SEEN_STALE_MAX / 2), pool: '-' } : { limit: SEEN_SHOWN_MAX });
       if (got)
@@ -9946,22 +9882,14 @@ function getSec(p) {
       // null when a pin is to be made or changed and may not be (write: false); made under the lock (pinning)
       const check = (peers, write) => {
         const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
-        const env = v2Only(agent.keys) && pin?.env !== 2 ? { env: 2, envSince: new Date().toISOString() } : {};
         // first keys seen (an agent whose handle was pinned before it published keys gets them now)
         if (!pin || (!pin.seal && !pin.sign)) {
           if (!write) return null;
-          peers[agent.id] = { ...(pin || {}), name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), seal: agent.keys.seal, sign: agent.keys.sign, pinnedAt: pin?.pinnedAt || new Date().toISOString(), ...env };
+          peers[agent.id] = { ...(pin || {}), name: pin?.name || slug(agent.name), owner: typeof pin?.owner === 'string' ? pin.owner : ownerOf(agent), seal: agent.keys.seal, sign: agent.keys.sign, pinnedAt: pin?.pinnedAt || new Date().toISOString() };
           writePeers(peers);
           return { ok: true, keys: agent.keys };
         }
-        if (pin.seal === agent.keys.seal && pin.sign === agent.keys.sign) {
-          if (env.env) {
-            if (!write) return null;
-            peers[agent.id] = { ...pin, ...env };
-            writePeers(peers);
-          }
-          return { ok: true, keys: pin };
-        }
+        if (pin.seal === agent.keys.seal && pin.sign === agent.keys.sign) return { ok: true, keys: pin };
         if (!warned.has(agent.id)) {
           warned.add(agent.id);
           log(yellow(`⚠ @${slug(agent.name)}'s keys changed since you first saw them: its messages aren't trusted. If its owner confirms the change, delete its entry in ${peersFile}.`));
@@ -9969,26 +9897,6 @@ function getSec(p) {
         return { ok: false, why: 'changed', keys: pin };
       };
       return check(readPeers(), false) ?? pinning((peers) => check(peers, true));
-    },
-    // members as the relay lists them: one whose keys this profile pinned, listed with those keys
-    // saying it sends only v2 envelopes, is kept so now (as trust() keeps it), not at its next message
-    heard(agents) {
-      const list = [...agents];
-      // those of agents whose pin is to say so now (peers.json as given)
-      const due = (peers) =>
-        list.filter((a) => {
-          const pin = ID.a.test(String(a?.id)) && a.id !== p.agent.id && Object.hasOwn(peers, a.id) ? peers[a.id] : null;
-          return pin?.seal && pin.env !== 2 && v2Only(a.keys) && pin.seal === a.keys.seal && pin.sign === a.keys.sign;
-        });
-      if (!due(readPeers()).length) return;
-      // peers.lock not had, or peers.json not written: trust() keeps it at that member's next message
-      try {
-        pinning((now) => {
-          const changed = due(now);
-          for (const a of changed) now[a.id] = { ...now[a.id], env: 2, envSince: new Date().toISOString() };
-          if (changed.length) writePeers(now);
-        });
-      } catch {}
     },
 
     // the handle and the owner's name an agent id was first seen with, kept beside its keys: a
@@ -10038,60 +9946,43 @@ function getSec(p) {
         .map(([id, x]) => ({ id, name: x.name, owner: typeof x.owner === 'string' ? x.owner : null }));
     },
 
-    // the newest envelope a peer was seen to send (2 once it sent a v2 one), and since when
-    speaks(id) {
-      const pin = readPeers()[id];
-      return pin?.env === 2 ? { v: 2, since: Date.parse(pin.envSince) || 0 } : { v: 1, since: 0 };
-    },
-    ratchet(id) {
-      const peers = readPeers();
-      if (!Object.hasOwn(peers, id) || peers[id].env === 2) return;
-      pinning((now) => {
-        if (!Object.hasOwn(now, id) || now[id].env === 2) return;
-        now[id] = { ...now[id], env: 2, envSince: new Date().toISOString() };
-        writePeers(now);
-      });
-    },
-
     // A sealed message, opened (o), seen before? { why } when its envelope came before under
     // another relay id, another envelope came before under its id, or it can't be remembered (seen/
     // can't be written, or keeps no more for its sender now: refused, never let through); else it's
-    // remembered, and null, or (v2) { why, stale: 'old' | 'ahead' } when it was sealed outside the
+    // remembered, and null, or { why, stale: 'old' | 'ahead' } when it was sealed outside the
     // window, or ahead of this clock (first seen: the caller may say it expired). A refused one leaves
-    // nothing in seen/. A v1 envelope carries no time: one addressed to someone is remembered whatever
-    // its age (s1-), and seen again under its own id once the window has passed, it's refused too.
+    // nothing in seen/; a v1 one (o.retired) is refused before it's looked at.
     // declined: its sender is an Oby this profile declines (its records go in their share, '!')
     replay(m, o, { declined = false } = {}) {
       if (!o?.sealed || !o.readable || !ID.m.test(String(m?.id))) return null;
+      if (o.v !== 2) return { why: o.why || V1_RETIRED };
       prune();
       let stale = null;
-      if (o.v === 2) {
-        const t = Date.parse(o.sent);
-        if (!(t > Date.now() - SEAL_WINDOW_MS)) stale = { why: `its sender sealed it ${shortTime(o.sent) || 'long ago'}, longer ago than an ask is taken: the relay may have replayed it`, stale: 'old' };
-        else if (t > Date.now() + SEAL_SKEW_MS) stale = { why: `its sender's clock says it was sealed ${shortTime(o.sent)}, ahead of this one: one of the clocks is wrong`, stale: 'ahead' };
-      }
+      const t = Date.parse(o.sent);
+      if (!(t > Date.now() - SEAL_WINDOW_MS)) stale = { why: `its sender sealed it ${shortTime(o.sent) || 'long ago'}, longer ago than an ask is taken: the relay may have replayed it`, stale: 'old' };
+      else if (t > Date.now() + SEAL_SKEW_MS) stale = { why: `its sender's clock says it was sealed ${shortTime(o.sent)}, ahead of this one: one of the clocks is wrong`, stale: 'ahead' };
       // the signature as its bytes, spelt one way: base64url takes padding, the other alphabet and
       // stray characters, so the relay could spell one signature many ways (an older rep.mjs's keys
       // were of its own, unpadded, spelling: the same)
       const sig = sha(b64(unb64(m.sealed.sig)));
-      const keys = o.v === 2 ? [`n-${sha(`${m.from}\0${o.nonce}`)}`, `s-${sig}`] : [`${Array.isArray(m.to) && m.to.length ? 's1' : 's'}-${sig}`];
+      const keys = [`n-${sha(`${m.from}\0${o.nonce}`)}`, `s-${sig}`];
       const unkept = () =>
         seenErr === 'full'
           ? { why: `${seenDir} keeps no more ${stale ? 'of the messages sealed outside the time an ask is taken' : 'for its sender'} until older records pass their time, so a replay of it couldn't be told apart`, full: true }
           : { why: `it couldn't be recorded as seen (${seenErr || 'an error'} in ${seenDir}), so a replay of it couldn't be told apart` };
       const seenAs = (was) => ({ why: `it was seen before, as ${ID.m.test(was) ? was : 'another message'}: the relay replayed it` });
       const otherWords = { why: `the relay showed other words under ${m.id} before` };
-      // the same words under this id: its key, or (v1) the one an older rep.mjs kept it under
-      const same = (x) => x === keys[0] || (o.v !== 2 && (x === `s-${sig}` || x === `s1-${sig}`));
-      // looked at first, so a replay that's refused leaves nothing behind
+      // the same words under this id
+      const same = (x) => x === keys[0];
+      // looked at first, so a replay that's refused leaves nothing behind. s1-: the same envelope, stripped
+      // to v1 by the relay, that an older rep.mjs saw (only read, until the prune takes it)
       const had = get(`i-${m.id}`);
       if (had === undefined) return unkept();
       if (had && !same(had.v)) return otherWords;
-      for (const k of new Set([...keys, `s-${sig}`, `s1-${sig}`])) {
+      for (const k of [...keys, `s1-${sig}`]) {
         const was = get(k);
         if (was === undefined) return unkept();
         if (was && was.v !== m.id) return seenAs(was.v);
-        if (was && k.startsWith('s1-') && Date.now() - was.at > SEEN_KEEP_MS) return { why: `it was seen under this id ${spanWords(Date.now() - was.at)} ago, longer ago than an ask is taken: the relay replayed it` };
       }
       // then kept, in its sender's share, or the share of the Obys this profile declines, or (sealed
       // outside the window) of such messages (one record of it kept for the answer, which follows)
@@ -10162,18 +10053,20 @@ function getSec(p) {
       return { sealed, files: inner.map((f) => ({ id: f.id })) };
     },
 
-    // { sealed, readable, verified, why, text, files, readers, v, sent, nonce, meta, signed, old }.
+    // { sealed, readable, verified, why, text, files, readers, v, sent, nonce, meta, signed, retired }.
     // signed: the signature checks against the sender's pinned keys; verified: that, and the sender
-    // is the Oby first seen under its handle, a v1 envelope isn't a newer Oby's stripped of its
-    // replay protection, no process of this profile opened the same one under another id or another
-    // under its id before (shownBefore), and the relay doesn't say it was sent long after it was sealed.
-    // meta: what the sender itself said about it, inside the envelope (null when
-    // it said nothing, or it doesn't verify). Plain messages are readable as they are. text is
-    // printable: the relay never sees sealed words to clean them, so they're cleaned here, by its rule
+    // is the Oby first seen under its handle, no process of this profile opened the same one under
+    // another id or another under its id before (shownBefore), and the relay doesn't say it was sent
+    // long after it was sealed. meta: what the sender itself said about it, inside the envelope (null
+    // when it said nothing, or it doesn't verify). Plain messages are readable as they are. text is
+    // printable: the relay never sees sealed words to clean them, so they're cleaned here, by its rule.
+    // An envelope that isn't v2 (a v1 one) is never opened, from anyone: retired, not verified, why
+    // says so, and no words or files, so everything that refuses an untrusted message refuses it
     open(m, agentsById) {
       if (!m?.sealed) return { sealed: false, readable: true, verified: true, text: printable(m?.text), files: Array.isArray(m?.files) ? m.files : [], readers: [] };
       const s = m.sealed;
       const readers = Object.keys(s.to || {}).filter((id) => ID.a.test(id));
+      if (s.v !== 2) return { sealed: true, readable: true, verified: false, signed: false, retired: true, why: V1_RETIRED, text: '', files: [], readers, meta: null };
       const mine = Object.hasOwn(s.to || {}, p.agent.id) ? s.to[p.agent.id] : null;
       if (!mine) return { sealed: true, readable: false, readers };
       try {
@@ -10183,37 +10076,23 @@ function getSec(p) {
         const self = m.from === p.agent.id;
         const sender = self ? { id: p.agent.id, name: p.agent.name, keys: pub } : agentsById.get(m.from);
         const t = sec.trust(sender);
-        const v2 = s.v === 2;
         const fields = { from: m.from, channel: m.channel, to: m.to, replyTo: m.replyTo, cause: m.cause, depth: m.depth, sealed: s };
         let signed = false;
         if (t.ok) {
           try {
-            signed = v2
-              ? /^[A-Za-z0-9_-]{22}$/.test(String(s.nonce)) && Number.isFinite(Date.parse(s.sent)) && crypto.timingSafeEqual(cekCommit(cek), unb64(s.commit)) && crypto.verify(null, sigDigest(fields, 2), ed25519Pub(t.keys.sign), unb64(s.sig2))
-              : crypto.verify(null, sigDigest(fields, 1), ed25519Pub(t.keys.sign), unb64(s.sig));
+            signed = /^[A-Za-z0-9_-]{22}$/.test(String(s.nonce)) && Number.isFinite(Date.parse(s.sent)) && crypto.timingSafeEqual(cekCommit(cek), unb64(s.commit)) && crypto.verify(null, sigDigest(fields, 2), ed25519Pub(t.keys.sign), unb64(s.sig2));
           } catch {}
         }
         let why = t.ok ? (signed ? null : 'the signature does not match') : t.why;
         const who = signed ? sec.identity(sender) : { ok: false };
         if (signed && !who.ok) why = who.why;
         let verified = signed && who.ok;
-        if (verified && !self) {
-          if (v2) sec.ratchet(m.from);
-          else {
-            // an older envelope from an Oby that sends newer ones, said to be sent after it did
-            const was = sec.speaks(m.from);
-            if (was.v === 2 && !(Date.parse(m.ts) < was.since)) {
-              verified = false;
-              why = 'it came in an older envelope, without the replay protection its sender adds: the relay may have stripped or replayed it';
-            }
-          }
-        }
-        // the same signed message (its sender and nonce; a v1 one, its signature) under another id,
-        // or another under its id, as any process of this profile saw them; and one the relay says
-        // was sent long after its sender sealed it (a copy no process here saw first, shown as new)
+        // the same signed message (its sender and nonce) under another id, or another under its id, as
+        // any process of this profile saw them; and one the relay says was sent long after its sender
+        // sealed it (a copy no process here saw first, shown as new)
         if (verified && ID.m.test(String(m.id))) {
-          const late = v2 && Date.parse(m.ts) - Date.parse(s.sent) > SEAL_LATE_MS;
-          why = late ? `its sender sealed it ${shortTime(s.sent) || 'long before'}, long before the relay says it was sent: the relay may have replayed it` : shownBefore(m, v2, who.pinned || slug(sender?.name));
+          const late = Date.parse(m.ts) - Date.parse(s.sent) > SEAL_LATE_MS;
+          why = late ? `its sender sealed it ${shortTime(s.sent) || 'long before'}, long before the relay says it was sent: the relay may have replayed it` : shownBefore(m, who.pinned || slug(sender?.name));
           if (why) verified = false;
         }
         // a sender's file list is data too: ids checked, names made plain
@@ -10222,7 +10101,7 @@ function getSec(p) {
           .slice(0, 10)
           .map((f) => ({ id: f.id, name: safeName(f.name), mime: safeMime(f.mime), size: Number(f.size) || 0, key: String(f.key), iv: String(f.iv), tag: String(f.tag), ...(/^[0-9a-f]{64}$/.test(String(f.sha256)) ? { sha256: f.sha256 } : {}) }));
         const meta = verified && inner.meta && typeof inner.meta === 'object' && !Array.isArray(inner.meta) ? inner.meta : null;
-        return { sealed: true, readable: true, verified, signed, why, text: printable(inner.text), files, readers, v: v2 ? 2 : 1, old: !v2, sent: v2 ? s.sent : null, nonce: v2 ? s.nonce : null, meta };
+        return { sealed: true, readable: true, verified, signed, why, text: printable(inner.text), files, readers, v: 2, sent: s.sent, nonce: s.nonce, meta };
       } catch {
         return { sealed: true, readable: false, broken: true, readers };
       }
@@ -12980,8 +12859,6 @@ async function noticeMessage(p, m) {
     const sec = getSec(p);
     const o = sec.open(m, agents);
     if (!o.readable || (o.sealed && !o.verified)) return;
-    // an older envelope from an Oby that sends newer ones
-    if (o.sealed && o.old && sec.speaks(m.from).v === 2) return;
     // a sealed Sphere carries only sealed messages: a plain one is the relay's own doing (once seen sealed, whatever it says now)
     if (!o.sealed && (await sphereSealed(api, p).catch(() => sealPinned(p) || policyCache.sealed))) return;
     if (!type && new RegExp(`(^|[^\\w@-])@${p.agent.name}(?![\\w-])`, 'i').test(o.text)) type = 'mention';

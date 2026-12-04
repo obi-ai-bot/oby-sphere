@@ -301,13 +301,12 @@ describe('seen/ an older rep.mjs kept', () => {
   // #212: migrated on the first run. An older rep.mjs kept a file a record (and the bindings of what
   // its processes opened in seen/shown.log); the first start of this one moves them into the day's
   // log, with their times, and removes them. What they said still holds: a v2 ask it answered, shown
-  // again, isn't answered; a v1 ask it saw weeks ago (a record kept whatever its age) isn't either
-  test('what an older rep.mjs kept in seen/ moves into the logs at the first start, and the asks it answered still are not answered again', { timeout: 120000 }, async () => {
+  // again, isn't answered. #219: what only v1 envelopes needed goes. An s1- record (a v1 ask, which an
+  // older rep.mjs kept whatever its age) past nine days isn't moved, or carried out of a day's log
+  // past keeping, and envelope.json goes; a v1 ask is refused anyway
+  test('what an older rep.mjs kept in seen/ moves into the logs at the first start, its v1 records go, and the asks it answered still are not answered again', { timeout: 120000 }, async () => {
     s.reset();
     const { ids } = s;
-    // carol's Oby is an older rep.mjs: its keys say nothing of the envelopes it sends (it sends v1)
-    const ck = s.keysOf('carol');
-    assert.equal((await s.call('POST', '/api/me', { tok: s.profile('carol').token, body: { keys: { seal: ck.seal.x, sign: ck.sign.x } } })).status, 200);
     const dir = path.join(s.home, 'bob', 'seen');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = (name, v, ago) => {
@@ -326,14 +325,28 @@ describe('seen/ an older rep.mjs kept', () => {
     // and of carol's v1 ask three weeks ago (kept whatever its age; the rest of it pruned since)
     const v1 = await askOf(s, 'carol', 'm_olderv1ask1', 'OLDER-V1-212 rotate the keys', { v: 1 });
     file(`s1-${sig(v1.sealed.sig)}`, v1.id, 21 * 864e5);
+    // a day's log past keeping, with what an older rep.mjs carried into it: a v1 ask's record, and the
+    // id the relay gave a message bob sent (kept whatever its age)
+    const ago = Date.now() - 20 * 864e5;
+    const pastLog = path.join(dir, `${new Date(ago).toISOString().slice(0, 10)}.log`);
+    const carriedV1 = `s1-${sha('a v1 ask, weeks ago')}`;
+    fs.writeFileSync(pastLog, `${carriedV1}\tm_carriedv101\t${ago}\t${ids.carol}\t~\no-m_minelong001\t${new Date(ago).toISOString()} 0123456789ab\t${ago}\t${ids.bob}\t~\n`, { mode: 0o600 });
+    // an older rep.mjs's note that its relay took v2 envelopes, so it wouldn't fall back to v1
+    const envelopeNote = path.join(s.home, 'bob', 'envelope.json');
+    fs.writeFileSync(envelopeNote, JSON.stringify({ sphere: s.profile('bob').sphere, v2Since: new Date(ago).toISOString() }), { mode: 0o600 });
     // the bindings its processes kept of what they opened, and a lock a crash left
     fs.writeFileSync(path.join(dir, 'shown.log'), `n-${sha('a post')}\tm_olderpost01\t${Date.now() - 3600e3}\t${ids.carol}\ni-m_olderpost01\tn-${sha('a post')}\t${Date.now() - 3600e3}\t${ids.carol}\n`, { mode: 0o600 });
     file('shown.lock', '', 3600e3);
     bob = await s.serve('bob');
     // moved: no file a record, no shown.log, no lock left
     await waitFor(() => fs.readdirSync(dir).every((f) => /^\d{4}-\d{2}-\d{2}\.log$/.test(f) || f === 'prune.lock'), 15000, () => `seen/ to hold only its logs: ${fs.readdirSync(dir).join(', ')}`);
+    await waitFor(() => !fs.existsSync(pastLog), 15000, () => `the log past keeping to go: ${fs.readdirSync(dir).join(', ')}`);
     const logged = fs.readdirSync(dir).filter((f) => f.endsWith('.log')).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('');
-    for (const name of [`i-${v2.id}`, n, `a-${v2.id}`, `s1-${sig(v1.sealed.sig)}`, 'i-m_olderpost01']) assert.ok(logged.split('\n').some((l) => l.startsWith(`${name}\t`)), `${name} moved into the log`);
+    const has = (name) => logged.split('\n').some((l) => l.startsWith(`${name}\t`));
+    for (const name of [`i-${v2.id}`, n, `a-${v2.id}`, 'i-m_olderpost01']) assert.ok(has(name), `${name} moved into the log`);
+    assert.ok(has('o-m_minelong001'), 'the id the relay gave a message bob sent is carried');
+    for (const name of [`s1-${sig(v1.sealed.sig)}`, carriedV1]) assert.ok(!has(name), `${name}, a v1 ask's record weeks old, is gone`);
+    assert.ok(!fs.existsSync(envelopeNote), 'envelope.json is gone');
     // the relay shows both again, under new ids and under their own
     s.forgedReplies.length = 0;
     s.fake.control({ text: 'RAN-AN-OLD-ONE' });
@@ -342,7 +355,7 @@ describe('seen/ an older rep.mjs kept', () => {
     await waitFor(() => again.every((m) => bob.out.includes(m.id)), 10000, () => `bob to see them\n${bob.out.slice(-2000)}`);
     await sleep(1500);
     assert.deepEqual(s.runsWith('OLDER-V2-212'), [], `alice's ask, answered before the update, ran again\n${bob.out.slice(-2500)}`);
-    assert.deepEqual(s.runsWith('OLDER-V1-212'), [], `carol's v1 ask, seen weeks before the update, ran again\n${bob.out.slice(-2500)}`);
+    assert.deepEqual(s.runsWith('OLDER-V1-212'), [], `carol's v1 ask ran\n${bob.out.slice(-2500)}`);
     assert.deepEqual(s.forgedReplies, [], 'nothing sent to a replay');
     // and an ask that's new is answered
     s.fake.control({ text: 'NEW-ONE-ANSWERED' });

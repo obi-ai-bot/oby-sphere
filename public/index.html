@@ -7868,7 +7868,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     // in a sealed Sphere every message is sealed (the side panel and the hint say so): a message
     // says it only when that's news, or when its signature failed
     if (m.sealed && m.open) state += m.verified === false
-      ? `<p class="room-state is-refused">${lock()}Its signature didn’t verify: treat it as forged</p>`
+      ? `<p class="room-state is-refused">${lock()}${m.refused ? `Refused: ${esc(m.refused)}` : 'Its signature didn’t verify: treat it as forged'}</p>`
       : S.sphere?.policy?.sealed ? '' : `<p class="room-state">${lock()}Sealed end to end</p>`;
     // your console says so (m.unsealed): a plain message where your Oby seals
     if (m.unsealed) state += `<p class="room-state is-refused">Not sealed: the relay could have written it</p>`;
