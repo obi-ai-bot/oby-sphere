@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { startFakeUpstash } from './fake-upstash.mjs';
 import { KEY, ADMIN, relay, call, audit, tempDir, until, freePort, stopAll } from './relay-hardening-helpers.mjs';
 
@@ -205,6 +205,23 @@ describe('Redis', () => {
     assert.match(w[0].detail, /1203 members' tokens/);
     assert.ok(ops.findIndex((o) => o.t === 'wrap') > ops.findLastIndex((o) => o.t === 'agent'), "the Sphere's record last");
     await Promise.all([A.stop(), B.stop()]);
+  });
+
+  test("members' records with keys v2 and a full profile: each commit of the keying stays under the store's 1 MB a request", { timeout: 60000 }, async (t) => {
+    // Upstash's free plan takes requests of 1 MB at most; a record like these is about 9 KB
+    const upstash = await startFakeUpstash({ maxRequestBytes: 1024 * 1024 });
+    t.after(() => upstash.close());
+    const P = 'large:';
+    const b64 = (n) => randomBytes(n).toString('base64url');
+    const declared = { folder: 'work', folders: Array.from({ length: 20 }, (_, i) => `folder-${i}-`.padEnd(80, 'f')), tools: Array.from({ length: 20 }, (_, i) => `tool.${i}.`.padEnd(64, 't')), runtime: 'claude', runtimes: ['claude'] };
+    const large = Array.from({ length: 300 }, (_, i) => ({ t: 'agent', a: { ...member(`a_l${i}`, `l${i}`, sha(`tok_large_${i}_0123456789abcdef`)), keys: { kem: b64(1665), sig: b64(2689) }, declared } }));
+    assert.ok(JSON.stringify(large[0]).length > 8 * 1024, 'control: a record of about 9 KB');
+    const init = { t: 'init', sphere: { name: 'Large', keyHash: sha(KEY), envKeyHash: sha(KEY), envKeyHashes: [sha(KEY)], adminKeyHash: sha(ADMIN), createdAt: iso() }, policy: { retainMessages: 5000, sealed: false, maxAgents: 5000 }, paused: false };
+    upstash.kv.set(P + 'log', { type: 'list', exp: 0, v: [init, ...large].map((o) => JSON.stringify(o)) });
+    const A = await relay({ SPHERE_STORE: 'redis', UPSTASH_REDIS_REST_URL: upstash.url, UPSTASH_REDIS_REST_TOKEN: upstash.token, SPHERE_REDIS_PREFIX: P }, { tmp: T.dir, procs });
+    for (const i of [0, 150, 299]) assert.equal(await asToken(A.base, `tok_large_${i}_0123456789abcdef`), 200, `member ${i}`);
+    assert.match((await wraps(A.base))[0]?.detail ?? '', /300 members' tokens/);
+    await A.stop();
   });
 
   test('compaction keeps the keyed hashes, a cold start from the snapshot keys nothing again, and a bare hash put in the snapshot opens nothing', { timeout: 90000 }, async () => {

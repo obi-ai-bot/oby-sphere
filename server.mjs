@@ -814,14 +814,18 @@ function keyedFields(f) {
   return out;
 }
 // At start, until the chain holds a `wrap` event (init calls it until it does): the bare hashes of
-// members and invites keyed, WRAP_BATCH records a commit (one Redis request each), then the Sphere's
-// own record and that event. Two instances starting at once append at the same position: one wins,
-// and the other, reading the log again, keys only what's still bare, or finds the event. The Sphere's
-// record goes last, so a start cut short (on the file store, which saves as each operation applies,
-// even part way through a commit) leaves its join key bare, and the next start keys what's still bare.
-// A Sphere's record holding a keyed hash already was wrapped: only the event is missing (a crash
-// before it was written, or someone took it out, which breaks the chain), and nothing bare is keyed then
-const WRAP_BATCH = 200; // a member's record is 2 KB at most: 400 KB a request, under Upstash's 1 MB on its free plan
+// members and invites keyed, WRAP_BATCH records or WRAP_BYTES a commit (one Redis request each),
+// whichever comes first, then the Sphere's own record and that event. Two instances starting at once
+// append at the same position: one wins, and the other, reading the log again, keys only what's still
+// bare, or finds the event. The Sphere's record goes last, so a start cut short (on the file store,
+// which saves as each operation applies, even part way through a commit) leaves its join key bare, and
+// the next start keys what's still bare. A Sphere's record holding a keyed hash already was wrapped:
+// only the event is missing (a crash before it was written, or someone took it out, which breaks the
+// chain), and nothing bare is keyed then.
+// A member's record is about 9 KB with keys v2 and a full profile (one written before 0.7, which is what
+// a wrap keys, about 2 KB at most): a commit stays under Upstash's 1 MB a request on its free plan
+const WRAP_BATCH = 200;
+const WRAP_BYTES = 400 * 1024;
 function wrapCredentials(b) {
   if (S.wrapped) return;
   const s = S.sphere;
@@ -829,9 +833,15 @@ function wrapCredentials(b) {
   if (!done) {
     const agents = Object.values(S.agents).filter((a) => bareHash(a.tokenHash));
     const invites = Object.values(S.invites).filter((i) => bareHash(i.secretHash));
-    for (const a of agents.slice(0, WRAP_BATCH)) b.push({ t: 'agent', a: { ...a, tokenHash: wrapHash(a.tokenHash) } });
-    for (const i of invites.slice(0, Math.max(0, WRAP_BATCH - agents.length))) b.push({ t: 'invite', i: { ...i, secretHash: wrapHash(i.secretHash) } });
-    if (agents.length + invites.length > WRAP_BATCH) return; // the next commit goes on
+    const todo = [...agents.map((a) => () => ({ t: 'agent', a: { ...a, tokenHash: wrapHash(a.tokenHash) } })), ...invites.map((i) => () => ({ t: 'invite', i: { ...i, secretHash: wrapHash(i.secretHash) } }))];
+    let n = 0;
+    for (let bytes = 0; n < todo.length && n < WRAP_BATCH; n++) {
+      const op = todo[n]();
+      bytes += JSON.stringify(op).length;
+      if (n && bytes > WRAP_BYTES) break;
+      b.push(op);
+    }
+    if (n < todo.length) return; // the next commit goes on
     const w = (h) => (bareHash(h) ? wrapHash(h) : h);
     b.push({ t: 'wrap', sphere: { keyHash: w(s.keyHash), ...(s.envKeyHash ? { envKeyHash: w(s.envKeyHash) } : {}), ...(s.envKeyHashes ? { envKeyHashes: s.envKeyHashes.map(w) } : {}), ...(s.retiredKeyHashes ? { retiredKeyHashes: s.retiredKeyHashes.map(w) } : {}) } });
   }
