@@ -3465,12 +3465,26 @@ async function channelRoute(req, res, url, me) {
 // otherwise take all 4,096 (#209). Not this machine's own loopback: it's the operator's programs, or
 // a proxy here, on loopback, the relay isn't told to trust, behind which every client has that one
 // address (a proxy at another address, this machine's own included, is counted like any client).
-// Behind a trusted proxy every connection comes from the proxy, so nothing is counted
+// Behind a trusted proxy every connection comes from the proxy, so nothing is counted.
+// Many addresses together could still hold them all until headersTimeout, so past half of them
+// (counted over every listener), a request's headers have HURRIED_HEADERS_MS to come instead, on
+// every connection, loopback's too: the half below is all a flood holds for long, and past it, one
+// has to open its connections again every few seconds. Node holds a connection to headersTimeout
+// only until its request's headers are all in (from its opening, or a kept-alive one's next
+// request's first byte), so streams, long-polls, a body on its way and connections idle between
+// requests keep theirs; it checks once a second (connectionsCheckingInterval). Behind a trusted
+// proxy the proxy holds the connections clients leave unfinished, and sends whole headers
+const HEADERS_MS = 66000;
+const HURRIED_HEADERS_MS = 5000;
 let connections = 0;
 const listeners = [];
 const perIp = new Map(); // address -> connections it holds, with no proxy trusted
 const closeIdle = (s) => {
   if (connections > s.maxConnections - 256) for (const x of listeners) x.closeIdleConnections();
+};
+const hurry = (s) => {
+  const ms = !CFG.trustProxy && connections > s.maxConnections / 2 ? HURRIED_HEADERS_MS : HEADERS_MS;
+  for (const x of listeners) x.headersTimeout = ms;
 };
 const isLoopback = (ip) => ip === '::1' || /^(?:::ffff:)?127\./i.test(ip);
 // What a listener says once it listens is an accept that failed: EMFILE when this process is out of
@@ -3486,7 +3500,7 @@ function acceptFailed(e) {
   acceptFails = 0;
 }
 function makeServer() {
-  const s = http.createServer((req, res) => {
+  const s = http.createServer({ connectionsCheckingInterval: 1000 }, (req, res) => {
     res.once('finish', () => closeIdle(s));
     handle(req, res).catch((e) => {
       console.error(e);
@@ -3494,13 +3508,14 @@ function makeServer() {
     });
   });
   s.keepAliveTimeout = 65000;
-  s.headersTimeout = 66000;
+  s.headersTimeout = HEADERS_MS;
   s.requestTimeout = 120000;
   s.maxConnections = 4096;
   s.once('listening', () => s.on('error', acceptFailed)); // before that, an error is listen's (see listen)
   s.prependListener('connection', (socket) => {
     connections++;
-    socket.once('close', () => connections--);
+    socket.once('close', () => (connections--, hurry(s)));
+    hurry(s);
     closeIdle(s);
     const ip = String(socket.remoteAddress || '?');
     if (CFG.trustProxy || isLoopback(ip)) return;
