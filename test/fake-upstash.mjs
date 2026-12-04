@@ -5,7 +5,8 @@
 //   node test/fake-upstash.mjs [port] [token]     (or import { startFakeUpstash })
 import http from 'node:http';
 
-export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0, down = false } = {}) {
+// maxRequestBytes: a larger request is refused, as Upstash refuses one past its plan's size
+export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0, down = false, maxRequestBytes = Infinity } = {}) {
   const kv = new Map(); // key -> { v, exp }
   let isDown = down; // while down, every connection is dropped: a network error, as on a blip
   const live = (k) => {
@@ -233,6 +234,7 @@ export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0
         res.end(JSON.stringify(body));
       };
       if (req.headers.authorization !== `Bearer ${token}`) return reply(401, { error: 'Unauthorized' });
+      if (Buffer.concat(chunks).length > maxRequestBytes) return reply(400, { error: 'ERR max request size exceeded' });
       let body;
       try {
         body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
