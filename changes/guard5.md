@@ -1,0 +1,3 @@
+### Security
+
+- **The plugin's guard reads grep's options** (#274). A profiles folder's name in quotes after an option that takes a value, `grep -A 3 '.obysphere' notes.md`, was read as a path and refused, though grep takes `3` as the option's value and the name as its pattern. Now each word of `grep`, `rg` and `git grep` is read by that tool's options: a value given after `-A`, `-m`, `--after-context` and the like, the pattern, and the files. Where any grep takes the quoted name as a file (`--context 1 '.obysphere'`, whose value macOS's grep takes only after `=`; `-f`; after `-e`), it's still a path, and refused.

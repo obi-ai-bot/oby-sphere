@@ -33,7 +33,8 @@
 // the command sets an option that makes it (dotglob, GLOBIGNORE, FIGNORE, GLOB_DOTS), a parameter
 // operator (${x/a/b}, ${x#a}, zsh's :s) worked out on a variable the command set and refused in a
 // path where it can't be, and a profiles folder's name in quotes read as a path unless it's a
-// search's pattern (grep ".obysphere").
+// search's pattern (grep ".obysphere") or an option's value, by the search's options (grep -A 3
+// '.obysphere').
 //
 // The reason it gives tells Claude to ask you. It's a guard, not the lock: your console asks for
 // you as well. It can't follow what's assembled while a command runs (a name built by a program or
@@ -1005,11 +1006,67 @@ function denied(why) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }) + '\n', () => process.exit(0));
 }
 
-// whether a quoted word is the pattern a search looks for (grep ".obysphere"), from what's before it
-// in its command: rg's, grep's (egrep, fgrep) or git grep's first word that isn't an option, with
-// no pattern given by -e or -f before it, or the word after -e. Anywhere else it may be a path
-// (cd, pushd, cp, a file grep reads), so it's judged as one
-const VALUED = /^(?:-[A-Za-z]*[efABCmdDgtTM]|--(?:regexp|file|glob|iglob|type|type-not|max-count|after-context|before-context|context|pre|pre-glob|ignore-file|path-separator|replace|sort|sortr|encoding|engine|max-columns|max-depth|max-filesize|threads|colors|context-separator|dfa-size|regex-size-limit|include|exclude|exclude-dir|label|binary-files|devices|directories|color|field-[a-z-]+))$/;
+// a search's words by its tool's options: grep's (egrep, fgrep; macOS's takes --context's and
+// --color's value only after =), rg's and git grep's. Each option letter or name here takes the
+// next word as its value when none is attached (-A 3, --after-context 3; -A3 and --context=3 take
+// none). The first word that's neither an option nor a value is the pattern, unless -e or -f gave
+// one; the rest are paths. Each word's role: pattern, path (a file, or a glob of what's searched),
+// value (any other) or option
+const SEARCH = {
+  grep: ['ABCDdefm', 'after-context|before-context|max-count|regexp|file|exclude|include|exclude-dir|include-dir|exclude-from|label|binary-files|devices|directories|group-separator'],
+  rg: ['ABCdEefgjmMrtT', 'after-context|before-context|context|max-count|regexp|file|glob|iglob|type|type-not|type-add|type-clear|pre|pre-glob|ignore-file|path-separator|replace|sort|sortr|encoding|engine|max-columns|max-depth|max-filesize|threads|colors?|context-separator|field-context-separator|field-match-separator|dfa-size-limit|regex-size-limit|hostname-bin|hyperlink-format'],
+  git: ['ABCefm', 'after-context|before-context|context|max-count|regexp|file|max-depth|threads'],
+};
+const SEARCH_PATHS = /^(?:-[fg]|--(?:file|glob|iglob|exclude-from|ignore-file|pre|pre-glob|hostname-bin|include|exclude|exclude-dir|include-dir))$/;
+function searchRoles(tool, args) {
+  const [letters, names] = SEARCH[tool];
+  const named = new RegExp(`^--(?:${names})$`);
+  const roles = [];
+  let given = false;
+  let opts = true;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (opts && a === '--') {
+      opts = false;
+      roles.push('option');
+      continue;
+    }
+    if (!opts || !/^-./.test(a)) {
+      roles.push(given ? 'path' : 'pattern');
+      given = true;
+      continue;
+    }
+    roles.push('option');
+    let takes = null;
+    if (a.startsWith('--')) {
+      if (/^--(?:regexp|file)(?:=|$)/.test(a)) given = true;
+      if (named.test(a)) takes = a;
+    } else
+      for (let j = 1; j < a.length; j++)
+        if (letters.includes(a[j])) {
+          if ('ef'.includes(a[j])) given = true;
+          if (j === a.length - 1) takes = `-${a[j]}`;
+          break;
+        }
+    if (takes && i + 1 < args.length) {
+      roles.push(/^(?:-e|--regexp)$/.test(takes) ? 'pattern' : SEARCH_PATHS.test(takes) ? 'path' : 'value');
+      i++;
+    }
+  }
+  return roles;
+}
+// a search's tool and its words, from a command's words: rg, grep (egrep, fgrep) or git grep, after
+// any variables set for it; null for another command
+function searchOf(w) {
+  let i = 0;
+  while (i < w.length && /^[A-Za-z_]\w*=/.test(w[i])) i++;
+  if (w[i] === 'git' && w[i + 1] === 'grep') return ['git', w.slice(i + 2)];
+  if (/^(?:rg|grep|egrep|fgrep)$/.test(w[i] || '')) return [w[i] === 'rg' ? 'rg' : 'grep', w.slice(i + 1)];
+  return null;
+}
+// whether a quoted word is the pattern a search looks for (grep ".obysphere"), or an option's value
+// that names no file (grep -A 3 '.obysphere'), from what's before it in its command. Anywhere
+// else it may be a path (cd, pushd, cp, a file grep reads), so it's judged as one
 function searchPattern(before) {
   const w = before
     .split(/[;&|(\n`]|\$\(/)
@@ -1018,14 +1075,8 @@ function searchPattern(before) {
     .split(/\s+/)
     .filter(Boolean)
     .map((x) => x.replace(/^(['"])(.*)\1$/, '$2'));
-  let i = 0;
-  while (i < w.length && /^[A-Za-z_]\w*=/.test(w[i])) i++;
-  if (w[i] === 'git' && w[i + 1] === 'grep') i += 2;
-  else if (/^(?:rg|grep|egrep|fgrep)$/.test(w[i] || '')) i++;
-  else return false;
-  const opts = w.slice(i);
-  if (/^(?:-[A-Za-z]*e|--regexp)$/.test(opts.at(-1) || '')) return true;
-  return opts.every((o) => o.startsWith('-') && !VALUED.test(o) && !/^-[A-Za-z]*[ef]|^--(?:regexp|file)=/.test(o));
+  const s = searchOf(w);
+  return !!s && /^(?:pattern|value)$/.test(searchRoles(s[0], [...s[1], '\0']).at(-1));
 }
 
 // why a command line is refused, or null
