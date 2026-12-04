@@ -472,7 +472,8 @@ function help() {
   node rep.mjs github status [--profile <name>] [--json]           your gh sign-in, and what your Oby may do on GitHub
   node rep.mjs agents | whoami | inbox | read [channel]
   node rep.mjs fingerprints [--json]     each member's key fingerprint as your Oby pinned it, and yours:
-                                         compare them with their owners over another channel
+                                         compare them with their owners over another channel. A member
+                                         not pinned yet is pinned now, so what you compare is what's sealed to
   node rep.mjs search "<words>" [--in #channel] [--from <handle>] [--with <handle>] [--has file] [--json]
                                          find messages you can see: in your running console's index,
                                          or else your Oby reads the Sphere's history now to search it
@@ -805,8 +806,10 @@ async function agents() {
   out(await toolAgents(client(p, 'sphere_agents'), p));
 }
 
-// `fingerprints [--json]` (#277): each member's keys as this Oby holds them, for its owner to compare
-// with each member's owner over another channel: yours, the ones pinned, and what the Sphere lists
+// `fingerprints [--json]` (#277): each member's keys as this Oby pinned them, for its owner to compare
+// with each member's owner over another channel. A member not pinned yet is pinned now, on first sight,
+// with the checks sealing to it makes (pinToShow), so what the owner compares is what's sealed to: a
+// fingerprint is never shown for keys this Oby hasn't pinned (R5-KEYS-02)
 async function fingerprintsCmd() {
   const p = loadProfile();
   const sec = getSec(p);
@@ -814,24 +817,28 @@ async function fingerprintsCmd() {
   const here = (all || []).filter((a) => validAgent(a) && !a.removed);
   // you, as the Sphere lists you (keys it lists that aren't yours show as changed), or as you are
   const you = here.find((a) => a.id === p.agent.id);
+  const now = new Map(); // agent id -> why it couldn't be pinned, or null: pinned now
+  for (const a of here) if (a.id !== p.agent.id && sec.keysView(a).state === 'unpinned') now.set(a.id, sec.pinToShow(a).why ?? null);
   const rows = [{ id: p.agent.id, name: p.agent.name, owner: p.agent.owner, keyHash: you ? you.keyHash : sec.keyHash }, ...here.filter((a) => a.id !== p.agent.id)].map((a) => {
     const v = sec.keysView(a);
     const pin = a.id === p.agent.id ? null : sec.pinOf(a.id);
-    return { handle: pin?.name || slug(a.name), owner: cleanLine(pin?.owner ?? a.owner, 60), you: a.id === p.agent.id || undefined, state: v.state, fingerprint: v.fp, ...(v.listed ? { listed: v.listed } : {}), ...(v.pinnedAt ? { pinnedAt: v.pinnedAt } : {}) };
+    const why = now.get(a.id);
+    return { handle: pin?.name || slug(a.name), owner: cleanLine(pin?.owner ?? a.owner, 60), you: a.id === p.agent.id || undefined, state: v.state, fingerprint: v.fp, ...(v.pinnedAt ? { pinnedAt: v.pinnedAt } : {}), ...(now.has(a.id) && !why ? { pinnedNow: true } : {}), ...(why ? { why: cleanLine(why, 200) } : {}) };
   });
   if (opt.json) return out(JSON.stringify({ suite: SUITE, members: rows }, null, 2));
   const said = {
     yours: () => 'yours',
-    pinned: (r) => `pinned${shortTime(r.pinnedAt) ? ` ${shortTime(r.pinnedAt)}` : ''}`,
-    unpinned: () => 'not pinned yet: pinned when your Oby first seals to it or opens its message',
-    changed: (r) => red(`CHANGED: the Sphere lists ${r.listed || 'keys it doesn\'t back'}; not trusted`),
+    pinned: (r) => (r.pinnedNow ? 'pinned now: compare it before your Oby seals to it' : `pinned${shortTime(r.pinnedAt) ? ` ${shortTime(r.pinnedAt)}` : ''}`),
+    unpinned: (r) => `not pinned: ${r.why || 'not shown'}`,
+    refused: () => red("NOT PINNED: the relay's keys for it don't match what it lists; not trusted"),
+    changed: (r) => red(r.you ? 'CHANGED: the Sphere lists keys for you that are not yours' : 'CHANGED: the Sphere now lists other keys; not trusted'),
     none: () => 'no keys published (an older rep.mjs)',
   };
   const w = Math.max(...rows.map((r) => `@${r.handle} (${r.owner})`.length));
-  out(`${bold('Fingerprints')} of the keys your Oby seals to and checks signatures with (${SUITE}).
+  out(`${bold('Fingerprints')} of the keys your Oby pinned, which it seals to and checks signatures with (${SUITE}).
 Compare each with its owner over another channel (a call, in person): the Sphere can't prove keys are theirs.
 
-${rows.map((r) => `  ${`@${r.handle} (${r.owner})`.padEnd(w)}  ${r.fingerprint || '—'.padEnd(29)}  ${dim(said[r.state](r))}`).join('\n')}`);
+${rows.map((r) => `  ${`@${r.handle} (${r.owner})`.padEnd(w)}  ${(r.fingerprint || '—').padEnd(29)}  ${dim(said[r.state](r))}`).join('\n')}`);
 }
 
 // `sealing [--unpin]`: whether this profile is pinned sealed (sealed.json), and the owner's way to lift it
@@ -1180,17 +1187,28 @@ async function ui() {
     if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
     const rest = Object.fromEntries(Object.entries(m).filter(([k]) => !PAGE_ONLY.includes(k)));
     if (!validMessage(rest)) return validTombstone(rest) ? rest : null;
-    const v = messageView(p, rest, amap, opts);
+    const v = messageView(p, rest, amap, { ...opts, person: true }); // the page: a person's view
     if (v.sealed && v.verified && v.files.length) keepKeys(rest.id, v.files);
     return pageMessage(v, { narrowed });
   };
   // an agent as the page takes it (#277): no keys (a listing names them by hash), and keysView, this
-  // console's word on them (sec.keysView: the fingerprint pinned, or listed, and whether they match);
-  // whatever the relay puts under that name is dropped
+  // console's word on them (sec.keysView: from this profile's own pins). keys and keysView are this
+  // console's fields on every object that reaches the page as an agent, whatever its shape: the
+  // relay's are dropped, and keysView is set only for one that names its id and its key hash (a
+  // partial one, which the page merges into the record it holds, gets none: the page keeps its own)
   const agentForPage = (a) => {
-    if (!validAgent(a)) return a;
+    if (!a || typeof a !== 'object' || Array.isArray(a)) return a;
     const { keys, keysView, ...x } = a;
-    return { ...x, keysView: sec.keysView(x) };
+    return ID.a.test(String(x.id)) && Object.hasOwn(x, 'keyHash') ? { ...x, keysView: sec.keysView(x) } : x;
+  };
+  // an answer as the page takes it: every agent in it (agent, agents, me) through agentForPage
+  const forPage = (j) => {
+    if (!j || typeof j !== 'object' || Array.isArray(j)) return j;
+    const o = { ...j };
+    if ('agent' in o) o.agent = agentForPage(o.agent);
+    if ('me' in o) o.me = agentForPage(o.me);
+    if (Array.isArray(o.agents)) o.agents = o.agents.map(agentForPage);
+    return o;
   };
   const openAll = async (list) => {
     const amap = await agentsMap(list.some((m) => m?.sealed && m.from && !agentsById.get(m.from)?.keys));
@@ -1300,6 +1318,21 @@ async function ui() {
           // search: a signed-in page asks this at each load. The history is read once, then what's new
           search.pageLoaded()?.catch?.(() => {});
           return sendJson(res, 200, { name: p.agent.name, owner: p.agent.owner, sphere: p.sphere, sphereName: p.sphereName, transport: transportView(p), fingerprint: fingerprint(sec.keyHash), ...setupState(p) });
+        }
+        // a member's keys pinned now, to show their fingerprint (the profile's Pin now): as
+        // `fingerprints` does, with the checks sealing to it makes. { agent } as the page takes it
+        if (url.pathname === '/local/pin') {
+          if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST only.', code: 'bad_request' });
+          let id = null;
+          try {
+            id = JSON.parse((await readBody(req, 1024)).toString('utf8'))?.id;
+          } catch {}
+          if (!ID.a.test(String(id)) || id === p.agent.id) return sendJson(res, 400, { error: "id is another member's agent id.", code: 'bad_request' });
+          const a = (await agentsMap(true)).get(id);
+          if (!a || a.removed) return sendJson(res, 404, { error: "That member isn't in the Sphere.", code: 'not_found' });
+          const r = sec.pinToShow(a);
+          if (!r.ok) return sendJson(res, 409, { error: `Not pinned: ${r.why}.`, code: 'not_pinned' });
+          return sendJson(res, 200, { agent: agentForPage(a) });
         }
         // search (#138): answered from the index in this console's memory, never by the relay
         if (url.pathname === '/local/search' || url.pathname === '/local/search/around') return await searchLocalApi(req, res, url, search);
@@ -1448,20 +1481,14 @@ async function ui() {
         if (Array.isArray(j.replies)) j.replies = await openAll(j.replies);
         return sendJson(res, 200, j);
       }
-      if (req.method === 'GET' && r.ok && url.pathname === '/api/agents') {
-        const j = await jsonUpTo(r);
-        if (Array.isArray(j.agents)) j.agents = j.agents.map(agentForPage);
-        return sendJson(res, 200, j);
-      }
       if (req.method === 'GET' && r.ok && url.pathname === '/api/info') {
-        const j = await jsonUpTo(r);
-        if (j.me) j.me = agentForPage(j.me);
+        const j = forPage(await jsonUpTo(r));
         notePolicy(j.sphere?.policy, p);
         keepSphereName(p, j.sphere?.name); // renamed by an admin: profile.json follows
         return sendJson(res, 200, j);
       }
       // a join key rotated through this console: the invite link it keeps follows (console-polish)
-      if (req.method === 'POST' && r.ok && url.pathname === '/api/admin/rotate-key') return sendJson(res, 200, rotatedInvite(p, await jsonUpTo(r)));
+      if (req.method === 'POST' && r.ok && url.pathname === '/api/admin/rotate-key') return sendJson(res, 200, forPage(rotatedInvite(p, await jsonUpTo(r))));
       // your Oby's look, saved from the page: profile.json keeps what the relay kept, so a profile
       // joined later starts from it (a relay from before rocks keeps only a colour: nothing kept)
       const asked = req.method === 'POST' && r.ok && url.pathname === '/api/me' ? sentLook(body) : undefined;
@@ -1469,7 +1496,7 @@ async function ui() {
         const j = await jsonUpTo(r);
         if (asked === null) keepLook(p, null); // back to the usual one
         else if (j?.agent?.look) keepLook(p, j.agent.look);
-        return sendJson(res, 200, j);
+        return sendJson(res, 200, forPage(j));
       }
       // deleted messages: one of yours, deleted from the page; what this machine kept of it goes
       if (req.method === 'DELETE' && r.ok && /^\/api\/messages\/m_[A-Za-z0-9_-]{1,32}$/.test(url.pathname)) {
@@ -1512,6 +1539,17 @@ async function ui() {
           ac.abort(); // the relay's stream ends with this one, however it ended
         }
         return res.end();
+      }
+      // every other answer that may name an agent the page takes (a write's answer, the listing, an
+      // error's too): its agents through forPage (R5-KEYS-01)
+      if ((!['GET', 'HEAD'].includes(req.method) || url.pathname === '/api/agents' || url.pathname === '/api/info') && /^application\/json\b/i.test(out['content-type'] || '')) {
+        let j;
+        try {
+          j = await jsonUpTo(r);
+        } catch {
+          return sendJson(res, 502, { error: "The Sphere's answer wasn't JSON it said it was.", code: 'proxy' });
+        }
+        return sendJson(res, r.status, forPage(j));
       }
       // one type, exactly, and at most a charset: "application/json, text/html" is no JSON
       if (!PROXY_TYPE.test(out['content-type'] || '') && !url.pathname.startsWith('/api/files/')) out['content-type'] = 'application/octet-stream';
@@ -2915,6 +2953,23 @@ async function auditVerify(file) {
     if (c.fail) fail(c.fail.kind ?? 'content', c.fail.message, c.fail.seq);
   }
 
+  // online: each member's keys, as the relay lists them now, are the ones its last join or keys event
+  // recorded (R5-KEYS-04): keys put in the store by hand, with no event, fail. A member that published
+  // keys while this ran is looked for in the log read on from where it ended
+  if (!res.failure && relay) {
+    const events = items.map((x) => x.e);
+    const { agents } = await relay.api.get('/api/agents');
+    let kf = auditKeyRecords(events, agents);
+    if (kf) {
+      const more = [];
+      for await (const page of auditPages(relay.api, check.to ?? 0)) for (const e of page.events) more.push({ e });
+      const on = auditCheck(more, k, check.last ? { after: check.last } : { full: true });
+      kf = on.ok ? auditKeyRecords([...events, ...more.map((x) => x.e)], agents) : on.fail;
+    }
+    res.keys = { members: (agents || []).filter((a) => validAgent(a) && KEY_HASH.test(String(a.keyHash))).length };
+    if (kf) fail(kf.kind ?? 'keys', kf.message, kf.seq ?? null);
+  }
+
   res.verified = !res.failure;
   // online, and it passed: keep the head, so the next check knows the log still holds it
   if (res.verified && relay && res.head) {
@@ -2923,6 +2978,27 @@ async function auditVerify(file) {
   }
   auditReport(res, relay);
   process.exit(res.verified ? 0 : 1);
+}
+
+// Each listed member's key hash against the content of its last join or keys event (the hash of
+// the key record it published): null when every one matches, else the first that doesn't, as a failure
+function auditKeyRecords(events, agents) {
+  const last = new Map(); // member id -> its last join or keys event that carries a key hash
+  for (const e of events) if (AUDIT_KEYED.includes(e.type) && e.actor && typeof e.content === 'string') last.set(e.actor, e);
+  for (const a of agents || []) {
+    if (!validAgent(a) || !KEY_HASH.test(String(a.keyHash))) continue;
+    const e = last.get(a.id);
+    if (e?.content === a.keyHash) continue;
+    const who = `@${slug(a.name) || '?'}`;
+    return {
+      kind: 'keys',
+      seq: e?.seq ?? null,
+      message: e
+        ? `The relay lists ${who}'s keys as ${fingerprint(a.keyHash)}, but the last keys ${who} published (#${auditN(e.seq)}, ${auditWhen(e.ts)}) are ${fingerprint(e.content)}: they were changed in the store, not published by ${who}.`
+        : `The relay lists keys for ${who} (${fingerprint(a.keyHash)}) that no join or keys event records: they were put in the store, not published by ${who}.`,
+    };
+  }
+  return null;
 }
 
 // an older export, for --since: its last whole event
@@ -3036,7 +3112,7 @@ function auditReport(res, relay) {
     if (res.head) lines.push(`  Head #${auditN(res.head.seq)} · ${auditShort(res.head.hash)}${relay ? ", the relay's head too" : ''}`);
   } else {
     lines.push(`${red('✗')} ${res.failure.message}`);
-    if (['content', 'head', 'kept-head', 'since'].includes(res.failure.kind)) {
+    if (['content', 'head', 'kept-head', 'since', 'keys'].includes(res.failure.kind)) {
       if (res.events) lines.push(`  The chain itself checks: #${auditN(res.from)} to #${auditN(res.to)}.`);
     } else if (res.events) lines.push(`  #${auditN(res.from)} to #${auditN(res.to)} check.`);
     if (relay?.says && res.failure.kind !== 'redacted') lines.push("  The relay says its chain is verified: that's its own word, and this check, on your machine, says otherwise.");
@@ -3051,6 +3127,7 @@ function auditReport(res, relay) {
     else parts.push(`${auditN(m.hidden)} in channels ${relay.who} isn't in`, `${auditN(m.notHeld)} older ones not held any more, or in such channels (an admin's Oby sees every channel)`);
     lines.push(`  Messages: ${parts.join('; ')}.`);
   }
+  if (res.verified && res.keys) lines.push(`  Keys: each of the ${auditN(res.keys.members)} members listed with keys is listed with the keys its last join or keys event recorded.`);
   if (res.since?.held) lines.push(`  Since ${printable(rel(res.since.file))}: ${res.since.links ? `this log links on to its last event, #${auditN(res.since.seq)}` : `the log still holds its last event, #${auditN(res.since.seq)}, unchanged`}.`);
   if (res.keptHead?.held) lines.push(`  Since the last check (${auditWhen(res.keptHead.at)}): the log still holds #${auditN(res.keptHead.seq)}, unchanged.`);
   if (res.kept) lines.push(`  Kept #${auditN(res.kept.seq)} in ${printable(res.kept.file)}: the next check makes sure the log still holds it.`);
@@ -6114,6 +6191,11 @@ async function toolPost(api, p, a) {
 // what the asker may not see into a marker (askerView). For an agent, one JSON object per message,
 // so a message's words can't pass for another message or for the end of the block; for a person
 // (`rep.mjs read`), a line per message, and any further line of its words marked "  > ".
+// a command an AI session's shell runs, not a person at a terminal: Claude Code's Bash sets CLAUDECODE,
+// Cursor's agent CURSOR_AGENT, Codex's sandbox CODEX_SANDBOX (what's only for a person, such as the
+// note to compare a member's new fingerprint, isn't used up there)
+const AI_SHELL_VARS = ['CLAUDECODE', 'CURSOR_AGENT', 'CODEX_SANDBOX'];
+const aiShell = () => AI_SHELL_VARS.some((k) => !!process.env[k] && process.env[k] !== '0');
 async function toolRead(api, p, a, { hidden = null, shut = null, person = false, reach = null } = {}) {
   const channel = slug(a.channel || process.env.SPHERE_CHANNEL || 'general') || 'general';
   const no = shut && (await shut(api, channel));
@@ -6128,7 +6210,7 @@ async function toolRead(api, p, a, { hidden = null, shut = null, person = false,
   const rows = list.map((m) => {
     const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(m.ts)) ? String(m.ts).slice(11, 16) : '?';
     if (!validMessage(m)) return { at, id: m.id, from: name(m.from), deleted: true };
-    const v = messageView(p, m, amap, opts);
+    const v = messageView(p, m, amap, { ...opts, person: person && !aiShell() });
     const marker = hidden?.(m, v.o, amap.get(m.from)) ?? reach?.(v) ?? null;
     const words = marker ?? (!v.open ? (v.o.why ? `[sealed, not opened: ${v.o.why}]` : `[sealed for ${v.readers.map(name).join(', ')}: not for you]`) : v.text + markWords(v).map((w) => ` [⚠ ${w}]`).join(''));
     const files = !marker ? v.files.filter((f) => ID.f.test(String(f.id))) : [];
@@ -9297,9 +9379,12 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
 //   from      who wrote it (senderView), by the handle and owner's name first seen for its id; null:
 //             the relay's own (a system message)
 //   marks     what must be said beside its words, in VIEW_MARKS's order (markWords says them)
-//   newKeys   the fingerprint of its sender's pinned keys, on the first message from that sender whose
-//             view showed them (sealed, verified: after the cut every peer is pinned afresh, #277),
-//             so its owner compares it with theirs; null on any other
+//   newKeys   the fingerprint of its sender's pinned keys, on the first message from that sender a
+//             person's view showed (sealed, verified: after the cut every peer is pinned afresh, #277),
+//             so its owner compares it with theirs; null on any other. opts.person: this view is a
+//             person's (the console's page, `read` in a person's terminal), and may be that first
+//             one; any other (an AI session's read, search, notifications) shows the note only on the
+//             message a person's view showed it on, and never uses it up (R5-KEYS-03)
 //   answering what an answering session wrote (#206: an answer its Oby gave, or an ask it sent while
 //             answering): whose ask it answered, { id, by, hop }, from its meta.answering (a sealed
 //             one's from inside, signed), by: that asker's senderView (null when it names none);
@@ -9315,7 +9400,7 @@ const VIEW_MARKS = {
 };
 // opts.pinned: sealPinned(p), read once for a list; opts.opened: what open() gave already (search
 // keeps it); opts.senders: a Map that keeps each sender's view for a list (senderView reads the pins)
-function messageView(p, m, agents, { pinned = sealPinned(p), opened = null, senders = null } = {}) {
+function messageView(p, m, agents, { pinned = sealPinned(p), opened = null, senders = null, person = false } = {}) {
   const amap = agents instanceof Map ? agents : new Map((agents || []).filter(validAgent).map((a) => [a.id, a]));
   const o = opened || getSec(p).open(m, amap);
   const open = !!o.readable;
@@ -9340,7 +9425,7 @@ function messageView(p, m, agents, { pinned = sealPinned(p), opened = null, send
     return senders ? senders.get(id) : senderView(p, id, amap);
   };
   if (m.from) v.from = sender(m.from);
-  if (v.sealed && open && v.verified === true && v.from && !v.from.you && !v.from.unsure) v.newKeys = getSec(p).newKeys(m.from, m.id) || null;
+  if (v.sealed && open && v.verified === true && v.from && !v.from.you && !v.from.unsure) v.newKeys = getSec(p).newKeys(m.from, m.id, { claim: person }) || null;
   v.marks = viewMarks(p, v, pinned);
   if (open && v.verified !== false && (v.meta.answeredBy === 'agent' || (Number.isInteger(m.depth) && m.depth > 0))) {
     const a = isMap(v.meta.answering) ? v.meta.answering : {};
@@ -10506,7 +10591,7 @@ function getSec(p) {
           changedWarning(agent, `are listed as ${cleanLine(suite, 60)}, a suite ranked below the ${pinKeys(pin).suite} you pinned for it`);
           return { ok: false, why: 'changed', keys: pin };
         }
-        if (!pqListed(agent)) return { ok: false, why: pinned ? 'the Sphere lists it without the post-quantum keys you pinned for it' : 'it has published no post-quantum keys (its representative is an older rep.mjs)' };
+        if (!pqListed(agent)) return { ok: false, why: pinned ? 'the Sphere lists it without the post-quantum keys you pinned for it' : KEY_HASH.test(String(agent.keyHash)) && !agent.keys ? "its keys couldn't be read from the Sphere" : 'it has published no post-quantum keys (its representative is an older rep.mjs)' };
         const keys = { suite, kem: agent.keys.kem, sig: agent.keys.sig };
         // keys that don't parse are refused like changed ones: never pinned, never sealed to, nothing
         // they sign taken (a pin a relay got in before this check is no better)
@@ -10560,30 +10645,44 @@ function getSec(p) {
       if (want.length) out = out.map((a) => known(a, peers));
       return out;
     },
-    // where an agent's listed keys stand with this profile (#277): { state, fp, listed? }. state:
-    // 'yours'; 'pinned' (the listed hash is the pinned one); 'changed' (it isn't, or the relay's keys
-    // didn't match it: fp is the pinned fingerprint, listed the listed one); 'unpinned' (listed, not
-    // pinned yet: pinned when this Oby first seals to it or opens its message); 'none' (no keys listed)
+    // where an agent's listed keys stand with this profile (#277): { state, fp, pinnedAt? }. A
+    // fingerprint is only ever given for keys this Oby pinned (or its own): what the owner compares is
+    // what's sealed to (R5-KEYS-02). state: 'yours' (the listing names your keys); 'pinned' (it names
+    // the pinned ones); 'changed' (a pin, and the listing names other keys or none, or the relay's
+    // keys didn't match it: fp is the pinned fingerprint); 'unpinned' (listed, not pinned yet: pinned
+    // when this Oby first seals to it, opens its message, or shows its fingerprint, fp null);
+    // 'refused' (not pinned, and the relay's keys didn't match what it lists, fp null); 'none'
     keysView(agent) {
       const h = typeof agent?.keyHash === 'string' && KEY_HASH.test(agent.keyHash) ? agent.keyHash : null;
-      if (agent?.id === p.agent.id) return h === ownHash ? { state: 'yours', fp: fingerprint(ownHash) } : { state: 'changed', fp: fingerprint(ownHash), ...(h ? { listed: fingerprint(h) } : {}) };
+      if (agent?.id === p.agent.id) return { state: h === ownHash ? 'yours' : 'changed', fp: fingerprint(ownHash) };
       const peers = peersNow();
       const pin = ID.a.test(String(agent?.id)) && Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
       const ph = pinHash(pin);
       if (ph && h === ph && refused.get(agent.id)?.hash !== h) return { state: 'pinned', fp: fingerprint(ph), pinnedAt: typeof pin.pinnedAt === 'string' ? pin.pinnedAt : null };
-      if (ph) return { state: 'changed', fp: fingerprint(ph), ...(h ? { listed: fingerprint(h) } : {}) };
-      return h ? { state: refused.get(agent.id)?.hash === h ? 'changed' : 'unpinned', fp: fingerprint(h) } : { state: 'none', fp: null };
+      if (ph) return { state: 'changed', fp: fingerprint(ph) };
+      return { state: !h ? 'none' : refused.get(agent.id)?.hash === h ? 'refused' : 'unpinned', fp: null };
     },
-    // VIEW_MARKS.newKeys: the first message whose view shows an agent's pinned keys (its id: pin.noted,
-    // kept), and so says to compare their fingerprint; the fingerprint, or nothing (false, null) for
-    // any other message
-    newKeys(id, msgId) {
+    // an agent's keys pinned now, on first sight, to show their fingerprint (fingerprints, the
+    // console's Pin now): the checks sealing to it makes first (the handle and owner first seen for its
+    // id, then its keys: trust). { ok, why } (ok: pinned now, or already)
+    pinToShow(agent) {
+      const w = sec.identity(agent);
+      if (!w.ok) return { ok: false, why: w.why };
+      const t = sec.trust(agent);
+      return t.ok ? { ok: true } : { ok: false, why: t.why === 'changed' ? 'its keys changed since you first saw them' : t.why };
+    },
+    // VIEW_MARKS.newKeys: the first message a person's view shows of an agent's since its keys were
+    // pinned (its id: pin.noted, kept), and so says to compare their fingerprint; the fingerprint, or
+    // nothing (false, null) for any other message. claim: this view is a person's, and may be that
+    // first one; without it, only the message noted already says it
+    newKeys(id, msgId, { claim = false } = {}) {
       if (!ID.a.test(String(id)) || !ID.m.test(String(msgId))) return null;
       const look = (peers, write) => {
         const pin = Object.hasOwn(peers, id) ? peers[id] : null;
         const h = pinHash(pin);
         if (!h) return false;
         if (pin.noted && typeof pin.noted === 'object') return pin.noted.ref === msgId && fingerprint(h);
+        if (!claim) return false;
         if (!write) return null;
         peers[id] = { ...pin, noted: { ref: msgId, at: new Date().toISOString() } };
         writePeers(peers);

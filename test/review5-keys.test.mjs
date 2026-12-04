@@ -182,7 +182,9 @@ describe('review 5, keys: a hostile relay against pins, the directory and finger
     // the relay honest while erin's owner checks: bob is listed under his own keys, not pinned yet
     const j = JSON.parse((await s.rep(['fingerprints', '--json', '--profile', 'erin'])).out);
     const row = j.members.find((m) => m.handle === 'bob');
-    assert.equal(row.state, 'unpinned');
+    // the coordinator's decision: a fingerprint is shown only for keys this Oby pinned, so showing
+    // bob's pins them now (or, where it can't, offers none)
+    assert.ok((row.state === 'pinned' && row.pinnedNow === true) || (row.state === 'unpinned' && row.fingerprint === null), JSON.stringify(row));
     // erin's owner reads this to Bob Test over a call, and it matches what Bob reads out
     const offered = row.fingerprint;
     // then, at erin's first seal to bob, the relay hands out mallory's keys as bob's
@@ -201,8 +203,9 @@ describe('review 5, keys: a hostile relay against pins, the directory and finger
     // carol's Claude reads the channel through the plugin's tool: the first view of dave's keys
     await s.mcpTool('carol', 'sphere_read', { channel: 'r5note' });
     const ref = peers('carol')[s.ids.dave]?.noted?.ref;
-    assert.ok(ref, `the note was used: ${JSON.stringify(peers('carol')[s.ids.dave] || null).slice(0, 200)}`);
-    // the relay serves that message no more; dave writes again
+    // the fix: an AI session's read leaves the note for a person (on int/b3-final it used it up here)
+    assert.equal(ref, undefined, `the note was used: ${JSON.stringify(peers('carol')[s.ids.dave] || null).slice(0, 200)}`);
+    // the relay serves that message no more (none, now); dave writes again
     s.h.json = (url, j, req) => (s.isFrom(req, 'carol') && Array.isArray(j?.messages) ? { ...j, messages: j.messages.filter((m) => m.id !== ref) } : undefined);
     assert.equal((await s.rep(['post', 'R5-NOTE-2 from dave', '--channel', 'r5note', '--profile', 'dave'])).code, 0);
     const read = await s.rep(['read', 'r5note', '--profile', 'carol']);

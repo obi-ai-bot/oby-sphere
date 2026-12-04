@@ -142,6 +142,10 @@ export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', '
     OBYSPHERE_CHROME: '0',
     CLAUDE_CONFIG_DIR: cfg,
     PATH: `${path.dirname(fake.claude)}${path.delimiter}${process.env.PATH}`,
+    // a person's terminal, even when the tests run in an AI session's shell (rep.mjs aiShell)
+    CLAUDECODE: '',
+    CURSOR_AGENT: '',
+    CODEX_SANDBOX: '',
     ...extra,
   });
   const rep = (args, extra = {}) =>
