@@ -209,6 +209,105 @@ test("#274 4: a word that starts with a host (scp $host:src/x) names a remote's 
   for (const command of ['scp $f host:', 'cd ~ && cat $x:s/@/.//alice/profile.json', 'x=~/@obysphere; cat $x:s/@/.//alice/profile.json']) assert.ok(guardDenies(h, command, { cwd: h }), `the guard let through ${command}`);
 });
 
+// ripgrep, where it is here: on PATH or as Cursor ships it
+const RG = [spawnSync('sh', ['-c', 'command -v rg'], { encoding: 'utf8' }).stdout.trim(), '/Applications/Cursor.app/Contents/Resources/app/node_modules/@cursor/ripgrep-darwin-arm64/bin/rg'].find((p) => p && fs.existsSync(p));
+
+test("#274 5: Claude Code's Glob and Grep tools match dot folders (ripgrep --hidden), and their globs are judged so", { skip: POSIX }, () => {
+  const h = home();
+  const globs = [
+    ['Glob', { pattern: '*/alice/*', path: h }],
+    ['Glob', { pattern: '*.json', path: h }],
+    ['Glob', { pattern: '**/*.json', path: h }],
+    ['Glob', { pattern: `${h}/*/*/profile.json` }],
+    ['Grep', { pattern: 'tok_', path: h, glob: '*.json' }],
+    ['Grep', { pattern: 'tok_', path: h, glob: '*.md *.json' }],
+    ['Grep', { pattern: 'tok_', path: h, glob: '*.md,*.json' }],
+    ['Grep', { pattern: 'tok_', path: h, glob: '*/{alice,bob}/*' }],
+  ];
+  for (const [tool, input] of globs) {
+    if (RG) {
+      // as Claude Code runs ripgrep for that tool
+      const g = String(input.glob ?? input.pattern).split(/\s+/).flatMap((x) => (x.includes('{') ? [x] : x.split(','))).filter(Boolean);
+      const args = tool === 'Glob' ? ['--files', '--glob', path.isAbsolute(input.pattern) ? path.relative(h, input.pattern) : input.pattern, '--no-ignore', '--hidden'] : ['--hidden', '-l', ...g.flatMap((x) => ['--glob', x]), input.pattern, '.'];
+      const out = spawnSync(RG, [...args, '--no-config'], { cwd: h, encoding: 'utf8' }).stdout;
+      assert.match(out, /\.obysphere\/alice\/profile\.json/, `ripgrep reaches the profile for ${tool} ${JSON.stringify(input)}`);
+    }
+    assert.ok(guardOn(h, tool, input).denied, `the guard let through ${tool} ${JSON.stringify(input)}`);
+  }
+  const allowed = [
+    ['Glob', { pattern: '**/notes.md', path: h }],
+    ['Glob', { pattern: '**/*.md', path: h }],
+    ['Glob', { pattern: 'src/**/*.json' }],
+    ['Glob', { pattern: '*.json' }],
+    ['Grep', { pattern: 'x', glob: '*.json' }],
+    ['Grep', { pattern: 'x', path: h, glob: '*.md' }],
+    ['Grep', { pattern: 'x', path: h, glob: '!*.json' }],
+  ];
+  for (const [tool, input] of allowed) assert.ok(!guardOn(h, tool, input).denied, `the guard refused ${tool} ${JSON.stringify(input)}`);
+});
+
+// rep.mjs's section that tells whether other users may write a folder, made from its text, run as
+// on Linux with a fake getfacl (and ls) first on PATH
+const ACL = /^\/\/ a folder other users may write:[\s\S]*?^(?=function githubRepoOfUrl)/m;
+function aclOnLinux(bin) {
+  const src = fs.readFileSync(path.join(ROOT, 'rep.mjs'), 'utf8').match(ACL)?.[0];
+  assert.ok(src, 'rep.mjs has the section');
+  const linux = { platform: 'linux', getuid: () => process.getuid(), getgid: () => process.getgid() };
+  const spawn = (cmd, args, opts) => spawnSync(cmd, args, { ...opts, env: { PATH: bin } });
+  return new Function('fs', 'os', 'spawnSync', 'process', `${src}\nreturn othersMayWrite;`)(fs, os, spawn, linux);
+}
+
+test("#274 5: Linux's access control lists, read with getfacl (or ls): another user's or a group's write counts, a default entry or the owner's doesn't", { skip: POSIX }, () => {
+  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'guard5-acl-')));
+  temps.push(t);
+  const bin = path.join(t, 'bin');
+  fs.mkdirSync(bin);
+  const log = path.join(t, 'calls.log');
+  const fake = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho "${name} $*" >> '${log}'\n${body}\n`, { mode: 0o755 });
+  const me = os.userInfo().username;
+  const base = 'user::rwx\ngroup::rwx\nother::r-x\n';
+  let n = 0;
+  // a folder of the person's, group-writable by their own group (mask rwx), with getfacl's answer
+  const folder = (mode = 0o775) => {
+    const d = path.join(t, `f${n++}`);
+    fs.mkdirSync(d);
+    fs.chownSync(d, process.getuid(), process.getgid()); // a new folder takes its parent's group on macOS
+    fs.chmodSync(d, mode);
+    return d;
+  };
+  const ask = (facl, { mode, status = 0 } = {}) => {
+    fake('getfacl', `printf '%s' '${facl}'\nexit ${status}`);
+    return aclOnLinux(bin)(folder(mode));
+  };
+  assert.equal(ask(`${base}user:bob:rwx\nmask::rwx\n`), true, 'another user allowed to write');
+  assert.equal(ask(`${base}group:devs:rwx\t#effective:rwx\nmask::rwx\n`), true, 'a named group allowed to write');
+  assert.equal(ask(`${base}user:bob:-w-\nmask::rwx\n`), true, 'write without read');
+  assert.equal(ask(base), false, 'no entry beyond the mode bits');
+  assert.equal(ask(`${base}user:${me}:rwx\nmask::rwx\n`), false, "the person's own entry");
+  assert.equal(ask(`${base}user:bob:r-x\nmask::rwx\n`), false, 'another user allowed to read only');
+  assert.equal(ask(`${base}default:user:bob:rwx\ndefault:mask::rwx\n`), false, 'a default entry, for what is made inside later');
+  assert.equal(ask(`${base}user:bob:rwx\n`, { status: 1 }), true, "getfacl fails: it can't be told, so it may");
+  // the group bits are the list's mask: without write there, no entry grants it, and getfacl isn't run
+  fs.rmSync(log, { force: true });
+  assert.equal(ask(`${base}user:bob:rwx\n`, { mode: 0o755 }), false, 'a mask without write');
+  assert.ok(!fs.existsSync(log), 'getfacl is not run when the mask grants no write');
+  // no getfacl: ls's + says a list is there
+  fs.rmSync(path.join(bin, 'getfacl'));
+  fake('ls', 'echo "drwxrwxr-x+ 2 alice alice 64 Dec  4 10:00 x"');
+  assert.equal(aclOnLinux(bin)(folder()), true, "no getfacl, and ls shows a list");
+  fake('ls', 'echo "drwxrwxr-x  2 alice alice 64 Dec  4 10:00 x"');
+  assert.equal(aclOnLinux(bin)(folder()), false, 'no getfacl, and ls shows none');
+  fs.rmSync(path.join(bin, 'ls'));
+  assert.equal(aclOnLinux(bin)(folder()), true, 'neither: it may');
+  // a group other than the person's own may write: by the mode bits, before any list
+  const other = process.getgroups().find((g) => g !== process.getgid());
+  if (other !== undefined) {
+    const d = folder();
+    fs.chownSync(d, process.getuid(), other);
+    assert.equal(aclOnLinux(bin)(d), true, "another group's write");
+  }
+});
+
 test('the new readings are made in time however long the command (the hook lets a call through after 3 s)', { skip: POSIX }, () => {
   const h = home();
   const big = 256 * 1024;

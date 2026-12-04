@@ -38,13 +38,16 @@
 // search's pattern (grep ".obysphere") or an option's value, by the search's options (grep -A 3
 // '.obysphere'), and a variable the command doesn't set (one a hook's environment file exports)
 // refused in a word of a command that reads or changes files, unless the shell sets it or the
-// guard knows its value (HOME, PWD, TMPDIR).
+// guard knows its value (HOME, PWD, TMPDIR). Glob's pattern and Grep's globs are read as ripgrep
+// reads them for Claude Code (dot folders too, a glob without a / at any depth), against the
+// files in each profiles folder.
 //
 // The reason it gives tells Claude to ask you. It's a guard, not the lock: your console asks for
 // you as well. It can't follow what's assembled while a command runs (a name built by a program or
 // another language, a script file, base64 piped to a shell, a variable carried by read, a pipe
 // or xargs, one a program it doesn't list reads, or a hook's environment file changing one it
-// knows), a search of the whole home folder that names none of a profile's files, nor a console
+// knows), a search of the whole home folder that names none of a profile's files (Grep with no
+// glob, grep -r: ripgrep and grep read dot folders too), nor a console
 // on a port outside 4840-4899 reached without its secret's header. It's small and quick, and on
 // an error of its own it lets the call through, so it never stops a session. It reads only the
 // variables it names, and runs nothing.
@@ -1412,21 +1415,122 @@ export function judge(input) {
     if (typeof file === 'string' && UP.test(slash(file)) && closed(asWritten(cwd, slash(tilde(file))))) return FILES_WHY;
     if (/^console-auth\.json$/i.test(path.basename(root))) return FILES_WHY;
   }
-  // a glob (Glob's pattern, Grep's file filter): a profiles folder it could name, or a profile's
-  // files by name from a folder above one
+  // a glob (Glob's pattern, Grep's file filter, which Claude Code splits at spaces, and at commas
+  // outside braces; one that only leaves files out names none): a profiles folder it could name, a
+  // profile's files by name from a folder above one, or a profile's file it matches as ripgrep does
   const pattern = tool === 'Glob' ? t.pattern : tool === 'Grep' ? t.glob : null;
   if (typeof pattern === 'string' && pattern) {
-    const forms = braces(pattern.slice(0, MAX_IN));
-    if (!forms) return FILES_WHY;
-    for (const form of forms) {
-      const full = slash(path.resolve(root, tilde(form)));
-      const rest = writtenInProfiles(full, full);
-      if ((rest !== null && !OPEN.test(rest)) || closed(full)) return FILES_WHY;
-      const base = full.split('/').at(-1);
-      if (/^console-auth\.json$/i.test(base) || (KEPT.test(base) && above(root))) return FILES_WHY;
+    const p = pattern.slice(0, MAX_IN);
+    const globs = tool === 'Glob' ? [p] : p.split(/\s+/).flatMap((g) => (g.includes('{') && g.includes('}') ? [g] : g.split(','))).filter((g) => g && !g.startsWith('!'));
+    let n = 0;
+    for (const glob of globs) {
+      const forms = braces(glob);
+      if (!forms || (n += forms.length) > 256) return FILES_WHY; // more than it reads in time
+      for (const form of forms) {
+        const full = slash(path.resolve(root, tilde(form)));
+        const rest = writtenInProfiles(full, full);
+        if ((rest !== null && !OPEN.test(rest)) || closed(full)) return FILES_WHY;
+        const base = full.split('/').at(-1);
+        if (/^console-auth\.json$/i.test(base) || (KEPT.test(base) && above(root))) return FILES_WHY;
+        if (ripgrepReaches(root, form)) return FILES_WHY;
+      }
     }
   }
   return null;
+}
+
+// ===== Claude Code's Glob and Grep (#274)
+// Both run ripgrep with --hidden (read from Claude Code's bundle): a glob's * matches a dot folder,
+// a glob without a / matches a name at any depth, one with a / is read from the folder searched,
+// and an absolute one from its folder before the first glob character. Links aren't followed.
+// So a glob reaches a profile's file when it matches one of the files in a profiles folder under
+// the folder searched, as they are on the disk
+
+// the profiles folders (OBYSPHERE_HOME's, and each ~/.obysphere* by name), each [the folder as the
+// disk has it, the paths of its files inside it, an instrument's left out (null past 4,096 names:
+// any)]
+let profileFiles;
+function profilesFiles() {
+  if (profileFiles) return profileFiles;
+  let names = [];
+  try {
+    names = fs.readdirSync(HOME).filter((x) => /^\.obysphere/i.test(x));
+  } catch {}
+  const dirs = new Set([PROFILES && path.resolve(PROFILES), ...names.map((x) => path.join(HOME, x))].filter(Boolean).map(canon));
+  let read = 0;
+  profileFiles = [...dirs].map((dir) => {
+    const files = [];
+    const todo = [''];
+    for (let k = 0; k < todo.length; k++) {
+      let es = [];
+      try {
+        es = fs.readdirSync(todo[k] ? `${dir}/${todo[k]}` : dir, { withFileTypes: true });
+      } catch {}
+      if ((read += es.length) > 4096) return [dir, null];
+      for (const e of es) {
+        const inner = todo[k] ? `${todo[k]}/${e.name}` : e.name;
+        if (e.isDirectory()) todo.push(inner);
+        else if (!OPEN.test(inner)) files.push(inner);
+      }
+    }
+    return [dir, files];
+  });
+  return profileFiles;
+}
+// a glob as ripgrep reads it, as a regex over a path from the folder searched
+function ripRe(g) {
+  const anchored = g.replace(/\/+$/, '').includes('/');
+  const s = g.replace(/^\/+/, '');
+  let re = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '*' && s[i + 1] === '*') {
+      let j = i;
+      while (s[j] === '*') j++;
+      if ((i === 0 || s[i - 1] === '/') && (j === s.length || s[j] === '/')) {
+        re += j === s.length ? '.*' : '(?:.*/)?';
+        i = j === s.length ? j - 1 : j;
+      } else {
+        re += '[^/]*';
+        i = j - 1;
+      }
+    } else if (c === '*') re += '[^/]*';
+    else if (c === '?') re += '[^/]';
+    else if (c === '[' && bracketEnd(s, i).end > 0) {
+      const { end, named } = bracketEnd(s, i);
+      re += named ? '[^/]' : `[${s.slice(i + 1, end).replace(/^[!^]/, '\0').replace(/[\\\]\[^]/g, '\\$&').replace('\0', '^')}]`;
+      i = end;
+    } else if (c === '\\' && i + 1 < s.length) re += esc(s[++i]);
+    else re += esc(c);
+  }
+  try {
+    return new RegExp(`^${anchored ? '' : '(?:.*/)?'}${re}$`, FOLD ? 'iu' : 'u');
+  } catch {
+    return /^/; // a form it can't read: it could be anything
+  }
+}
+// whether Glob or Grep with this glob, from the folder searched, lists or reads a profile's file
+function ripgrepReaches(root, glob) {
+  let from = root;
+  let g = slash(tilde(glob));
+  if (path.isAbsolute(g)) {
+    const k = g.search(/[*?[{]/);
+    if (k < 0) return false; // a path: judged as one
+    const cut = g.lastIndexOf('/', k);
+    from = g.slice(0, cut) || '/';
+    g = g.slice(cut + 1);
+  }
+  const r = fold(slash(canon(path.resolve(from)))).replace(/\/+$/, '');
+  let re;
+  for (const [dir, files] of profilesFiles()) {
+    const d = fold(slash(dir));
+    if (!d.startsWith(`${r}/`)) continue;
+    if (!files) return true;
+    re ??= ripRe(g);
+    const prefix = slash(dir).slice(r.length + 1);
+    if (files.some((f) => re.test(`${prefix}/${f}`))) return true;
+  }
+  return false;
 }
 
 // run as the hook (not imported by a test): the call on stdin, a refusal on stdout, or nothing
