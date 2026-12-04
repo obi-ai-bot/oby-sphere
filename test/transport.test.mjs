@@ -11,6 +11,7 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +30,7 @@ const CLASSICAL_WARNING = /classical key exchange \(X25519\)/g;
 
 describe('the key exchange of the connection to a Sphere (#279)', () => {
   const procs = new Set();
-  let T, R, front, ca, home, env;
+  let T, R, front, ca, home, env, pair;
   const run = (bin, args, extra = {}) =>
     new Promise((resolve) => {
       const p = spawn(process.execPath, [bin, ...args], { env: { ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -54,7 +55,8 @@ describe('the key exchange of the connection to a Sphere (#279)', () => {
 
   before(async () => {
     T = tempDir('transport');
-    const { key, cert } = selfSigned();
+    pair = selfSigned();
+    const { key, cert } = pair;
     ca = caFile(T.dir, cert);
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'data') }, { tmp: T.dir, procs });
     front = await tlsFront({ target: R.port, key, cert, ecdhCurve: 'X25519' });
@@ -260,6 +262,41 @@ describe('the key exchange of the connection to a Sphere (#279)', () => {
     r = await rep(['settings', '--profile', 'alice', '--json']);
     assert.equal(JSON.parse(r.stdout).connection, undefined, 'left out when off, so an older rep.mjs still reads the file');
     setSettings({});
+  });
+
+  test("required, the read of members' keys by their hash (#276) is refused on a classical connection too, and never sent", async () => {
+    // bob, whose keys alice hasn't pinned or read: her listing names them by hash, and she reads them
+    const b = await rep(['join', `${R.base}/#key=${KEY}`, '--name', 'bob', '--owner', 'Bob Test', '--cwd', path.join(T.dir, 'work')]);
+    assert.equal(b.code, 0, b.out);
+    // between the front and the relay: what reaches the Sphere, and the requirement turned on as the
+    // listing is answered, so the read of keys that follows it is the first request it's checked for
+    const seen = [];
+    const hop = http.createServer((req, res) => {
+      seen.push(req.url);
+      const up = http.request({ host: '127.0.0.1', port: R.port, method: req.method, path: req.url, headers: req.headers }, (r) => {
+        if (req.url === '/api/agents') setSettings({ connection: { requireHybrid: true } });
+        res.writeHead(r.statusCode, r.headers);
+        r.pipe(res);
+      });
+      req.pipe(up);
+    });
+    await new Promise((r) => hop.listen(0, '127.0.0.1', r));
+    const via = await tlsFront({ target: hop.address().port, ...pair, ecdhCurve: 'X25519' });
+    const dir = path.join(home, 'alice');
+    const p = JSON.parse(fs.readFileSync(path.join(dir, 'profile.json'), 'utf8'));
+    fs.writeFileSync(path.join(dir, 'profile.json'), JSON.stringify({ ...p, sphere: `https://localhost:${via.port}` }), { mode: 0o600 });
+    try {
+      setSettings({});
+      const r = await rep(['fingerprints', '--profile', 'alice']);
+      assert.ok(seen.includes('/api/agents'), `the listing was read: ${JSON.stringify(seen)} ${r.out}`);
+      assert.deepEqual(seen.filter((u) => u.startsWith('/api/agents/') && u.includes('keys')), [], `no read of keys reached the Sphere: ${r.out}`);
+      assert.match(r.out, /couldn't read members' keys from the Sphere: The connection to the Sphere at [^\n]* uses a classical key exchange \(X25519\), and this profile's settings \(connection\.requireHybrid\) require a post-quantum one: nothing was sent/);
+    } finally {
+      fs.writeFileSync(path.join(dir, 'profile.json'), JSON.stringify(p), { mode: 0o600 });
+      setSettings({});
+      await via.close();
+      await new Promise((r) => hop.close(r));
+    }
   });
 
   test('a Sphere on this machine over http:// is never refused or warned about', async () => {
