@@ -15379,7 +15379,9 @@ async function stream(p, role, { onEvent, onOpen, onDown }) {
   for (let tries = 0; ; tries++) {
     try {
       await transportGate(p, { fresh: tries > 0 }); // read again at each reconnect (#279)
-      const res = await fetch(`${relayBase(p.sphere)}/api/stream?role=${role}`, { headers: { authorization: `Bearer ${p.token}`, accept: 'text/event-stream' }, redirect: 'error' });
+      const res = await fetch(`${relayBase(p.sphere)}/api/stream?role=${role}`, { headers: { authorization: `Bearer ${p.token}`, accept: 'text/event-stream' }, redirect: 'error', ...(await hybridBound(p)) }).catch((e) => {
+        throw classicalRefused(p, e);
+      });
       // a new token, from token rotate: connect with it (it may land in profile.json a moment after the
       // relay closed this stream, so look once more before giving up)
       if (res.status === 401 && (tokenChanged(p) || (await new Promise((r) => setTimeout(r, 2000)), tokenChanged(p)))) continue;
@@ -15571,10 +15573,67 @@ function transportView(p) {
   return rec ? { group: rec.group || null, hybrid: !!rec.hybrid, required: !!hybridRequired(p) } : null;
 }
 
+// Required, the hybrid is checked on each connection fetch makes, too (#258). The read above is a
+// connection of its own: whoever can choose the group of each connection (someone who has broken
+// the Sphere's TLS authentication, not someone who records it) could show it a hybrid and give
+// fetch a classical one. So each connection fetch opens to the Sphere is made here, by tls.connect
+// as undici makes one, and handed over only once its group is a hybrid: undici's Agent (the one
+// Node's fetch keeps under undici's shared symbol, made on its first request) takes such a
+// connect. A Node that keeps none: the group is read again, uncached, before each request
+let hybridAgent;
+async function hybridDispatcher() {
+  if (hybridAgent !== undefined) return hybridAgent;
+  hybridAgent = null;
+  if (process.env.NODE_USE_ENV_PROXY) return null; // fetch goes through a proxy then: read before each request
+  await fetch('data:,').catch(() => {});
+  const Agent = (globalThis[Symbol.for('undici.globalDispatcher.2')] ?? globalThis[Symbol.for('undici.globalDispatcher.1')])?.constructor;
+  if (typeof Agent !== 'function' || Agent.name !== 'Agent') return null;
+  try {
+    hybridAgent = new Agent({
+      connect(o, cb) {
+        let done = false;
+        const once = (e, s) => !done && ((done = true), cb(e, s));
+        const host = String(o.hostname).replace(/^\[|\]$/g, '');
+        const ip = /^[\d.]+$/.test(host) || host.includes(':');
+        const sock = tls.connect({ host, port: Number(o.port) || 443, ...(ip ? {} : { servername: o.servername || host }), ALPNProtocols: ['http/1.1'] });
+        sock.setTimeout(10e3, () => sock.destroy(new Error('timed out')));
+        sock.once('secureConnect', () => {
+          sock.setTimeout(0);
+          const k = sock.getEphemeralKeyInfo() || {};
+          const name = k.name || (k.type && k.size ? `${k.type}-${k.size}` : null);
+          if (isHybridGroup(name)) return once(null, sock);
+          sock.destroy();
+          once(Object.assign(new Error(`a classical key exchange (${name || 'none given'})`), { code: 'OBY_CLASSICAL', group: name ? cleanLine(String(name), 40) : null }));
+        });
+        sock.once('error', (e) => once(e));
+      },
+    });
+  } catch {
+    hybridAgent = null;
+  }
+  return hybridAgent;
+}
+// fetch's options for a request to p's Sphere: the checked connections when the hybrid is required
+async function hybridBound(p) {
+  if (!hybridRequired(p) || !transportTarget(p.sphere)) return {};
+  const dispatcher = await hybridDispatcher();
+  if (dispatcher) return { dispatcher };
+  await transportGate(p, { fresh: true });
+  return {};
+}
+// a fetch whose connection turned out classical, in the words the read before it uses
+function classicalRefused(p, e) {
+  if (e?.cause?.code !== 'OBY_CLASSICAL') return e;
+  const by = hybridRequired(p);
+  return new Error(`The connection to the Sphere at ${new URL(p.sphere).host} uses a classical key exchange (${e.cause.group || 'none given'}), and ${by} ${by?.startsWith('this') ? 'require' : 'requires'} a post-quantum one: nothing was sent. Whoever runs the Sphere can offer X25519MLKEM768 (docs/DEPLOY.md, "Post-quantum key exchange").`);
+}
+
 // a request to the Sphere at p.sphere, once its key exchange is as required
 async function sphereFetch(p, url, init) {
   await transportGate(p);
-  return fetch(relayBase(p.sphere) + url, init);
+  return fetch(relayBase(p.sphere) + url, { ...init, ...(await hybridBound(p)) }).catch((e) => {
+    throw classicalRefused(p, e);
+  });
 }
 
 // the profile `obysphere profiles use <name>` chose, kept in <profiles>/.default-profile; null

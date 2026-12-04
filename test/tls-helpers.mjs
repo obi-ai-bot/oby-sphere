@@ -79,12 +79,15 @@ export function hybridOffered() {
 
 // a TLS server on 127.0.0.1 that forwards to 127.0.0.1:<target>. handshakes: connections that
 // finished TLS; forwarded: those that sent any bytes on (a probe sends none). use(curve) changes
-// the groups it offers for the next connections; drop() ends every connection open now.
+// the groups it offers for the next connections; drop() ends every connection open now; after, when
+// set, is called after each handshake (to offer the next connection other groups).
 export async function tlsFront({ target, key, cert, ecdhCurve }) {
+  const api = { after: null };
   const open = new Set();
   const stats = { handshakes: 0, forwarded: 0 };
   const server = tls.createServer({ key, cert, ecdhCurve }, (sock) => {
     stats.handshakes++;
+    api.after?.(stats.handshakes);
     open.add(sock);
     let up = null;
     sock.on('data', (d) => {
@@ -107,7 +110,7 @@ export async function tlsFront({ target, key, cert, ecdhCurve }) {
   server.on('tlsClientError', () => {});
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
-  return {
+  Object.assign(api, {
     port,
     stats,
     use: (curve) => server.setSecureContext({ key, cert, ecdhCurve: curve }),
@@ -116,5 +119,6 @@ export async function tlsFront({ target, key, cert, ecdhCurve }) {
       open.forEach((s) => s.destroy());
       return new Promise((r) => server.close(r));
     },
-  };
+  });
+  return api;
 }
