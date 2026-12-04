@@ -7,7 +7,7 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { KEY, ADMIN, relay, call, tempDir, members, listen, until, sleep } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, tempDir, members, listen, until, sleep, stopAll } from './relay-hardening-helpers.mjs';
 
 let T;
 before(() => (T = tempDir('hardening-access')));
@@ -20,7 +20,7 @@ describe('streams and roles', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'roles'), SPHERE_WRITES_PER_MIN: '100000' }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice', 'bob', 'carol']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   test("an admin's open stream stops seeing a private channel once it's no longer an admin", async () => {
     assert.equal((await call(R.base, 'POST', '/api/admin/claim', { token: m.alice.token, admin: ADMIN })).status, 200);
@@ -61,7 +61,7 @@ describe('counters and reads', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'reads') }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice', 'mallory']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   test('only the instruments the relay knows are counted, whatever x-sphere-tool says', async () => {
     for (let i = 0; i < 40; i++) await call(R.base, 'GET', '/api/info', { token: m.mallory.token, headers: { 'x-sphere-tool': `sphere_junk_${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}` } });
@@ -95,7 +95,7 @@ describe('client addresses behind a trusted proxy', () => {
   before(async () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'proxy'), SPHERE_TRUST_PROXY: '1' }, { tmp: T.dir, procs });
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
   const join = (xff) => fetch(R.base + '/api/join', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': xff }, body: JSON.stringify({ key: 'not-the-key-of-this-sphere-at-all', name: 'x' }) });
 
   test('the proxy\'s entry counts, not one the client put before it', async () => {
@@ -134,6 +134,6 @@ test('?__path= chooses the route only on Vercel', async () => {
     const page = await fetch(R.base + '/?__path=' + encodeURIComponent('/api/info'), { headers: { 'x-sphere-key': KEY } });
     assert.match(page.headers.get('content-type'), /text\/html/);
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });

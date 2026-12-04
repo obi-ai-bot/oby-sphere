@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, ADMIN, relay, call, audit, tempDir } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, stopAll } from './relay-hardening-helpers.mjs';
 
 let T;
 before(() => (T = tempDir('hardening-keys')));
@@ -35,7 +35,7 @@ test('on Redis, a rotated join key stays rotated when another instance starts', 
     assert.equal((await call(A.base, 'POST', '/api/join', { key: KEY, body: { name: 'mallory', owner: 'Mallory' } })).status, 401, 'no join with the leaked key');
     assert.equal((await rotations(A.base)).length, 1, 'one rotation, no other key change');
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     await fake.close();
   }
 });
@@ -44,7 +44,7 @@ describe('on the fs store with SPHERE_KEY set', () => {
   const procs = new Set();
   const data = () => path.join(T.dir, 'fs');
   let rotated;
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   test('a rotated join key stays rotated after a restart', async () => {
     let R = await relay({ SPHERE_DATA: data() }, { tmp: T.dir, procs });

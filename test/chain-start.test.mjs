@@ -8,14 +8,14 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { KEY, ADMIN, relay, call, tempDir } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, tempDir, stopAll } from './relay-hardening-helpers.mjs';
 
 const REP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'rep.mjs');
 let T;
 const procs = new Set();
 before(() => (T = tempDir('chain-start')));
-after(() => {
-  [...procs].forEach((p) => p.kill());
+after(async () => {
+  await stopAll(procs);
   T.remove();
 });
 

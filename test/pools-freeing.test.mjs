@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { ADMIN, KEY, relay, call, audit, tempDir, members, listen, until } from './relay-hardening-helpers.mjs';
+import { ADMIN, KEY, relay, call, audit, tempDir, members, listen, until, stopAll } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
 
 let T;
@@ -55,7 +55,7 @@ for (const kind of ['fs', 'redis']) {
       aliceHears?.close();
       bobHears?.close();
       await R?.stop();
-      [...procs].forEach((p) => p.kill());
+      await stopAll(procs);
       await fake?.close();
     });
 
@@ -130,7 +130,7 @@ test('agents made with the join key that filled the Sphere with channels leave r
     assert.deepEqual(await names(R.base, { admin: ADMIN }), ['bobs', 'general']);
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });
 
@@ -162,7 +162,7 @@ test("releasing a removed member's handle frees what it left empty, removed befo
     assert.deepEqual((await call(R.base, 'GET', '/api/messages?channel=plans', { admin: ADMIN })).messages, []);
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });
 
@@ -220,7 +220,7 @@ test('what a member posts to a private channel it is in never reaches anyone out
     assert.equal((await call(R.base, 'POST', '/api/channels', { token: m.alice.token, body: { name: 'plans' } })).code, 'name_taken', 'and no one else takes its name');
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });
 
@@ -241,7 +241,7 @@ test('a private channel goes once the last of its members still in the Sphere is
     assert.ok((await audit(R.base)).some((e) => e.type === 'channel' && e.detail === 'the channel it made (#carols-room) and the private channel it was in with removed members only (#bobs-room), with nothing in them, freed: carol was removed'), JSON.stringify((await audit(R.base)).filter((e) => e.type === 'channel').map((e) => e.detail)));
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });
 
@@ -279,7 +279,7 @@ test('on Redis, what a removal freed leaves nothing behind once the log is compa
     hears?.close();
     await R?.stop();
     await B?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     await fake?.close();
   }
 });

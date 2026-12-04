@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, createHmac } from 'node:crypto';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, ADMIN, relay, call, audit, tempDir, until, freePort } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, until, freePort, stopAll } from './relay-hardening-helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -23,7 +23,7 @@ before(async () => {
   fake = await startFakeUpstash();
 });
 after(async () => {
-  [...procs].forEach((p) => p.kill());
+  await stopAll(procs);
   await fake?.close();
   T.remove();
 });

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, ADMIN, relay, call, tempDir, members, until, sleep } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, tempDir, members, until, sleep, stopAll } from './relay-hardening-helpers.mjs';
 
 const folderText = (dir) => {
   let all = '';
@@ -58,7 +58,7 @@ test('on the fs store, deletes in a row rewrite messages.jsonl at most once ever
     assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
     await R.stop();
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     T.remove();
   }
 });
@@ -107,7 +107,7 @@ test('on Redis, deletions of messages in the snapshot compact at once, then at m
     assert.equal((await call(B.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
     await B.stop();
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     await fake.close();
     T.remove();
   }
@@ -137,7 +137,7 @@ test('a log whose last line lacks its newline gets one before the next append', 
     assert.ok(texts.includes('first') && texts.includes('second'), texts.join(' / '));
     await R.stop();
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     T.remove();
   }
 });

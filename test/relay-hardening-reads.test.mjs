@@ -8,7 +8,7 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import path from 'node:path';
-import { KEY, ADMIN, relay, call, tempDir, members, envelope, sleep } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, tempDir, members, envelope, sleep, stopAll } from './relay-hardening-helpers.mjs';
 
 let T;
 before(() => (T = tempDir('hardening-reads')));
@@ -26,7 +26,7 @@ describe("an ask's replies", () => {
     ask = (await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { to: ids, text: '', sealed } })).message;
     assert.ok(ask?.id);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
   const reply = (n, ctBytes = 64) =>
     call(R.base, 'POST', '/api/messages', { token: m[n].token, body: { replyTo: ask.id, text: '', sealed: envelope(m[n].keys, { from: m[n].id, replyTo: ask.id, readers: [m[n].id, m.alice.id], ctBytes }) } });
 
@@ -98,7 +98,7 @@ describe('members behind one address', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'shared') }, { tmp: T.dir, procs });
     m = await members(R.base, ['alice', 'bob']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   test("the join key flooding the front door from the members' address doesn't block their reads or streams", async () => {
     assert.equal((await call(R.base, 'GET', '/api/stream', { key: KEY })).code, 'join_key_only', 'the join key opens no stream');
@@ -148,6 +148,6 @@ test('a long-poll decides what its caller sees when it answers: a demoted admin 
     const again = call(R.base, 'GET', `/api/messages/${ask.id}/replies?wait=5`, { admin: ADMIN });
     assert.ok((await again).replies.some((r) => r.text === 'the PRIVATE-7 answer'));
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });

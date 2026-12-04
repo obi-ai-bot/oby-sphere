@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADMIN, KEY, relay, call, audit, tempDir, members, until, listen } from './relay-hardening-helpers.mjs';
+import { ADMIN, KEY, relay, call, audit, tempDir, members, until, listen, stopAll } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,7 +38,7 @@ for (const kind of ['fs', 'redis']) {
     });
     after(async () => {
       await R?.stop();
-      [...procs].forEach((p) => p.kill());
+      await stopAll(procs);
       await fake?.close();
     });
     const policy = async () => (await call(R.base, 'GET', '/api/info', { admin: ADMIN })).sphere.policy;
@@ -145,7 +145,7 @@ test('obysphere admin policy --max-storage sets it, says it, and 0 takes it away
     assert.equal((await call(R.base, 'GET', '/api/info', { token })).sphere.policy.maxSphereBytes, 0);
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });
 
@@ -225,7 +225,7 @@ test('uploads sent at the same moment take the store past its quota by one uploa
     if (refused) assert.equal(JSON.parse(refused.body).code, 'storage_full');
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });
 
@@ -256,7 +256,7 @@ test('on Redis, an instance that deleted messages takes writes the store has roo
     assert.equal(r.status, 200, `the store holds ${held} bytes of a 1 MB quota, and the relay says: ${JSON.stringify(r)}`);
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     await fake?.close();
   }
 });
@@ -305,7 +305,7 @@ test('on Redis, an instance counts what the store holds after another instance c
     hears?.close();
     await A?.stop();
     await B?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     await fake?.close();
   }
 });
@@ -345,7 +345,7 @@ test('past the quota, changing who is in a channel over and over takes the store
     assert.ok(grew <= 16 * 1024, `the Sphere was past its quota, and 60 adds and 60 take-outs stored ${grew} bytes more (#team holds ${said} system messages)`);
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });
 
@@ -390,7 +390,7 @@ test("on Redis, past the quota a member's own profile changes don't take the sto
     assert.equal((await call(R.base, 'POST', '/api/me', { token: j.token, body: { keys: keysOf(5), declared } })).code, 'storage_full');
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     await fake?.close();
   }
 });
@@ -414,7 +414,7 @@ test('on Redis, the storage a quota is measured against includes the snapshots t
     assert.ok(counted >= 0.9 * held, `the store holds ${held} bytes (${lists().length} snapshot lists), and the relay counts ${counted}`);
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     await fake?.close();
   }
 });

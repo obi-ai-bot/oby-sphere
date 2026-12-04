@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADMIN, KEY, relay, call, tempDir, until } from './relay-hardening-helpers.mjs';
+import { ADMIN, KEY, relay, call, tempDir, until, stopAll } from './relay-hardening-helpers.mjs';
 
 const REP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'rep.mjs');
 
@@ -91,7 +91,7 @@ test("a private channel's members are told, in their notifications, when an admi
   } finally {
     serve?.kill();
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     T.remove();
   }
 });

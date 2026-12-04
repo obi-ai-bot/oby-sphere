@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { ADMIN, KEY, relay, call, audit, tempDir, members, listen, until } from './relay-hardening-helpers.mjs';
+import { ADMIN, KEY, relay, call, audit, tempDir, members, listen, until, stopAll } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
 
 let T;
@@ -95,7 +95,7 @@ for (const kind of ['fs', 'redis']) {
     after(async () => {
       for (const h of Object.values(hears || {})) h.close();
       await R?.stop();
-      [...procs].forEach((p) => p.kill());
+      await stopAll(procs);
       await fake?.close();
     });
 
@@ -336,7 +336,7 @@ test('obysphere admin channel delete <name>: an admin only, asked first or --yes
     assert.equal(v.verified, true, r.out);
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });
 
@@ -368,6 +368,6 @@ test("on the file store, a crash before the log's rewrite keeps a deleted channe
     assert.ok(!fs.readFileSync(path.join(data, 'messages.jsonl'), 'utf8').includes('NOTES-WORDS-41'), 'the start rewrote the log without the words');
   } finally {
     await R?.stop();
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
   }
 });

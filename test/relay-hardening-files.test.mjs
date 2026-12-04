@@ -8,7 +8,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { ADMIN, relay, call, tempDir, members, until, sleep } from './relay-hardening-helpers.mjs';
+import { ADMIN, relay, call, tempDir, members, until, sleep, stopAll } from './relay-hardening-helpers.mjs';
 
 let T;
 before(() => (T = tempDir('hardening-files')));
@@ -52,7 +52,7 @@ describe('an upload the client abandons (fs store)', () => {
     R = await relay({ SPHERE_DATA: dir() }, { tmp: T.dir, procs });
     ({ alice: a } = await members(R.base, ['alice']));
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   test('a temp file a crash left is swept at start', () => {
     assert.deepEqual(temps(), []);
@@ -81,7 +81,7 @@ for (const kind of ['fs', 'redis']) {
       m = await members(R.base, ['alice', 'mallory']);
     });
     after(async () => {
-      [...procs].forEach((p) => p.kill());
+      await stopAll(procs);
       await fake?.close();
     });
 

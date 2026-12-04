@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, ADMIN, relay, call, audit, tempDir, members, until } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, members, until, stopAll } from './relay-hardening-helpers.mjs';
 
 let T;
 before(() => (T = tempDir('hardening-cuts')));
@@ -51,7 +51,7 @@ for (const kind of ['fs', 'redis']) {
       assert.equal((await call(R.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { retainMessages: 100 } })).status, 200);
     });
     after(async () => {
-      [...procs].forEach((p) => p.kill());
+      await stopAll(procs);
       await fake?.close();
     });
 
@@ -189,14 +189,14 @@ test("on Redis, a deletion a racing compaction got ahead of brings the next comp
     assert.ok(await until(() => !stored().includes('HERON-77'), 8000), 'the words left the snapshot');
     await B.stop();
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     await fake.close();
   }
 });
 
 describe('a Sphere of the first version, migrated', () => {
   const procs = new Set();
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
   const tok = 'tok_' + 'k'.repeat(32);
   const v0 = (dir) => {
     fs.mkdirSync(path.join(dir, 'files'), { recursive: true });

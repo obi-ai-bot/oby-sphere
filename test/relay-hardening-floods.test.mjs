@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, ADMIN, relay, call, audit, tempDir, members } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, members, stopAll } from './relay-hardening-helpers.mjs';
 
 const denies = async (base) => (await audit(base)).filter((e) => e.type === 'deny');
 
@@ -30,7 +30,7 @@ test('failed credentials from thousands of addresses add at most 30 audit events
     assert.match(added.at(-1).detail, /more failures this minute are counted/, 'the last one says the rest are counted');
     assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, true);
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     T.remove();
   }
 });
@@ -62,7 +62,7 @@ test('on Redis, junk credentials and keyless joins cost no Redis command past th
     // the key still works, from the same address (its front door)
     assert.equal((await call(R.base, 'GET', '/api/info', { key: KEY })).status, 200);
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     await fake.close();
     T.remove();
   }
@@ -98,7 +98,7 @@ test("a member opening and closing its stream over and over can't flood the audi
     // a stream with no token (the admin key's) isn't one of the member's
     assert.equal((await fetch(R.base + '/api/stream', { headers: { 'x-admin-key': ADMIN }, signal: AbortSignal.timeout(500) }).catch(() => ({ status: 'timeout' }))).status, 200);
   } finally {
-    [...procs].forEach((p) => p.kill());
+    await stopAll(procs);
     T.remove();
   }
 });
