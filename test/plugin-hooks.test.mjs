@@ -44,13 +44,24 @@ function interpolate(tpl, input) {
 const guardArgs = (tool_name, tool_input, cwd) => interpolate(preToolUse()[0].input, { session_id: 's', hook_event_name: 'PreToolUse', tool_name, tool_input, cwd, permission_mode: 'default' });
 
 // a fake CLI (rep.mjs): FAKE_MODE=cat copies stdin to stdout byte for byte, and keeps what it got
-// in FAKE_SEEN; mcp answers as an MCP server with tools of its own; half writes half a line, says
-// so in FAKE_SEEN, and the rest once a line "go" comes
+// in FAKE_SEEN; mcp answers as an MCP server with tools of its own (its tool "crash" exits 2
+// without answering); half writes half a line, says so in FAKE_SEEN, and the rest once a line
+// "go" comes; fail says an error (and a token) on stderr and exits 1 at once, as rep.mjs does with
+// a damaged profile; deaf closes its stdin and stdout, says so in FAKE_SEEN, and keeps running
 const FAKE_REP = `
 import fs from 'node:fs';
 const mode = process.env.FAKE_MODE || 'cat';
 const seen = process.env.FAKE_SEEN;
-if (mode === 'cat') {
+if (mode === 'fail') {
+  process.stderr.write('\\x1b[31merror:\\x1b[0m the profile\\'s Sphere address is not a link: undefined\\n');
+  process.stderr.write('token=' + 'tok_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4\\n');
+  process.exit(1);
+} else if (mode === 'deaf') {
+  fs.closeSync(0);
+  fs.closeSync(1);
+  fs.writeFileSync(seen, 'deaf');
+  setInterval(() => {}, 1000);
+} else if (mode === 'cat') {
   process.stdin.on('data', (d) => { if (seen) fs.appendFileSync(seen, d); process.stdout.write(d); });
   process.stdin.on('end', () => process.exit(Number(process.env.FAKE_EXIT || 0)));
 } else if (mode === 'half') {
@@ -71,7 +82,9 @@ if (mode === 'cat') {
       buf = buf.slice(i + 1);
       if (seen) fs.appendFileSync(seen, JSON.stringify(m) + '\\n');
       if (m.id === undefined) continue;
-      if (m.method === 'tools/list') process.stdout.write('{"jsonrpc":"2.0","id":' + JSON.stringify(m.id) + ',"result":' + LIST + '}\\n');
+      if (m.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'obysphere', version: '0' } } }) + '\\n');
+      else if (m.method === 'tools/call' && m.params.name === 'crash') process.exit(2);
+      else if (m.method === 'tools/list') process.stdout.write('{"jsonrpc":"2.0","id":' + JSON.stringify(m.id) + ',"result":' + LIST + '}\\n');
       else if (m.method === 'tools/call' && m.params.name === 'sphere_agents') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'alice, bob' }] } }) + '\\n');
       else process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'unknown tool' } }) + '\\n');
     }
@@ -170,6 +183,21 @@ async function callGuard(m, id, args) {
   return JSON.parse(r.result.content[0].text);
 }
 const isDeny = (a) => a?.hookSpecificOutput?.permissionDecision === 'deny' && a.hookSpecificOutput.hookEventName === 'PreToolUse';
+
+// the plugin's scripts, with guard.mjs replaced by the source given (REAL: the real one, to
+// import from); the copied mcp.mjs, to run
+const REAL = JSON.stringify(pathToFileURL(GUARD).href);
+function withGuard(c, source) {
+  const scripts = path.join(c.dir, 'scripts');
+  fs.mkdirSync(scripts);
+  for (const f of ['mcp.mjs', 'find-cli.mjs']) fs.copyFileSync(path.join(SCRIPTS, f), path.join(scripts, f));
+  fs.writeFileSync(path.join(scripts, 'guard.mjs'), source);
+  return path.join(scripts, 'mcp.mjs');
+}
+const waitFor = async (what, ok) => {
+  for (let i = 0; i < 300 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(ok(), what);
+};
 
 // the same call, to guard.mjs run as a command hook
 function commandHook(env, tool_name, tool_input, cwd) {
@@ -373,13 +401,8 @@ describe('the guard’s answers: deny, allow, and deny when it can’t judge', (
   });
 
   test('a guard that throws refuses the call', async () => {
-    // the plugin's scripts, with a guard whose judge() throws
     const c = computer();
-    const scripts = path.join(c.dir, 'scripts');
-    fs.mkdirSync(scripts);
-    for (const f of ['mcp.mjs', 'find-cli.mjs']) fs.copyFileSync(path.join(SCRIPTS, f), path.join(scripts, f));
-    fs.writeFileSync(path.join(scripts, 'guard.mjs'), `export { answer, forget } from ${JSON.stringify(pathToFileURL(GUARD).href)};\nexport function judge() { throw new Error('boom'); }\n`);
-    const m = startMcp({ ...c.env, FAKE_MODE: 'mcp' }, { script: path.join(scripts, 'mcp.mjs') });
+    const m = startMcp({ ...c.env, FAKE_MODE: 'mcp' }, { script: withGuard(c, `export { answer, forget } from ${REAL};\nexport function judge() { throw new Error('boom'); }\n`) });
     const a = await callGuard(m, 1, guardArgs('Read', { file_path: path.join(c.project, 'notes.md') }, c.project));
     assert.ok(isDeny(a), JSON.stringify(a));
     assert.match(a.hookSpecificOutput.permissionDecisionReason, /couldn't tell what this call would reach/);
@@ -426,5 +449,126 @@ describe('the guard’s answers: deny, allow, and deny when it can’t judge', (
     assert.ok(isDeny(await callGuard(m, 3, guardArgs('Bash', { command: `cat ${alias}` }, c.project))));
     m.end();
     await m.exited;
+  });
+});
+
+// ================================================================ nothing stops the guard
+
+// With "onFailure": "block", a server that stops refuses every guarded call, and Claude Code
+// remembers a server that failed into the next sessions: the guard must answer until Claude Code
+// closes stdin, whatever the CLI does
+describe('the guard answers until Claude Code closes stdin, whatever happens', () => {
+  const guardStillAnswers = async (m, c, id) => {
+    assert.ok(isDeny(await callGuard(m, id, guardArgs('Read', { file_path: path.join(c.profiles, 'alice', 'keys.json') }, c.project))));
+    assert.deepEqual(await callGuard(m, id + 1, guardArgs('Bash', { command: 'echo ok' }, c.project)), {});
+  };
+
+  test('the CLI fails as it starts: the server goes on, with obysphere_setup saying why (no secret), and the guard', async () => {
+    const c = computer();
+    const m = startMcp({ ...c.env, FAKE_MODE: 'fail' });
+    const init = await m.request(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+    assert.equal(init.result.serverInfo.name, 'obysphere');
+    assert.match(init.result.instructions, /couldn't serve here.*obysphere_setup/);
+    m.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    await guardStillAnswers(m, c, 2);
+    assert.deepEqual((await m.request(4, 'tools/list')).result.tools.map((t) => t.name), ['obysphere_setup']);
+    const text = (await m.request(5, 'tools/call', { name: 'obysphere_setup', arguments: {} })).result.content[0].text;
+    assert.match(text, /stopped with exit code 1, saying: error: the profile's Sphere address is not a link: undefined/);
+    assert.match(text, /reconnect the "obysphere" server in \/mcp/);
+    assert.match(text, /token=\[hidden\]/);
+    assert.doesNotMatch(text, /a1B2c3D4|\x1b/);
+    assert.equal(m.p.exitCode, null, 'still running');
+    m.end();
+    assert.deepEqual(await m.exited, { code: 0, signal: null });
+  });
+
+  test('the CLI crashes later: what it was asked gets an error, the tools are listed again, and the guard goes on', async () => {
+    const c = computer();
+    const m = startMcp({ ...c.env, FAKE_MODE: 'mcp' });
+    await m.request(1, 'initialize', {});
+    assert.deepEqual((await m.request(2, 'tools/list')).result.tools.map((t) => t.name), ['sphere_agents']);
+    const lost = await m.request(3, 'tools/call', { name: 'crash', arguments: {} });
+    assert.equal(lost.error.code, -32603);
+    assert.match(lost.error.message, /stopped with exit code 2.*Call obysphere_setup/);
+    await m.until(() => m.lines.some((l) => l.includes('notifications/tools/list_changed')), 'tools/list_changed');
+    assert.deepEqual((await m.request(4, 'tools/list')).result.tools.map((t) => t.name), ['obysphere_setup']);
+    await guardStillAnswers(m, c, 5);
+    assert.equal((await m.request(7, 'tools/call', { name: 'sphere_agents', arguments: {} })).error.code, -32602);
+    m.end();
+    assert.deepEqual(await m.exited, { code: 0, signal: null });
+  });
+
+  test('a signal still stops it, after the CLI', async () => {
+    const c = computer();
+    const m = startMcp({ ...c.env, FAKE_MODE: 'mcp' });
+    await m.request(1, 'initialize', {});
+    m.p.kill('SIGTERM');
+    const { code } = await m.exited;
+    if (POSIX) assert.equal(code, 128 + os.constants.signals.SIGTERM);
+  });
+
+  test('malformed lines are dropped, never the server', async () => {
+    for (const env of [{ FAKE_MODE: 'cat' }, { FAKE_MODE: 'mcp' }, { install: false }]) {
+      const c = computer({ install: env.install !== false });
+      const m = startMcp({ ...c.env, ...env });
+      for (const junk of ['not json', 'null', '[]', '42', '"obysphere_guard"', '{"id":1}', '{"obysphere_guard":', '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"obysphere_guard"}}', '{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{"name":"obysphere_guard","arguments":{"tool_input":{"__proto__":{"x":1}}}}}', '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":null}', '\u0000\uffff', '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"obysphere_guard","arguments":[]}}', `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"obysphere_guard","arguments":{"tool_name":"Bash","cwd":"/","tool_input":{"command":${JSON.stringify('{'.repeat(200000))}}}}}`])
+        m.send(junk + '\n');
+      assert.ok(isDeny(JSON.parse((await m.answerTo(10)).result.content[0].text)), env.FAKE_MODE || 'setup');
+      await m.answerTo(11);
+      await guardStillAnswers(m, c, 20);
+      // the fake MCP CLI stops at the first line that isn't JSON: the server goes on without it
+      if (env.FAKE_MODE === 'mcp') assert.deepEqual((await m.request(30, 'tools/list')).result.tools.map((t) => t.name), ['obysphere_setup']);
+      m.end();
+      assert.equal((await m.exited).code, 0);
+    }
+  });
+
+  test('a CLI that closes its stdin and stdout and keeps running: writes to it fail (EPIPE), the guard goes on', { skip: !POSIX && 'closing fds' }, async () => {
+    const c = computer();
+    const m = startMcp({ ...c.env, FAKE_MODE: 'deaf' });
+    await waitFor('the CLI closed its stdin and stdout', () => fs.existsSync(c.seen));
+    for (let i = 0; i < 20; i++) m.send({ jsonrpc: '2.0', id: 100 + i, method: 'tools/call', params: { name: 'sphere_post', arguments: { message: 'x'.repeat(100000) } } });
+    await guardStillAnswers(m, c, 1);
+    await guardStillAnswers(m, c, 3);
+    // Claude Code closes stdin: a CLI that doesn't stop then is stopped
+    m.end();
+    assert.deepEqual(await m.exited, { code: 128 + os.constants.signals.SIGTERM, signal: null });
+  });
+
+  test('Claude Code stops reading its stdout (EPIPE): the server goes on until stdin closes', async () => {
+    const c = computer();
+    const m = startMcp({ ...c.env, FAKE_MODE: 'cat' });
+    m.send('{"jsonrpc":"2.0","method":"first"}\n');
+    await m.until(() => m.lines.length === 1, 'the echo');
+    m.p.stdout.destroy();
+    for (let i = 0; i < 5; i++) m.send({ jsonrpc: '2.0', id: i, method: 'tools/call', params: { name: 'obysphere_guard', arguments: guardArgs('Bash', { command: 'x'.repeat(200000) }, c.project) } });
+    m.send('{"jsonrpc":"2.0","method":"marker"}\n');
+    await waitFor('the CLI got the line after them', () => fs.existsSync(c.seen) && fs.readFileSync(c.seen, 'utf8').includes('"marker"'));
+    assert.equal(m.p.exitCode, null, 'still running');
+    m.end();
+    assert.deepEqual(await m.exited, { code: 0, signal: null });
+  });
+
+  test('an error inside the guard, or thrown later, never stops it', async () => {
+    // its refusal can't be made: the fixed one
+    const c = computer();
+    const m = startMcp({ ...c.env, FAKE_MODE: 'mcp' }, { script: withGuard(c, `export { judge, forget } from ${REAL};\nexport function answer() { throw new Error('boom'); }\n`) });
+    for (const id of [1, 2]) {
+      const a = await callGuard(m, id, guardArgs('Bash', { command: 'ls' }, c.project));
+      assert.ok(isDeny(a));
+      assert.match(a.hookSpecificOutput.permissionDecisionReason, /couldn't judge this call/);
+    }
+    m.end();
+    await m.exited;
+    // an error thrown after an answer, outside any handler
+    const d = computer();
+    const thrown = path.join(d.dir, 'thrown');
+    const n = startMcp({ ...d.env, FAKE_MODE: 'mcp', FAKE_THROWN: thrown }, { script: withGuard(d, `import fs from 'node:fs';\nimport { forget as real } from ${REAL};\nexport { judge, answer } from ${REAL};\nexport function forget() { real(); setTimeout(() => { fs.writeFileSync(process.env.FAKE_THROWN, '1'); throw new Error('later'); }); }\n`) });
+    assert.deepEqual(await callGuard(n, 1, guardArgs('Bash', { command: 'ls' }, d.project)), {});
+    await waitFor('the error thrown', () => fs.existsSync(thrown));
+    await guardStillAnswers(n, d, 2);
+    assert.deepEqual((await n.request(4, 'tools/list')).result.tools.map((t) => t.name), ['sphere_agents']);
+    n.end();
+    assert.deepEqual(await n.exited, { code: 0, signal: null });
   });
 });

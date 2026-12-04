@@ -4,7 +4,8 @@
 // frontmatter, and every `obysphere <command>` the skills and docs mention is one
 // the CLI has (the contract from the wave 3 plan, hard-coded below); the MCP
 // launcher serves its setup tool when no CLI is found, and passes stdio, arguments
-// and the exit code through to a fake CLI when one is; the SessionStart hook passes
+// and the exit code through to a fake CLI when one is (and serves the setup tool
+// once it stops while Claude Code is still connected); the SessionStart hook passes
 // on `inbox --hook` JSON and is silent otherwise, within its time limit; and, when
 // `claude` is installed, `claude plugin validate` passes on the plugin and the
 // marketplace. No network: every home, install and profile folder is a temp folder.
@@ -597,7 +598,12 @@ describe('the MCP server (scripts/mcp.mjs)', () => {
     c.join();
     const m = startMcp(c.env);
     assert.equal(await m.nextLine((l) => l.includes('shim'), 'the shim'), '{"shim":"mcp"}');
-    assert.equal((await m.exited).code, 3);
+    // it stopped while Claude Code is still connected: the server goes on, with obysphere_setup
+    // saying so (and the plugin's guard, which must never stop with the CLI: test/plugin-hooks.test.mjs)
+    const text = (await m.request(1, 'tools/call', { name: 'obysphere_setup' })).result.content[0].text;
+    assert.match(text, /stopped with exit code 3/);
+    m.end();
+    assert.equal((await m.exited).code, 0);
   });
 });
 

@@ -7,9 +7,10 @@
 // both ways, but one kind: a call of obysphere_guard, the tool hooks.json's PreToolUse
 // hook calls, is answered here, by the guard (guard.mjs) in this process, so no program
 // starts for each of Claude's tool calls. The tool is never listed: the model doesn't
-// see it. stderr goes straight through, and the CLI's exit code comes back as this
-// one's. Arguments after this script go on to `mcp` (for example `--profile work`); so
-// does the environment (OBYSPHERE_PROFILE, OBYSPHERE_HOME).
+// see it. The CLI's stderr goes on to Claude Code's log. When Claude Code closes stdin,
+// the CLI's exit code comes back as this one's; when the CLI stops by itself, this
+// server goes on (run(), below). Arguments after this script go on to `mcp` (for
+// example `--profile work`); so does the environment (OBYSPHERE_PROFILE, OBYSPHERE_HOME).
 //
 // Until the CLI is installed, on Node 24.22 or newer (or 26.10 or newer), and has joined a Sphere, it
 // serves one tool instead, obysphere_setup, that says how, and answers the guard all
@@ -32,12 +33,31 @@ const ARGS = process.argv.slice(2);
 const GUARD = 'obysphere_guard';
 const UNSURE = "it couldn't tell what this call would reach";
 
+// the answer when even the guard's own refusal can't be made
+const REFUSED = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: "Obysphere's guard couldn't judge this call, so it refused it. Tell the person what you were about to do and why, and let them do it." } };
+
+// The guard must keep answering until Claude Code closes stdin, whatever else goes wrong: an
+// error nothing caught is told on stderr, and the server goes on
+const told = (e) => {
+  try {
+    process.stderr.write(`obysphere plugin: ${String(e?.message || e).slice(0, 300)}\n`);
+  } catch {}
+};
+process.on('uncaughtException', told);
+process.on('unhandledRejection', told);
+for (const s of [process.stdout, process.stderr]) s.on('error', () => {}); // Claude Code stopped reading (EPIPE)
+
 // stdout, and an exit once what was written has gone
 let writing = 0;
 let exitCode = null;
 const out = (data) => {
   writing++;
-  return process.stdout.write(data, () => --writing === 0 && exitCode !== null && process.exit(exitCode));
+  try {
+    return process.stdout.write(data, () => --writing === 0 && exitCode !== null && process.exit(exitCode));
+  } catch {
+    writing--;
+    return true;
+  }
 };
 const write = (o) => out(JSON.stringify(o) + '\n');
 const exit = (code) => {
@@ -46,23 +66,35 @@ const exit = (code) => {
 };
 
 // Claude Code's lines, each as its bytes came: onLine(line, ended), ended false for what
-// came after the last \n
+// came after the last \n. A line it can't handle is dropped, never the server
 function readLines(onLine, onEnd) {
   let parts = [];
+  const each = (line, nl) => {
+    try {
+      onLine(line, nl);
+    } catch (e) {
+      told(e);
+    }
+  };
   process.stdin.on('data', (chunk) => {
     let from = 0;
     for (let i; (i = chunk.indexOf(10, from)) >= 0; from = i + 1) {
       parts.push(chunk.subarray(from, i));
       const line = parts.length === 1 ? parts[0] : Buffer.concat(parts);
       parts = [];
-      onLine(line, true);
+      each(line, true);
     }
     if (from < chunk.length) parts.push(chunk.subarray(from));
   });
-  process.stdin.on('end', () => {
-    if (parts.length) onLine(Buffer.concat(parts), false);
+  let over = false;
+  const end = () => {
+    if (over) return;
+    over = true;
+    if (parts.length) each(Buffer.concat(parts), false);
     onEnd();
-  });
+  };
+  process.stdin.on('end', end);
+  process.stdin.on('error', end);
 }
 
 // the guard's answer to a call hooks.json passes on: hook JSON, a refusal or {}. A call it can't
@@ -92,8 +124,34 @@ function guarded(line) {
     return false;
   }
   if (msg?.method !== 'tools/call' || msg.params?.name !== GUARD || msg.id === undefined || msg.id === null) return false;
-  write({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(guardAnswer(msg.params.arguments)) }] } });
+  let text;
+  try {
+    text = JSON.stringify(guardAnswer(msg.params.arguments));
+  } catch {
+    text = JSON.stringify(REFUSED);
+  }
+  write({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text }] } });
   return true;
+}
+
+// the end of what the CLI wrote on stderr, cleaned for obysphere_setup to show: its last lines,
+// without control characters, and with anything that looks like a secret (a token, a key, an
+// invite link's fragment) hidden
+function lastWords(text) {
+  const lines = String(text)
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(-5)
+    .map((l) => (l.length > 300 ? `${l.slice(0, 300)}…` : l));
+  return lines
+    .join(' / ')
+    .replace(/(#(?:key|invite)=)[^\s'"]*/gi, '$1[hidden]')
+    .replace(/\b([\w-]*(?:token|key|secret|passphrase|password|auth)[\w-]*)(\s*[:=]\s*)("?)[^\s"',;]+/gi, '$1$2$3[hidden]')
+    .replace(/[A-Za-z0-9_+=-]{24,}/g, '[hidden]');
 }
 
 // why the CLI can't serve yet: 'install', 'node', 'join', 'several' or 'missing'; null when it can
@@ -112,45 +170,116 @@ else run(cli);
 
 // ================================================================ the CLI's own MCP server
 
+// The CLI's MCP server, behind the relay. When it stops while Claude Code is still connected (an
+// error as it starts, a crash later), this server doesn't stop with it: it serves obysphere_setup,
+// which says what went wrong, and goes on answering the guard, so a CLI that fails never leaves
+// every guarded call refused. It isn't started again: the person fixes what it said, then
+// reconnects the server in /mcp. This server stops when Claude Code closes stdin (with the
+// CLI's exit code, once the CLI has gone) or sends a signal.
 function run(found) {
   const { cmd, args, shell } = cliCommand(found, ['mcp', ...ARGS]);
-  let setup = null; // it couldn't start: what serves obysphere_setup instead
+  const where = found.rep || found.bin;
+  let setup = null; // the CLI stopped, or never started: what serves obysphere_setup instead
   let started = false;
   let ended = false;
+  let stopping = false;
+  let gone = false;
   const early = []; // the lines that came before it started
-  const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'inherit'], shell, windowsHide: true });
-  child.stdin.on('error', () => {}); // it may have exited already
+  const pending = new Map(); // the requests it was sent and hasn't answered, by id
+  let initialized = false; // it answered initialize
+  const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], shell, windowsHide: true });
+  child.stdin.on('error', () => {}); // it may have exited, or closed its stdin (EPIPE)
+  child.stdout.on('error', () => {});
+  child.stderr.on('error', () => {});
+  // its stderr goes on to Claude Code's log; the end of it is kept, for obysphere_setup to show
+  let said = '';
+  child.stderr.on('data', (d) => {
+    try {
+      process.stderr.write(d);
+    } catch {}
+    said = (said + d.toString('utf8')).slice(-4096);
+  });
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     try {
       process.on(sig, () => {
-        // serving obysphere_setup instead (the CLI never started): stop, as a signal would
-        if (setup) return process.exit(128 + (os.constants.signals[sig] || 1));
+        // serving obysphere_setup instead: stop, as a signal would
+        if (setup || gone) return process.exit(128 + (os.constants.signals[sig] || 1));
+        stopping = true;
         try {
           child.kill(sig);
         } catch {}
       });
     } catch {}
   }
-  // each side read no faster than the other takes it
-  const held = new Set();
-  const hold = (from, to) => {
-    if (held.has(from)) return;
-    held.add(from);
-    from.pause();
-    to.once('drain', () => (held.delete(from), from.resume()));
+  // obysphere_setup from here on, saying why; what the CLI was asked and didn't answer is answered
+  // here: what obysphere_setup serves (initialize, tools/list) by it, any other with an error
+  const fallBack = (why) => {
+    if (setup) return;
+    setup = setupServer(why);
+    for (const [line] of early.splice(0)) setup(line);
+    for (const m of pending.values()) {
+      if (m.method === 'tools/call' && m.name !== 'obysphere_setup') write({ jsonrpc: '2.0', id: m.id, error: { code: -32603, message: `${why} Call obysphere_setup for what to do.` } });
+      else setup(JSON.stringify({ jsonrpc: '2.0', id: m.id, method: m.method, params: m.params }));
+    }
+    pending.clear();
+    // a client that already has the CLI's tools lists them again
+    if (initialized) write({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+    if (ended) exit(0);
+  };
+  // a request it's sent, kept until it answers
+  const sent = (line) => {
+    if (!line.includes('"method"')) return;
+    let m;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!m || typeof m !== 'object' || typeof m.method !== 'string' || m.id === undefined || m.id === null) return;
+    pending.set(JSON.stringify(m.id), { id: m.id, method: m.method, name: m.params?.name, params: m.method === 'tools/call' && m.params?.name !== 'obysphere_setup' ? undefined : m.params });
+  };
+  // the answers in its lines
+  const answered = (buf) => {
+    for (let from = 0, j; (j = buf.indexOf(10, from)) >= 0; from = j + 1) {
+      const line = buf.subarray(from, j);
+      if (!line.includes('"id"')) continue;
+      try {
+        const m = JSON.parse(line);
+        if (!m || typeof m !== 'object' || m.method !== undefined || m.id === undefined || m.id === null) continue;
+        const k = JSON.stringify(m.id);
+        if (pending.get(k)?.method === 'initialize') initialized = true;
+        pending.delete(k);
+      } catch {}
+    }
+  };
+  // the CLI's lines read no faster than Claude Code takes them. Never the other way: Claude Code's
+  // are always read, so a CLI that's stuck, or has closed its stdin, can't keep a guard call
+  // from being answered (what it doesn't take waits in memory, or is dropped once it can't)
+  let holding = false;
+  const hold = () => {
+    if (holding) return;
+    holding = true;
+    child.stdout.pause();
+    process.stdout.once('drain', () => ((holding = false), child.stdout.resume()));
   };
   const toChild = (line, nl) => {
     if (setup) return setup(line);
-    if (!started) return void early.push([line, nl]);
-    child.stdin.write(line);
-    if (nl && !child.stdin.write('\n')) hold(process.stdin, child.stdin);
+    if (!started || gone) return void early.push([line, nl]);
+    if (child.stdin.writable) {
+      child.stdin.write(line);
+      if (nl) child.stdin.write('\n');
+    }
+    sent(line);
   };
   readLines(
     (line, nl) => guarded(line) || toChild(line, nl),
     () => {
       ended = true;
-      if (setup) exit(0);
-      else if (started) child.stdin.end();
+      if (setup) return exit(0);
+      if (!started) return;
+      child.stdin.end();
+      // a CLI that doesn't stop when its stdin ends is stopped
+      setTimeout(() => gone || child.kill('SIGTERM'), 5000).unref();
     },
   );
   child.on('spawn', () => {
@@ -158,37 +287,47 @@ function run(found) {
     for (const [line, nl] of early.splice(0)) toChild(line, nl);
     if (ended) child.stdin.end();
   });
-  // it couldn't start at all: what came for it is answered by obysphere_setup instead
+  // it couldn't start at all
   child.on('error', (e) => {
     if (started || setup) return;
-    setup = setupServer(`The obysphere CLI was found (${found.rep || found.bin}) but couldn't start: ${e.code || e.message}. Run obysphere doctor in a terminal for what to fix.`);
-    for (const [line] of early.splice(0)) setup(line);
-    if (ended) exit(0);
+    gone = true;
+    fallBack(`The obysphere CLI was found (${where}) but couldn't start: ${e.code || e.message}. Run obysphere doctor in a terminal for what to fix.`);
   });
   // its lines, whole: a guard's answer never lands inside one
   let tail = [];
   child.stdout.on('data', (chunk) => {
-    const i = chunk.lastIndexOf(10);
-    if (i < 0) return void tail.push(chunk);
-    tail.push(chunk.subarray(0, i + 1));
-    const whole = tail.length === 1 ? tail[0] : Buffer.concat(tail);
-    tail = i + 1 < chunk.length ? [chunk.subarray(i + 1)] : [];
-    if (!out(whole)) hold(child.stdout, process.stdout);
+    try {
+      const i = chunk.lastIndexOf(10);
+      if (i < 0) return void tail.push(chunk);
+      tail.push(chunk.subarray(0, i + 1));
+      const whole = tail.length === 1 ? tail[0] : Buffer.concat(tail);
+      tail = i + 1 < chunk.length ? [chunk.subarray(i + 1)] : [];
+      if (pending.size) answered(whole);
+      if (!out(whole)) hold();
+    } catch (e) {
+      told(e);
+    }
   });
   child.on('exit', (code, signal) => {
     if (setup) return;
+    gone = true;
+    // asked to stop (stdin closed, a signal): its exit code is this one's. Stopped by itself: a
+    // crash, however soon Claude Code closes stdin after it
+    const asked = ended || stopping;
     let done = false;
     const finish = () => {
       if (done) return;
       done = true;
       if (tail.length) out(Buffer.concat(tail.splice(0)));
-      exit(code ?? 128 + (os.constants.signals[signal] || 1));
+      if (asked) return exit(code ?? 128 + (os.constants.signals[signal] || 1));
+      const words = lastWords(said);
+      fallBack(`The obysphere CLI's MCP server (${where}) stopped${code !== null ? ` with exit code ${code}` : ` on ${signal}`}${words ? `, saying: ${words}` : ''}. Fix what it says (obysphere doctor in a terminal helps), then reconnect the "obysphere" server in /mcp, or restart Claude Code.`);
     };
-    if (child.stdout.readableEnded) finish();
-    else {
-      child.stdout.once('end', finish);
-      setTimeout(finish, 2000); // a program it started that still holds its stdout
-    }
+    // what it wrote first, unless a program it started still holds its stdout or stderr
+    let open = [child.stdout, child.stderr].filter((s) => !s.readableEnded).length;
+    if (!open) return finish();
+    for (const s of [child.stdout, child.stderr]) if (!s.readableEnded) s.once('end', () => --open || finish());
+    setTimeout(finish, 2000);
   });
 }
 
@@ -201,8 +340,9 @@ function serveSetup(startError = null) {
 
 // obysphere_setup's answers, a line at a time
 function setupServer(startError) {
-  const instructions =
-    "Obysphere isn't set up on this computer yet, so the Sphere's instruments (sphere_agents, sphere_ask and the rest) aren't here. Call obysphere_setup for how to install the obysphere CLI and join a Sphere; the join-a-sphere skill walks through it.";
+  const instructions = startError
+    ? "The obysphere CLI couldn't serve here, so the Sphere's instruments (sphere_agents, sphere_ask and the rest) aren't available. Call obysphere_setup for what went wrong and how to fix it."
+    : "Obysphere isn't set up on this computer yet, so the Sphere's instruments (sphere_agents, sphere_ask and the rest) aren't here. Call obysphere_setup for how to install the obysphere CLI and join a Sphere; the join-a-sphere skill walks through it.";
   const tool = {
     name: 'obysphere_setup',
     title: 'Set up Obysphere',
