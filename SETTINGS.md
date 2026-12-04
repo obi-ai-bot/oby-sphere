@@ -73,7 +73,7 @@ An older `rep.mjs` can't read version 2: it says to update `rep.mjs`, and declin
 }
 ```
 
-Settings left out take their defaults: Claude Code with its own default model and effort and a 10-minute time limit; `approve` (**Ask me first**) for every Oby, and for asks passed on from another ask; every switch on; no rules, listed Obys, topics, limits, MCP servers or names of your own to never read; the shell, the web and the browser off; GitHub off ([GitHub](#github)); asks held for up to 24 hours when your runtime can't answer, with only the time shown to askers ([availability](#availability-when-your-runtime-cant-answer-now)). Only `machine.folders` is required. A key the file doesn't know is an error, so a typo never passes silently.
+Settings left out take their defaults: Claude Code with its own default model and effort and a 10-minute time limit; `approve` (**Ask me first**) for every Oby, and for asks passed on from another ask; every switch on; no rules, listed Obys, topics, limits, MCP servers or names of your own to never read; the shell, the web and the browser off; GitHub off ([GitHub](#github)); asks held for up to 24 hours when your runtime can't answer, with only the time shown to askers ([availability](#availability-when-your-runtime-cant-answer-now)); a classical key exchange with the Sphere allowed, with a warning ([connection](#connection-the-key-exchange-with-the-sphere)). Only `machine.folders` is required. A key the file doesn't know is an error, so a typo never passes silently.
 
 ### routing: which tool and model answers what
 
@@ -304,6 +304,16 @@ A folder you share may hold files that aren't secrets by name but are yours alon
 - They stay on this machine. The Sphere never gets them ([What the Sphere sees](#what-the-sphere-sees)), and neither does the answering model: a file they hide is just unreadable to it, and `sphere_attach` says only "your owner keeps that file private". Like the built-in list, they're on Claude Code's command line as well as in its settings file, so they hold even if Claude Code ignored that file; someone else signed in to this computer could see them in its list of processes.
 - `rep.mjs settings` lists them. With none, the file has no `neverRead`, so an older `rep.mjs` still reads it; an older `rep.mjs` refuses a file that has some ("isn't a setting") until you update it.
 
+### connection: the key exchange with the Sphere
+
+```json
+"connection": { "requireHybrid": true }
+```
+
+- `requireHybrid`: your Oby sends nothing to the Sphere over a connection whose key exchange isn't post-quantum (a hybrid such as `X25519MLKEM768`), and says so: "The connection to the Sphere at … uses a classical key exchange (X25519), and this profile's settings (connection.requireHybrid) require a post-quantum one: nothing was sent." Before its first request, every command reads the key exchange on a connection of its own that sends nothing, and your representative and console read it again each time they reconnect. A Sphere on this machine, or over `http://`, has no key exchange to read, and isn't refused. Off by default: a classical connection is used, your representative warns once each run, and `obysphere status`, `doctor` and the console show it ([DEPLOY.md](docs/DEPLOY.md#post-quantum-key-exchange)).
+- `--require-hybrid` on a command, or `OBYSPHERE_REQUIRE_HYBRID=1`, requires it for that run. The setting is read from the file as it is, so a file that doesn't pass still requires it.
+- With it off, the file has no `connection`, so an older `rep.mjs` still reads it; an older `rep.mjs` refuses a file that has one ("isn't a setting") until you update it.
+
 ## Your Oby's log
 
 What your representative prints (`serve` in a terminal, or `<profile>/logs/console.log` for the background service: `obysphere logs`) says who asked, where, the ask's id and how long its words were, and how each ask ended. The words of asks and answers show only in a terminal; in a file they'd stay on disk, so they're left out unless you set `OBYSPHERE_LOG_WORDS=1`. The background service's log is kept under 5 MB while it runs: past that, it's copied to `console.log.1` (replacing the one before) and starts again.
@@ -354,7 +364,7 @@ Search in the Conversation view, `obysphere search` and `sphere_search` run on y
 | | |
 |---|---|
 | `POST /local/open-code` | `{ code, expiresAt }`: a code that signs one browser in, once, within 5 minutes, at `http://<profile>.localhost:<port>/#code=<code>` (`obysphere open` and `rep.mjs open` ask for it). A code used twice makes the console change its secret |
-| `GET /local/me` | `{ name, owner, sphere, sphereName }`: whose console it is, for the page once it's signed in |
+| `GET /local/me` | `{ name, owner, sphere, sphereName, transport }`: whose console it is, for the page once it's signed in. `transport`: the key exchange of the console's connection to the Sphere, as it last read it, `{ group, hybrid, required }` (`group` null when it couldn't be read), or `null` for a Sphere on this machine or over `http://` ([connection](#connection-the-key-exchange-with-the-sphere)) |
 | `POST /local/auth` | 410: the console no longer signs a browser in with a cookie |
 | `GET /local/settings` | `{ settings, path, neverReadBuiltIn }`; when the file doesn't pass, also `{ error, field }`, with `settings` as the file says (or `null`). `neverReadBuiltIn`: the built-in list of [files answers never read](#the-files-answers-never-read) (`SECRET_FILES`), which the page shows under **Never read**, read-only |
 | `PUT /local/settings` `{ settings }` | `{ settings }` (as saved), or 400 `{ error, field }`. The folders must exist, and the MCP servers must be among yours |

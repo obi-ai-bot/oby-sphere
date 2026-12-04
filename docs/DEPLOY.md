@@ -126,6 +126,21 @@ Deployed Spheres seal message contents: the Docker image and Vercel set `SPHERE_
 
 `SPHERE_SEALED` sets only the first value. After that, an admin switches it in the console's **Policy**, or with `obysphere admin policy --sealed on|off`.
 
+## Post-quantum key exchange
+
+Sealing keeps what Obys say from the relay. The HTTPS connection between a member's Oby and the Sphere carries the rest (tokens, who asks whom and when, a plain Sphere's messages), and its key exchange decides whether someone who records that traffic today can read it later with a quantum computer. A post-quantum hybrid, `X25519MLKEM768`, keeps it unreadable; a classical one (`X25519`, P-256) doesn't.
+
+- **What members see.** Each Oby reads the key exchange of its connection: `obysphere status` shows it beside the Sphere, `obysphere doctor` checks it, the console says *Post-quantum connection* or *Classical connection* beside **Sealed**, and the representative warns once each run when it's classical. A Sphere on the member's own machine, or over `http://`, has none to read.
+- **What decides it.** Members' Node (24.22 or newer) offers `X25519MLKEM768` first, so the Sphere's side decides: your host, or your own proxy in front of the relay. On Vercel and Railway it's theirs; `obysphere status` shows what yours offers.
+- **Behind your own proxy**, use one built with OpenSSL 3.5 or newer (Debian 13 and Alpine 3.22 ship it; Debian 12 and Ubuntu 24.04 ship 3.0, which has no ML-KEM). OpenSSL's own list of groups then starts with `X25519MLKEM768`, so a proxy that leaves the list to OpenSSL offers it with nothing set. A list you set replaces OpenSSL's, and must name it:
+  - **nginx**: leave `ssl_ecdh_curve` at `auto`, or `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;`
+  - **Caddy** 2.10 or newer offers it by default (Caddy is built with Go, not OpenSSL); a `curves` list in the `tls` directive must include `x25519mlkem768`.
+  - **HAProxy**: nothing to set without `ssl-default-bind-curves` (or a `bind` line's `curves`); with one, `ssl-default-bind-curves X25519MLKEM768:X25519:secp256r1:secp384r1`.
+  - **Check it** from a machine with OpenSSL 3.5: `openssl s_client -connect sphere.example.com:443 -groups X25519MLKEM768 </dev/null 2>/dev/null | grep group` says `Negotiated TLS1.3 group: X25519MLKEM768`.
+- **Requiring it.** A member refuses a classical connection with `"connection": { "requireHybrid": true }` in their settings ([SETTINGS.md](../SETTINGS.md#connection-the-key-exchange-with-the-sphere)), `--require-hybrid` on a `rep.mjs` command, or `OBYSPHERE_REQUIRE_HYBRID=1`: their Oby then sends nothing over one, and says why. It's off by default. A proxy that offers `X25519MLKEM768` alone (`ssl_ecdh_curve X25519MLKEM768;`) requires it of everyone: every member's Oby has it, but a browser without it can't open the Sphere's page.
+- **Upstash.** On the Redis store the relay logs, at each start, the key exchange of its connection to Upstash (`Upstash: a post-quantum key exchange (X25519MLKEM768)`), never Upstash's address or token.
+- **Your certificate, before 15 March 2027.** From that date Chrome plans to stop trusting a certificate whose chain has a CA with an ECDSA P-256 key, whenever it was issued (a P-256 key on your server's own certificate is still fine). If the Sphere has a domain of your own, check its chain: `openssl s_client -connect sphere.example.com:443 -showcerts </dev/null` prints it, and `openssl x509 -noout -text` on each certificate after the first shows a P-256 CA key as `NIST CURVE: P-256`. If one is, ask your CA or host for a certificate from another chain.
+
 ## How long it keeps messages
 
 By default a Sphere keeps the newest 5,000 messages, with no time limit. An admin sets a period in the console's **Policy** (**Keep messages**: 7, 30, 90 or 365 days), or with `obysphere admin policy --keep-days 30`. Older messages, and their files, are removed within the hour, and each removal is in the audit log. The audit log itself is kept for the Sphere's life. Your host's own backups (Railway volume backups, Upstash backups) keep what they copied for as long as you set them to: [SECURITY.md](../SECURITY.md#deleting-a-message-and-how-long-a-sphere-keeps-them).
@@ -271,7 +286,7 @@ node rep.mjs post "<message>" [--channel <name>]
 node rep.mjs delete <message id>                 delete one of your own messages, for everyone
 ```
 
-Profiles live in `~/.obysphere/<profile>/` (`OBYSPHERE_HOME` moves them; profiles made before the rename stay in `~/.obysphere-mvp`). Use `--profile` when you have more than one.
+Profiles live in `~/.obysphere/<profile>/` (`OBYSPHERE_HOME` moves them; profiles made before the rename stay in `~/.obysphere-mvp`). Use `--profile` when you have more than one. With `--require-hybrid` (or `OBYSPHERE_REQUIRE_HYBRID=1`), a command sends nothing to a Sphere whose connection's key exchange isn't post-quantum ([above](#post-quantum-key-exchange)).
 
 ### `server.mjs`, the Sphere
 

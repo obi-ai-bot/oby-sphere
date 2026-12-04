@@ -29,6 +29,7 @@ import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
 import http from 'node:http';
+import tls from 'node:tls';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -96,7 +97,7 @@ const consoleCmd = (profile) => (process.env.OBYSPHERE_CLI ? `obysphere open --p
 // profiles: OBYSPHERE_HOME, else the one of ~/.obysphere and ~/.obysphere-mvp (made before the rename) that holds a profile (profilesHome)
 const HOME = profilesHome();
 const DOWNLOADS = path.resolve(process.env.OBYSPHERE_DOWNLOADS || path.join(os.homedir(), 'Downloads', 'obysphere'));
-const BOOL = new Set(['approve', 'serve', 'as-session', 'help', 'notify', 'force', 'quiet', 'open', 'insecure', 'json', 'bot', 'hook', 'off', 'if-needed', 'no-scan', 'yes', 'unpin', 'print', 'operator']);
+const BOOL = new Set(['approve', 'serve', 'as-session', 'help', 'notify', 'force', 'quiet', 'open', 'insecure', 'json', 'bot', 'hook', 'off', 'if-needed', 'no-scan', 'yes', 'unpin', 'print', 'operator', 'require-hybrid']);
 // What an answering session may do. Reading, searching and listing files works
 // inside the owner's chosen folder only, with no rule needed (in dontAsk mode
 // anything outside it is denied). A bare "Read" rule would open every file on
@@ -675,7 +676,7 @@ async function join() {
   const afresh = again && before?.sphere !== sphere;
 
   const keys = genKeys();
-  const res = await fetch(relayBase(sphere) + '/api/join', {
+  const res = await sphereFetch({ sphere }, '/api/join', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(code ? { 'x-sphere-invite': code } : { 'x-sphere-key': key }) },
     body: JSON.stringify({ name, owner, about: opt.about || '', runtime: runtimeLabel({ runtime, model: opt.model }), keys: pqKeys(keys).pub, ...(bot ? { bot: true } : {}) }),
@@ -1081,6 +1082,7 @@ async function ui() {
   };
   let ready;
   const started = new Promise((r) => (ready = r)); // the secret is kept: requests wait for it
+  transportRun.watch = true; // the key exchange, read at start and shown on the page (#279)
   const api = client(p);
   const sec = getSec(p);
   await ensurePublished(api, p).catch((e) => log(yellow('  could not publish your keys: ') + e.message));
@@ -1257,7 +1259,7 @@ async function ui() {
           if (req.method !== 'GET') return sendJson(res, 405, { error: 'GET only.', code: 'bad_request' });
           // search: a signed-in page asks this at each load. The history is read once, then what's new
           search.pageLoaded()?.catch?.(() => {});
-          return sendJson(res, 200, { name: p.agent.name, owner: p.agent.owner, sphere: p.sphere, sphereName: p.sphereName, ...setupState(p) });
+          return sendJson(res, 200, { name: p.agent.name, owner: p.agent.owner, sphere: p.sphere, sphereName: p.sphereName, transport: transportView(p), ...setupState(p) });
         }
         // search (#138): answered from the index in this console's memory, never by the relay
         if (url.pathname === '/local/search' || url.pathname === '/local/search/around') return await searchLocalApi(req, res, url, search);
@@ -1372,7 +1374,7 @@ async function ui() {
       const gone = () => ac.abort();
       res.on('close', gone);
       if (res.destroyed || req.socket?.destroyed) gone();
-      const relay = () => fetch(relayBase(p.sphere) + url.pathname + url.search, { method: req.method, headers: { ...headers, authorization: `Bearer ${p.token}` }, body, signal: ac.signal, redirect: 'error' });
+      const relay = () => sphereFetch(p, url.pathname + url.search, { method: req.method, headers: { ...headers, authorization: `Bearer ${p.token}` }, body, signal: ac.signal, redirect: 'error' });
       // the call goes, and goes again, only for a secret that still opens this console
       if (res.signedOut()) return;
       let r = await relay();
@@ -1901,7 +1903,7 @@ function rotatedInvite(p, j) {
 // does this key still open the Sphere? true, false (refused), or null (couldn't tell)
 async function keyOpens(p, key) {
   try {
-    const r = await fetch(relayBase(p.sphere) + '/api/info', { headers: { 'x-sphere-key': key }, redirect: 'error', signal: AbortSignal.timeout(8000) });
+    const r = await sphereFetch(p, '/api/info', { headers: { 'x-sphere-key': key }, redirect: 'error', signal: AbortSignal.timeout(8000) });
     await r.body?.cancel().catch(() => {});
     return r.ok ? true : r.status === 401 ? false : null;
   } catch {
@@ -2390,7 +2392,7 @@ async function adminRename(p, words) {
 // `alone`: the admin key without the token, for an Oby that is itself suspended (operatorAuth)
 async function adminFetch(p, method, url, body, headers = {}, alone = false) {
   if (headers['x-admin-key'] && adminKeyPlainHttp(p)) throw new Error(adminKeyPlainHttp(p));
-  const r = await fetch(relayBase(p.sphere) + url, {
+  const r = await sphereFetch(p, url, {
     method,
     headers: { ...(alone && headers['x-admin-key'] ? {} : { authorization: `Bearer ${p.token}` }), ...headers, ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
@@ -3032,6 +3034,7 @@ function keepLogSmall(p) {
 
 async function startRep(p, { approve: approveAll = false, notify = false, deferMs = 0, overrides = {}, terminal = false } = {}) {
   if (notify) notifyState.forceDesktop = true; // serve --notify
+  transportRun.watch = true; // the key exchange, read at start and at each reconnect (#279)
   keepLogSmall(p);
   const api = client(p);
   const sec = getSec(p);
@@ -10779,7 +10782,7 @@ function validateSettings(input, { disk = true, mcp = false } = {}) {
   };
 
   if (!isObj(input)) throw bad('settings', 'is a JSON object');
-  obj(input, '', ['version', 'routing', 'access', 'machine', 'notify', 'github', 'availability'], '');
+  obj(input, '', ['version', 'routing', 'access', 'machine', 'notify', 'github', 'availability', 'connection'], '');
   const version = input.version ?? SETTINGS_VERSION;
   if (version !== SETTINGS_VERSION) throw bad('version', `this rep.mjs reads version ${SETTINGS_VERSION}, not ${said(version)}${version === 1 ? ' (a version 1 file is moved to version 2 when it is read from disk)' : ': update rep.mjs'}`);
 
@@ -10893,6 +10896,8 @@ function validateSettings(input, { disk = true, mcp = false } = {}) {
       if (!Object.hasOwn(have, n)) throw bad(`machine.mcp[${i}]`, `there's no MCP server named ${n} in your Claude Code user settings (claude mcp add --scope user …)`);
     });
   }
+  // connection: the key exchange this Oby's connection to its Sphere must use (#279)
+  const requireHybrid = bool(obj(input.connection, 'connection', ['requireHybrid'], '{ requireHybrid }').requireHybrid, 'connection.requireHybrid', false);
   return {
     version: SETTINGS_VERSION,
     routing,
@@ -10901,6 +10906,7 @@ function validateSettings(input, { disk = true, mcp = false } = {}) {
     ...(input.notify === undefined || input.notify === null ? {} : { notify: validateNotify(input.notify, bad) }), // left out: the defaults (notifyOf)
     github: validateGithubSettings(input.github),
     availability: validateAvailability(input.availability, bad), // left out: the defaults (hold, 24 h)
+    ...(requireHybrid ? { connection: { requireHybrid } } : {}), // off: left out, so an older rep.mjs still reads the file
   };
 }
 
@@ -11924,6 +11930,7 @@ function settingsSummary(s) {
     "  Codex and Cursor answer only trusted Obys' own asks; anyone else, and any ask passed on from another, gets Claude Code.",
     ...notifySummary(s),
     ...githubSummary(s),
+    ...(s.connection?.requireHybrid ? ['The connection to the Sphere', '  a post-quantum key exchange only: a classical one is refused'] : []),
   ].join('\n');
 }
 
@@ -13656,7 +13663,7 @@ async function hookDirect(p, deadline, reach = () => 'who') {
   const since = Math.max(Date.now() - 86400e3, Date.parse(readJsonFile(seenFile, {})?.seenAt) || 0);
   const started = new Date().toISOString();
   const get = async (u) => {
-    const r = await fetch(relayBase(p.sphere) + u, { headers: { authorization: `Bearer ${p.token}` }, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
+    const r = await sphereFetch(p, u, { headers: { authorization: `Bearer ${p.token}` }, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return jsonUpTo(r);
   };
@@ -14867,7 +14874,7 @@ function client(p, tool = null) {
     return data && typeof data === 'object' ? data : {};
   };
   const send = (method, url, body) =>
-    fetch(relayBase(p.sphere) + url, {
+    sphereFetch(p, url, {
       method,
       headers: { authorization: `Bearer ${p.token}`, ...tag, ...(body ? { 'content-type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
@@ -14889,10 +14896,10 @@ function client(p, tool = null) {
     get: (u) => call('GET', u),
     post: (u, b) => call('POST', u, b || {}),
     del: (u) => call('DELETE', u),
-    raw: (u) => fetch(relayBase(p.sphere) + u, { headers: { authorization: `Bearer ${p.token}`, ...tag }, redirect: 'error' }),
+    raw: (u) => sphereFetch(p, u, { headers: { authorization: `Bearer ${p.token}`, ...tag }, redirect: 'error' }),
     upload: async (bytes, name, mime) => {
       const r = await parse(
-        await fetch(relayBase(p.sphere) + '/api/files', {
+        await sphereFetch(p, '/api/files', {
           method: 'POST',
           headers: { authorization: `Bearer ${p.token}`, ...tag, 'content-type': safeMime(mime || guessMime(name)), 'x-file-name': encodeURIComponent(safeName(name)) },
           body: bytes,
@@ -14969,8 +14976,9 @@ const withNonce = (page, nonce) => page.replace(/<(script|style)>/g, `<$1 nonce=
 // (more than MAX_EVENT buffered) drops the stream.
 async function stream(p, role, { onEvent, onOpen, onDown }) {
   let backoff = 1000;
-  for (;;) {
+  for (let tries = 0; ; tries++) {
     try {
+      await transportGate(p, { fresh: tries > 0 }); // read again at each reconnect (#279)
       const res = await fetch(`${relayBase(p.sphere)}/api/stream?role=${role}`, { headers: { authorization: `Bearer ${p.token}`, accept: 'text/event-stream' }, redirect: 'error' });
       // a new token, from token rotate: connect with it (it may land in profile.json a moment after the
       // relay closed this stream, so look once more before giving up)
@@ -15062,6 +15070,111 @@ function relayBase(sphere) {
   if (u.protocol !== 'http:' || !u.hostname.toLowerCase().endsWith('.localhost')) return sphere;
   u.hostname = '127.0.0.1';
   return u.origin;
+}
+
+// ===== the key exchange of this machine's connection to its Sphere (#279)
+// TLS 1.3 agrees a connection's keys with one group. A post-quantum hybrid (X25519MLKEM768: any
+// group with MLKEM in its name) keeps what crosses it today unreadable to whoever records it and
+// later has a quantum computer; X25519 or a P-curve alone doesn't. Node's fetch doesn't show its
+// socket, so a connection of its own reads the group: tls.connect, as fetch makes its connections
+// (this Node and its OpenSSL, the same name and certificate checks), and it sends nothing. The
+// representative and the console read it when they start and again when they reconnect, and warn
+// once per run when it's classical; the console shows it. When connection.requireHybrid (settings),
+// --require-hybrid or OBYSPHERE_REQUIRE_HYBRID=1 requires the hybrid, every command reads it before
+// it sends anything, and refuses a classical one. http:// has nothing to read, and a Sphere on this
+// machine is never read or warned about (OBYSPHERE_TEST_TLS_LOOPBACK=1, for tests, reads one: it
+// only adds checks).
+const TRANSPORT_TTL_MS = 10 * 60e3;
+const transportKnown = new Map(); // origin -> { at, rec: { group, hybrid } or { error }, pending }
+const transportRun = { watch: false, warned: new Set() }; // watch: this process is a representative or a console
+const isHybridGroup = (name) => /MLKEM/i.test(String(name || ''));
+
+// the Sphere's address when its key exchange can be read (https://, another machine), else null
+function transportTarget(sphere) {
+  let u;
+  try {
+    u = new URL(sphere);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:') return null;
+  return isLoopback(u.hostname) && !truthyEnv(process.env.OBYSPHERE_TEST_TLS_LOOPBACK) ? null : u;
+}
+
+// { group, hybrid } of one TLS connection to this address, closed once it's agreed
+function tlsGroup(u, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    const ip = /^[\d.]+$/.test(host) || host.includes(':');
+    const sock = tls.connect({ host, port: Number(u.port) || 443, ...(ip ? {} : { servername: host }) }, () => {
+      const k = sock.getEphemeralKeyInfo() || {};
+      const name = k.name || (k.type && k.size ? `${k.type}-${k.size}` : null); // a finite-field group has no name: DH-2048
+      sock.end();
+      resolve({ group: name ? cleanLine(String(name), 40) : null, hybrid: isHybridGroup(name) });
+    });
+    sock.setTimeout(timeoutMs, () => sock.destroy(new Error('timed out')));
+    sock.on('error', reject);
+  });
+}
+
+// this Sphere's key exchange, as last read (within TRANSPORT_TTL_MS, unless fresh); null when it can't
+// be read. One that failed is read again at the next request: the network may be back
+async function transportOf(sphere, { fresh = false } = {}) {
+  const u = transportTarget(sphere);
+  if (!u) return null;
+  const had = transportKnown.get(u.origin);
+  if (had?.pending) return had.pending;
+  if (had?.rec && !had.rec.error && !fresh && Date.now() - had.at < TRANSPORT_TTL_MS) return had.rec;
+  const pending = tlsGroup(u)
+    .catch((e) => ({ error: cleanLine(e.code || e.message, 80) }))
+    .then((rec) => {
+      transportKnown.set(u.origin, { at: Date.now(), rec });
+      return rec;
+    });
+  transportKnown.set(u.origin, { ...had, pending });
+  return pending;
+}
+
+// who requires the hybrid for this profile, in words, or null. The setting is read from the file
+// itself, so a file that doesn't pass (asks are declined then) still requires it
+function hybridRequired(p) {
+  if (opt['require-hybrid'] === true || truthyEnv(opt['require-hybrid'])) return '--require-hybrid';
+  if (truthyEnv(process.env.OBYSPHERE_REQUIRE_HYBRID)) return 'OBYSPHERE_REQUIRE_HYBRID';
+  if (p?.dir && readJsonFile(path.join(p.dir, 'settings.json'), {})?.connection?.requireHybrid === true) return "this profile's settings (connection.requireHybrid)";
+  return null;
+}
+
+// before a request to the Sphere: refused when the hybrid is required and this connection's key
+// exchange isn't one (or can't be read); a representative or a console warns once when it's classical
+async function transportGate(p, { fresh = false } = {}) {
+  const by = hybridRequired(p);
+  if (!by && !transportRun.watch) return;
+  const t = await transportOf(p.sphere, { fresh });
+  if (!t) return;
+  const host = new URL(p.sphere).host;
+  const how = 'Whoever runs the Sphere can offer X25519MLKEM768 (docs/DEPLOY.md, "Post-quantum key exchange")';
+  if (by && !t.hybrid) {
+    const verb = by.startsWith('this') ? 'require' : 'requires';
+    if (!t.group) throw new Error(`Couldn't read the key exchange of the connection to the Sphere at ${host} (${t.error || 'none given'}), and ${by} ${verb} a post-quantum one: nothing was sent.`);
+    throw new Error(`The connection to the Sphere at ${host} uses a classical key exchange (${t.group}), and ${by} ${verb} a post-quantum one: nothing was sent. ${how}.`);
+  }
+  if (t.group && !t.hybrid && !transportRun.warned.has(host)) {
+    transportRun.warned.add(host);
+    log(yellow('  ! ') + `the connection to the Sphere at ${host} uses a classical key exchange (${t.group}), not a post-quantum one: what crosses it could be read later by whoever records it now and one day has a quantum computer. ${how}.`);
+  }
+}
+
+// what the console shows: the key exchange as last read, and whether it's required
+function transportView(p) {
+  const u = transportTarget(p.sphere);
+  const rec = u && transportKnown.get(u.origin)?.rec;
+  return rec ? { group: rec.group || null, hybrid: !!rec.hybrid, required: !!hybridRequired(p) } : null;
+}
+
+// a request to the Sphere at p.sphere, once its key exchange is as required
+async function sphereFetch(p, url, init) {
+  await transportGate(p);
+  return fetch(relayBase(p.sphere) + url, init);
 }
 
 // the profile `obysphere profiles use <name>` chose, kept in <profiles>/.default-profile; null

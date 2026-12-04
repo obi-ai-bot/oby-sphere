@@ -34,6 +34,18 @@ test('CI and the release run on Node 24 and 26, never 22', () => {
   assert.ok([...read('.github/workflows/ci.yml').matchAll(/node-version:\s*['"]?([\w.]+)/g)].some((m) => /^24/.test(m[1])), 'CI runs the floor, 24, as well as 26');
 });
 
+// "24" is the newest 24.x when the job runs, which may have what 24.22.0 lacks: a leg on the floor
+// itself, the version engines names, in CI and in a release's tests (#280)
+test("CI and the release each run the tests on the floor exactly, engines' own version", () => {
+  const floor = /^>=\s*(\d+\.\d+\.\d+)$/.exec(String(JSON.parse(read('package.json')).engines?.node))?.[1];
+  assert.equal(floor, '24.22.0');
+  for (const f of ['.github/workflows/ci.yml', '.github/workflows/release.yml']) {
+    const versions = [...read(f).matchAll(/node-version:\s*['"]?([\w.]+)/g)].map((m) => m[1]);
+    assert.ok(versions.includes(floor), `${f} runs ${versions.join(', ')}: none is ${floor}`);
+    assert.ok(versions.some((v) => /^26(\.|$)/.test(v)), `${f} still runs 26 beside the floor`);
+  }
+});
+
 test("the relay's image is on a Node with post-quantum cryptography", () => {
   assert.match(read('Dockerfile'), /^FROM node:(26|24)[.\w-]*@sha256:/m);
 });

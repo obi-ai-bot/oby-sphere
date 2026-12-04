@@ -36,6 +36,7 @@
 //                   [--asks-per-min 30] [--writes-per-min 120] [--max-file-bytes N]
 
 import http from 'node:http';
+import tls from 'node:tls';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -1445,6 +1446,35 @@ redis.call('SET', KEYS[1], ARGV[1])
 redis.call('SET', KEYS[2], '0')
 return 1`;
 
+// The key exchange of the relay's connection to Upstash (#279), logged once at start: a TLS
+// connection of its own to the same host (as fetch makes them: this Node and its OpenSSL, the same
+// certificate checks) that sends nothing, so not the token either. Neither the address nor the
+// token is logged. A group with MLKEM in its name is a post-quantum hybrid. Over http://, or to
+// this machine (a test's fake), there's nothing to log (OBYSPHERE_TEST_TLS_LOOPBACK=1 reads one there)
+function upstashKeyExchange() {
+  let u;
+  try {
+    u = new URL(CFG.redisUrl);
+  } catch {
+    return;
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  const loopback = /^(localhost|::1|127(\.\d{1,3}){3})$/i.test(host) || /\.localhost$/i.test(host);
+  if (u.protocol !== 'https:' || (loopback && !/^(1|true|yes|on)$/i.test(process.env.OBYSPHERE_TEST_TLS_LOOPBACK || ''))) return;
+  const ip = /^[\d.]+$/.test(host) || host.includes(':');
+  const sock = tls.connect({ host, port: Number(u.port) || 443, ...(ip ? {} : { servername: host }) }, () => {
+    const k = sock.getEphemeralKeyInfo() || {};
+    const name = String(k.name || (k.type && k.size ? `${k.type}-${k.size}` : '')).replace(/[^\w.-]/g, '').slice(0, 40); // a finite-field group has no name: DH-2048
+    sock.end();
+    if (/MLKEM/i.test(name)) console.log(`  Upstash: a post-quantum key exchange (${name})`);
+    else console.log(`  Upstash: a classical key exchange (${name || 'not named'}), not post-quantum`);
+  });
+  sock.setTimeout(5000, () => sock.destroy(new Error('timed out')));
+  // the code only: a message may name the host
+  sock.on('error', (e) => console.log(`  Upstash: its key exchange couldn't be read (${String(e.code || 'an error').replace(/[^\w.-]/g, '').slice(0, 40)})`));
+  sock.unref();
+}
+
 function redisStore() {
   const K = {
     log: CFG.prefix + 'log', // the log until its first compaction; then a string that says where it went
@@ -2036,6 +2066,8 @@ function redisStore() {
       // the version floor first: a relay older than it reads and writes nothing else here
       const floor = checkFloor((await call(['LRANGE', K.floor, '0', '-1'])) || [], K.floor);
       if (floorBelow(floor)) await call(['RPUSH', K.floor, STORE_FLOOR]);
+      upstashKeyExchange(); // logged when it's known; the start doesn't wait for it
+
       await lock(syncLocked);
       let created = false;
       if (!S.sphere) {

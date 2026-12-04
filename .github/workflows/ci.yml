@@ -2,9 +2,9 @@
 # needed), a pull request's commits scanned for secrets (gitleaks), the Docker image building
 # and answering its health check, the background service and the other Windows paths on
 # Windows (their own test files only, with the real Task Scheduler too), and the console in a
-# real browser (Playwright, Chromium and axe-core, installed in that job only). Node 24, the
-# floor (package.json's engines: 24.22 or newer), and 26, the current LTS: the tests run once
-# on each, Linux on 24 and macOS on 26, and the other jobs on 26.
+# real browser (Playwright, Chromium and axe-core, installed in that job only). Node 24.22.0, the
+# floor itself (package.json's engines: 24.22.0 or newer), and 26, the current LTS: the tests run
+# once on each, Linux on 24.22.0 and macOS on 26, and the other jobs on 26.
 name: CI
 
 on:
@@ -25,10 +25,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # each Node once, not every system twice: the floor on Linux, the current LTS on macOS
+        # each Node once, not every system twice: the floor on Linux, the current LTS on macOS.
+        # The floor exactly, as engines names it: "24" would be the newest 24.x (#280)
         include:
           - os: ubuntu-latest
-            node-version: 24
+            node-version: 24.22.0
           - os: macos-latest
             node-version: 26
     runs-on: ${{ matrix.os }}
