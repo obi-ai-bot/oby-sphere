@@ -12,7 +12,7 @@
 // No dependencies.
 
 import { spawn } from 'node:child_process';
-import { findCli, hasProfile, profileUnclear, profileMissing, nodeMajor, cliCommand, NODE_MIN } from './find-cli.mjs';
+import { findCli, hasProfile, profileUnclear, profileMissing, nodeOk, cliCommand } from './find-cli.mjs';
 
 // 5 seconds at most (tests may make it shorter, never longer)
 const LIMIT_MS = Math.min(5000, Math.max(50, Number(process.env.OBYSPHERE_HOOK_TIMEOUT_MS) || 5000));
@@ -22,7 +22,7 @@ const quiet = () => process.exit(0);
 
 try {
   const cli = findCli();
-  if (!cli || (cli.rep && nodeMajor() < NODE_MIN) || !hasProfile() || profileUnclear() || profileMissing()) quiet();
+  if (!cli || (cli.rep && !nodeOk()) || !hasProfile() || profileUnclear() || profileMissing()) quiet();
   const { cmd, args, shell } = cliCommand(cli, ['inbox', '--hook']);
   const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'], shell, windowsHide: true });
   const stop = () => {

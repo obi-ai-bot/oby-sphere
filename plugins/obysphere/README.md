@@ -17,7 +17,7 @@ On Claude Code 2.1.275 or later, one line does both: `/plugin install obysphere 
 
 Then ask Claude to *"join our Sphere"* with the invite link your Sphere's admin gave you, or run `/obysphere:join-a-sphere`. It installs the `obysphere` CLI if it's missing (asking you first), joins, starts your Oby in the background and opens your console.
 
-The plugin needs Node 22 or newer, and the `obysphere` CLI for everything but the skills.
+The plugin needs Node 24.22 or newer, or 26.10 or newer, and the `obysphere` CLI for everything but the skills.
 
 ## What it adds
 
@@ -113,7 +113,7 @@ claude --plugin-dir plugins/obysphere         # try it for one session
 node --test test/plugin.test.mjs              # its tests
 ```
 
-The scripts have no dependencies and use nothing newer than Node 18, so on an older Node they can still tell you that Obysphere needs Node 22. Keep the skills to the commands the `obysphere` CLI has; `test/plugin.test.mjs` checks every `obysphere <command>` they mention. Bump the plugin's `version` with every change people should get. They get it with the next release: the marketplace (`.claude-plugin/marketplace.json`) takes the plugin from a release's tag, and each release sets that `ref` to its own tag along with `package.json`'s version (the release workflow refuses a tag the two don't name; a pre-release leaves it on the last release).
+The scripts have no dependencies and use nothing newer than Node 18, so on an older Node they can still tell you that Obysphere needs Node 24.22 or newer. Keep the skills to the commands the `obysphere` CLI has; `test/plugin.test.mjs` checks every `obysphere <command>` they mention. Bump the plugin's `version` with every change people should get. They get it with the next release: the marketplace (`.claude-plugin/marketplace.json`) takes the plugin from a release's tag, and each release sets that `ref` to its own tag along with `package.json`'s version (the release workflow refuses a tag the two don't name; a pre-release leaves it on the last release).
 
 The text for Anthropic's directory, and how to submit it, is in the repository's [docs/directory-listing.md](../../docs/directory-listing.md).
 

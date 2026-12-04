@@ -8737,7 +8737,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       '',
       `If you're Claude Code, ask me to type /plugin marketplace add ${REPO}, then /plugin install obysphere@obysphere, and use its join-a-sphere skill with the invite link below.`,
       '',
-      'Otherwise, install the Obysphere CLI (it needs Node 22 or later):',
+      'Otherwise, install the Obysphere CLI (it needs Node 24.22 or later, or 26.10 or later):',
       INSTALL_CMD,
       '',
       'Ask me for my name, a short handle (like "alice") and the one folder my Oby may read. Then join with this invite link:',
@@ -8753,7 +8753,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function inviteCommands(link, flag = '') {
     const who = '--name <handle> --owner "<Their Name>"';
     return [
-      ['1. Install the Obysphere CLI (it needs Node 22 or later)', INSTALL_CMD],
+      ['1. Install the Obysphere CLI (it needs Node 24.22 or later, or 26.10 or later)', INSTALL_CMD],
       ['2. Join, choosing the folder their Oby may read', `obysphere join "${link}"${flag} ${who} --about "<what their Oby knows>" --cwd <folder it may read>`],
       ['3. Go online in the background, so others can ask them', 'obysphere start'],
       ['4. Open their console, signed in as them', 'obysphere open'],

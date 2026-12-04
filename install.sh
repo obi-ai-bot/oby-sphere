@@ -9,7 +9,7 @@
 #
 # It puts the app in ~/.local/share/obysphere/<version>/ (OBYSPHERE_APP_HOME), points
 # `current` at it, and adds ~/.local/bin/obysphere (OBYSPHERE_BIN_DIR). It never creates
-# ~/.obysphere: your profiles appear when you join. Needs Node 22 or later.
+# ~/.obysphere: your profiles appear when you join. Needs Node 24.22 or later, or 26.10 or later.
 #
 # Everything happens in main, run on the script's last line: a download cut short runs nothing.
 set -eu
@@ -82,18 +82,24 @@ done
 [ -n "$full" ] || fail "your PATH has no full folders (ones starting with /), so there's no node, curl or tar to run."
 PATH="$full"
 
-# ---- Node 22 or later
+# ---- Node 24.22 or later on the 24 line, 26.10 or later on 26, or any from 27: with the
+# post-quantum cryptography a Sphere seals and signs with (ML-KEM, ML-DSA)
 if ! command -v node >/dev/null 2>&1; then
-  fail "the Obysphere needs Node 22 or later, and there's no node on this computer.
-  Install it from https://nodejs.org (or: brew install node, or nvm install 22), then run this again."
+  fail "the Obysphere needs Node 24.22 or later, or 26.10 or later, and there's no node on this computer.
+  Install it from https://nodejs.org (or: brew install node, or nvm install 24), then run this again."
 fi
 node_version="$(node --version 2>/dev/null || true)"
 node_major="${node_version#v}"
+case "$node_major" in *.*) node_minor="${node_major#*.}" ;; *) node_minor=0 ;; esac
 node_major="${node_major%%.*}"
+node_minor="${node_minor%%.*}"
 case "$node_major" in ''|*[!0-9]*) node_major=0 ;; esac
-if [ "$node_major" -lt 22 ]; then
-  fail "the Obysphere needs Node 22 or later; this computer has ${node_version:-an unknown version}.
-  Install a newer one from https://nodejs.org (or: brew upgrade node, or nvm install 22), then run this again."
+case "$node_minor" in ''|*[!0-9]*) node_minor=0 ;; esac
+if [ "$node_major" -ge 27 ] || { [ "$node_major" -eq 26 ] && [ "$node_minor" -ge 10 ]; } || { [ "$node_major" -eq 24 ] && [ "$node_minor" -ge 22 ]; }; then
+  :
+else
+  fail "the Obysphere needs Node 24.22 or later, or 26.10 or later; this computer has ${node_version:-an unknown version}.
+  Install a newer one from https://nodejs.org (or: brew upgrade node, or nvm install 24), then run this again."
 fi
 
 # ---- tools: curl (https only, redirects too), a SHA-256, tar. Not wget: its --https-only is for

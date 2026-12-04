@@ -13,7 +13,7 @@
 // in a URL: a new Sphere's keys stay in a file only you can read, and reach the
 // Vercel CLI on stdin.
 //
-// Zero dependencies. Node 22+.
+// Zero dependencies. Node 24.22 or later, or 26.10 or later.
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -1426,9 +1426,10 @@ async function doctor() {
   const note = (w, more) => say(`  ${yellow('!')} ${w}${more ? `\n      ${more}` : ''}`);
 
   say(bold('This computer'));
-  const major = Number(process.versions.node.split('.')[0]);
-  if (major >= 22) ok(`Node ${process.versions.node}`);
-  else no(`Node ${process.versions.node}: the Obysphere needs Node 22 or later`, 'Install it from https://nodejs.org, then run this again.');
+  // 24.22 or later on the 24 line, 26.10 or later on 26, or any from 27: post-quantum cryptography (#252)
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major >= 27 || (major === 26 && minor >= 10) || (major === 24 && minor >= 22)) ok(`Node ${process.versions.node}`);
+  else no(`Node ${process.versions.node}: the Obysphere needs Node 24.22 or later, or 26.10 or later`, 'Install it from https://nodejs.org, then run this again.');
   const cur = linkName(path.join(APP_HOME, 'current'));
   if (cur && fs.existsSync(path.join(APP_HOME, cur, 'rep.mjs'))) {
     ok(`installed: ${cur}`, path.join(APP_HOME, 'current'));

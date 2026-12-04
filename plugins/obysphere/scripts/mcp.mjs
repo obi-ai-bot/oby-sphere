@@ -8,7 +8,7 @@
 // go on to `mcp` (for example `--profile work`); so does the environment
 // (OBYSPHERE_PROFILE, OBYSPHERE_HOME).
 //
-// Until the CLI is installed, on Node 22 or newer, and has joined a Sphere, it
+// Until the CLI is installed, on Node 24.22 or newer (or 26.10 or newer), and has joined a Sphere, it
 // serves one tool instead, obysphere_setup, that says how. It never installs or
 // downloads anything itself.
 //
@@ -17,19 +17,19 @@
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import readline from 'node:readline';
-import { findCli, hasProfile, profiles, profileUnclear, profileMissing, chosenProfile, nodeMajor, cliCommand, NODE_MIN } from './find-cli.mjs';
+import { findCli, hasProfile, profiles, profileUnclear, profileMissing, chosenProfile, nodeOk, cliCommand, NODE_NEEDS } from './find-cli.mjs';
 
 // where the installer's one-line command is, named rather than linked: the plugin carries no
 // download-and-run command, and its scripts name no web address (the plugin directory flags both)
 const INSTALL_DOCS = "the project's README on GitHub (the obi-ai-bot/oby-sphere repository), under Get started › With the CLI; the join-a-sphere skill links to it";
 
-const VERSION = '0.3.2';
+const VERSION = '0.3.3';
 const ARGS = process.argv.slice(2);
 
 // why the CLI can't serve yet: 'install', 'node', 'join', 'several' or 'missing'; null when it can
 function blocker(cli) {
   if (!cli) return 'install';
-  if (cli.rep && nodeMajor() < NODE_MIN) return 'node';
+  if (cli.rep && !nodeOk()) return 'node';
   if (!hasProfile()) return 'join';
   if (profileUnclear(ARGS)) return 'several';
   if (profileMissing(ARGS)) return 'missing';
@@ -160,10 +160,10 @@ function setupText(startError) {
   ];
   const head = {
     install: "Obysphere isn't installed on this computer yet.",
-    node: `Obysphere needs Node ${NODE_MIN} or newer, and this is Node ${process.versions.node}. Install Node ${NODE_MIN} (from nodejs.org, or nvm install ${NODE_MIN}) so Claude Code's \`node\` is 22 or newer.`,
+    node: `Obysphere needs ${NODE_NEEDS}, and this is Node ${process.versions.node}. Install a newer Node (from nodejs.org, or nvm install 24) so Claude Code's \`node\` is one of those.`,
     join: `The obysphere CLI is installed${now?.bin ? ` (${now.bin})` : now?.rep ? ` (${now.rep})` : ''}, but this computer hasn't joined a Sphere yet.`,
   }[why];
-  const steps = why === 'install' ? [`Check Node: node --version (${NODE_MIN} or newer).`, ...install, ...join] : why === 'join' || !hasProfile() ? join : [];
+  const steps = why === 'install' ? ['Check Node: node --version (24.22 or newer, or 26.10 or newer).', ...install, ...join] : why === 'join' || !hasProfile() ? join : [];
   if (!steps.length) return [head, '', reconnect].join('\n');
   let n = 0;
   const numbered = steps.map((s) => (s.startsWith('   ') ? s : `${++n}. ${s}`));

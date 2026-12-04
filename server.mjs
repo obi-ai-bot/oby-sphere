@@ -29,7 +29,8 @@
 //          linearizable; each instance replays the log into its own maps. Now
 //          and then the log's head is folded into a snapshot (compaction).
 //
-// The API is in API.md. Zero dependencies. Node 22+.
+// The API is in API.md. Zero dependencies. Node 24.22 or later, or 26.10 or later: on a Node
+// without post-quantum cryptography it refuses to start (pqMissing).
 //   node server.mjs [--port 4848] [--host 0.0.0.0] [--name …] [--key <join key>] [--admin-key <key>]
 //                   [--data ./data] [--store fs|redis] [--sealed] [--trust-proxy]
 //                   [--asks-per-min 30] [--writes-per-min 120] [--max-file-bytes N]
@@ -50,6 +51,13 @@ const IS_MAIN = (() => {
     return false;
   }
 })();
+// before anything else: `node server.mjs` stops here, and on Vercel every request is refused, the
+// reason in the log (see start)
+const NO_PQ = pqMissing();
+if (NO_PQ && IS_MAIN) {
+  console.error(NO_PQ);
+  process.exit(1);
+}
 const args = IS_MAIN ? parseArgs(process.argv.slice(2)) : {};
 const env = process.env;
 const ON_VERCEL = env.VERCEL === '1';
@@ -3679,7 +3687,8 @@ let restarting = null;
 let proxyWarned = false;
 const start = () => {
   startedAt = Date.now();
-  return init().then(
+  // a Node without post-quantum cryptography (pqMissing) can't start, however often it's tried
+  return (NO_PQ ? Promise.reject(Object.assign(new Error(NO_PQ), { final: true })) : init()).then(
     () => { readyErr = null; },
     (e) => {
       readyErr = e;
@@ -5388,6 +5397,43 @@ function parseArgs(argv) {
 }
 
 // ================================================================ start and stop
+
+// The post-quantum cryptography sealing needs (#251): ML-KEM-1024 with crypto.encapsulate, ECDH
+// P-384, ML-DSA-87 and ECDSA P-384, each made, used and checked once (about 5 ms); an older Node
+// has no ML-KEM or ML-DSA. null when all four work, else the one line that refuses this Node
+function pqMissing() {
+  const msg = Buffer.from('obysphere/self-test');
+  const checks = {
+    'ML-KEM-1024': () => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ml-kem-1024');
+      const { sharedKey, ciphertext } = crypto.encapsulate(publicKey);
+      return ciphertext.length === 1568 && crypto.decapsulate(privateKey, ciphertext).equals(sharedKey);
+    },
+    'ECDH P-384': () => {
+      const a = crypto.createECDH('secp384r1');
+      const b = crypto.createECDH('secp384r1');
+      const [pa, pb] = [a.generateKeys(), b.generateKeys()];
+      return a.computeSecret(pb).equals(b.computeSecret(pa));
+    },
+    'ML-DSA-87': () => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ml-dsa-87');
+      const sig = crypto.sign(null, msg, privateKey);
+      return sig.length === 4627 && crypto.verify(null, msg, publicKey, sig);
+    },
+    'ECDSA P-384': () => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-384' });
+      return crypto.verify('sha384', msg, publicKey, crypto.sign('sha384', msg, privateKey));
+    },
+  };
+  for (const [name, works] of Object.entries(checks)) {
+    let ok = false;
+    try {
+      ok = works() === true;
+    } catch {}
+    if (!ok) return `The Sphere needs Node 24.22 or later, or 26.10 or later, for its post-quantum cryptography: this Node, ${process.version}, has no working ${name}. Install one from https://nodejs.org.`;
+  }
+  return null;
+}
 
 async function init() {
   strongEnough('The join key (SPHERE_KEY / --key)', CFG.key);

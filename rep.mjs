@@ -19,7 +19,8 @@
 // to read it. Its keys live in the profile folder; peers' keys are pinned on
 // first sight (peers.json).
 //
-// Zero dependencies. Node 22+. One file.
+// Zero dependencies. Node 24.22 or later, or 26.10 or later: on a Node without post-quantum
+// cryptography every command refuses to run (pqMissing). One file.
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -30,6 +31,54 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+
+// before anything else, for every command; 2 for `admin audit verify`, where 1 says the log doesn't
+// check (FAIL_CODE)
+{
+  const missing = pqMissing();
+  if (missing) {
+    process.stderr.write(missing + '\n');
+    const argv = process.argv.slice(2);
+    process.exit(argv[0] === 'admin' && argv.includes('audit') && argv.includes('verify') ? 2 : 1);
+  }
+}
+
+// The post-quantum cryptography sealing needs (#251): ML-KEM-1024 with crypto.encapsulate, ECDH
+// P-384, ML-DSA-87 and ECDSA P-384, each made, used and checked once (about 5 ms); an older Node
+// has no ML-KEM or ML-DSA. null when all four work, else the one line that refuses this Node
+function pqMissing() {
+  const msg = Buffer.from('obysphere/self-test');
+  const checks = {
+    'ML-KEM-1024': () => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ml-kem-1024');
+      const { sharedKey, ciphertext } = crypto.encapsulate(publicKey);
+      return ciphertext.length === 1568 && crypto.decapsulate(privateKey, ciphertext).equals(sharedKey);
+    },
+    'ECDH P-384': () => {
+      const a = crypto.createECDH('secp384r1');
+      const b = crypto.createECDH('secp384r1');
+      const [pa, pb] = [a.generateKeys(), b.generateKeys()];
+      return a.computeSecret(pb).equals(b.computeSecret(pa));
+    },
+    'ML-DSA-87': () => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ml-dsa-87');
+      const sig = crypto.sign(null, msg, privateKey);
+      return sig.length === 4627 && crypto.verify(null, msg, publicKey, sig);
+    },
+    'ECDSA P-384': () => {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-384' });
+      return crypto.verify('sha384', msg, publicKey, crypto.sign('sha384', msg, privateKey));
+    },
+  };
+  for (const [name, works] of Object.entries(checks)) {
+    let ok = false;
+    try {
+      ok = works() === true;
+    } catch {}
+    if (!ok) return `Obysphere needs Node 24.22 or later, or 26.10 or later, for its post-quantum cryptography: this Node, ${process.version}, has no working ${name}. Install one from https://nodejs.org.`;
+  }
+  return null;
+}
 
 // Windows looks for a program in the folder you're in before PATH (a shared repository, while an
 // answer runs there), unless this says not to. Every program here is started by its full path

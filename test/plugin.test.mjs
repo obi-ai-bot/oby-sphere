@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { which, findCli, hasProfile, chosenProfile, profileUnclear, profileMissing } from '../plugins/obysphere/scripts/find-cli.mjs';
+import { which, findCli, hasProfile, chosenProfile, profileUnclear, profileMissing, nodeOk, NODE_NEEDS } from '../plugins/obysphere/scripts/find-cli.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -169,7 +169,7 @@ describe('the plugin and its marketplace', () => {
   test('plugin.json: name, version, links, license, icon and the channel', () => {
     const m = readJson(path.join(PLUGIN, '.claude-plugin', 'plugin.json'));
     assert.equal(m.name, 'obysphere');
-    assert.equal(m.version, '0.3.2');
+    assert.equal(m.version, '0.3.3');
     assert.equal(m.license, 'Apache-2.0');
     assert.equal(m.homepage, 'https://github.com/obi-ai-bot/oby-sphere');
     assert.equal(m.repository, 'https://github.com/obi-ai-bot/oby-sphere');
@@ -602,6 +602,12 @@ describe('the MCP server (scripts/mcp.mjs)', () => {
 });
 
 describe('finding the CLI (scripts/find-cli.mjs)', () => {
+  test('the Node the CLI needs: 24.22 or newer on the 24 line, 26.10 or newer on 26, or any from 27 (#252)', () => {
+    for (const v of ['24.22.0', 'v24.23.0', '26.10.0', '26.14.0', '27.0.0', '30.1.2']) assert.equal(nodeOk(v), true, v);
+    for (const v of ['18.19.0', '22.23.1', 'v24.21.9', '24', '25.9.0', '26.9.0', '', 'x']) assert.equal(nodeOk(v), false, v);
+    assert.match(NODE_NEEDS, /Node 24\.22 or newer, or 26\.10 or newer/);
+  });
+
   test('PATH first, then $OBYSPHERE_APP_HOME, then ~/.local/share/obysphere; a file that is not executable is skipped', { skip: !POSIX && 'modes' }, () => {
     const c = computer();
     assert.equal(findCli(c.env), null);

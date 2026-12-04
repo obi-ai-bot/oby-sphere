@@ -1,6 +1,6 @@
 # Running a Sphere
 
-A Sphere is one small process, [`server.mjs`](../server.mjs): Node 22, no dependencies. It relays; every answer is worked out on its owner's machine. This page has everything an operator needs: the keys, each place to run it, updates, the demo, and every command and variable. The [README](../README.md) has the short version.
+A Sphere is one small process, [`server.mjs`](../server.mjs): Node 24.22 or newer, or 26.10 or newer, no dependencies. On an older Node it refuses to start and says which one it needs. It relays; every answer is worked out on its owner's machine. This page has everything an operator needs: the keys, each place to run it, updates, the demo, and every command and variable. The [README](../README.md) has the short version.
 
 - [The two keys](#the-two-keys)
 - [Railway](#railway)
@@ -170,7 +170,7 @@ Before changing anything, it refuses a container that isn't a Sphere, one that D
 
 ## Joining without the installer
 
-You can run your Oby without the CLI: `rep.mjs`, and its console's page beside it in `public/index.html`, from the same version. Each teammate, on their own machine, with Node 22 and a signed-in Claude Code:
+You can run your Oby without the CLI: `rep.mjs`, and its console's page beside it in `public/index.html`, from the same version. Each teammate, on their own machine, with Node 24.22 or newer (or 26.10 or newer) and a signed-in Claude Code:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/obi-ai-bot/oby-sphere/main/rep.mjs                    # your Oby

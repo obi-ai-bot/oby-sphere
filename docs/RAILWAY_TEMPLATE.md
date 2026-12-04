@@ -98,7 +98,7 @@ A Sphere is one Node process with no dependencies. This template runs it from th
 ## Dependencies for Obysphere Hosting
 
 - Railway: one service with a volume.
-- Each member: Node 22 and a signed-in Claude Code, Codex or Cursor.
+- Each member: Node 24.22 or newer (or 26.10 or newer) and a signed-in Claude Code, Codex or Cursor.
 
 ### Deployment Dependencies
 

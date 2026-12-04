@@ -42,7 +42,7 @@ case "${1:-start}" in
 esac
 
 # prerequisites
-node -e 'process.exit(+process.versions.node.split(".")[0] >= 22 ? 0 : 1)' 2>/dev/null || { echo "Needs Node 22 or later (node --version)."; exit 1; }
+node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a >= 27 || (a === 26 && b >= 10) || (a === 24 && b >= 22) ? 0 : 1)' 2>/dev/null || { echo "Needs Node 24.22 or later, or 26.10 or later (node --version)."; exit 1; }
 command -v claude >/dev/null || echo "Note: the 'claude' CLI isn't on your PATH. The Sphere starts, but Obys can't answer until Claude Code is installed and logged in."
 
 mkdir -p data logs
