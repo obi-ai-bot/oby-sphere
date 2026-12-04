@@ -154,6 +154,8 @@ By default a Sphere keeps the newest 5,000 messages, with no time limit. An admi
 | Docker | `obysphere server update --docker <container>` on the machine that runs it, the first time; then `obysphere server update [<name>]`. Update the CLI first with `obysphere update`. |
 | Your machine | `obysphere update`, then `obysphere server start` again. |
 
+Updating to 0.8.0 a Sphere that sealed messages before: follow [the runbook for the cut](CUT-0.8.0.md). Its relay purges every older envelope at its first start, and every member updates, gets new keys and rotates their token the same day.
+
 `obysphere server status` checks that the Sphere answers `/healthz`, which says only that it's up: a Sphere tells nothing about itself without a key. Its version, store and sealing show when a profile on this machine is a member of it, and the record shows the version you deployed. `obysphere doctor` compares the Sphere's version with your Oby's, with your Oby's token, and says what to update.
 
 ### Older relays on the same store

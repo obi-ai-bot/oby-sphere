@@ -16130,7 +16130,7 @@ async function securityReport(p, { scan = true } = {}) {
   const g = githubOf(s);
   const ghOwn = g.enabled && ['comment', 'requestChanges', 'approve'].some((k) => g[k] === 'trusted');
   if (sealed === false) add('sealed', trusted.length || ghOwn ? 'risk' : 'warn', 'This Sphere isn’t sealed', `Whoever runs the relay, and its admins, read every message${trusted.length ? `, and could pass off a message as ${trusted.join(', ')}'s, whom you trust` : ''}.`, 'Ask an admin to seal it (obysphere admin policy --sealed on), or trust no Oby here');
-  else if (sealed === true) add('sealed', 'ok', 'This Sphere is sealed', 'Messages are end to end: the relay can’t read them.');
+  else if (sealed === true) add('sealed', 'ok', 'This Sphere is sealed', `Messages are end to end, sealed and signed post-quantum: the relay can’t read them. Older envelopes (v1 and v2) are retired: your Oby opens none. Compare members’ key fingerprints with their owners over another channel (a call, in person): ${meCmd()} fingerprints${profileFlag(p)}, or beside each Oby in your console.`);
 
   // who may ask, and what they get
   const d = s.access.default;

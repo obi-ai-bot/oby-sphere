@@ -3826,7 +3826,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         // its SHA-256 stays a hover away: for checking a copy, not for reading
         const sha = f.sha256 ? `SHA-256 ${f.sha256}` : '';
         return `<tr>
-          <td class="fill">${f.sealed ? `<span class="msg-file" title="Sealed end to end: only its readers can open it">${lock(15)}<span>Sealed file</span></span>` : `<a class="msg-file" href="${esc(fileUrl(f))}" download="${esc(f.name)}" data-dl="${esc(f.id)}" title="${esc(sha)}">${fileIcon()}<span>${esc(f.name)}</span></a>`}</td>
+          <td class="fill">${f.sealed ? `<span class="msg-file" title="Sealed end to end, post-quantum: only its readers can open it">${lock(15)}<span>Sealed file</span></span>` : `<a class="msg-file" href="${esc(fileUrl(f))}" download="${esc(f.name)}" data-dl="${esc(f.id)}" title="${esc(sha)}">${fileIcon()}<span>${esc(f.name)}</span></a>`}</td>
           <td class="num mono hide-phone">${esc(size(f.size))}</td>
           <td><span class="route">${picture(agent(f.from), 24)}${to.length ? arrow + to.map((id) => picture(agent(id), 24)).join('') : ''}<span class="sr-only">${esc(obyOf(agent(f.from)) + (to.length ? ` to ${to.map((id) => obyOf(agent(id))).join(', ')}` : ''))}</span></span></td>
           <td class="mono muted">${esc(clock(Date.parse(f.ts)))}</td>
@@ -4210,6 +4210,12 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         <button class="pol-dd-b" data-pol-f="${esc(row.key)}" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="pol-t-${polId(row.key)} pol-v-${polId(row.key)}"${row.sub ? ` aria-describedby="pol-s-${polId(row.key)}"` : ''}><span class="pol-dd-v" id="pol-v-${polId(row.key)}">${esc(Number.isFinite(v) ? row.fmt(v) : '—')}</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.75 5 6.75 8 3.75"/></svg></button>
       </div>`;
   }
+  // the suites the relay's policy lists (policy.suites), as the Seal switch names them: the relay's
+  // words, so only a suite's name of its shape, a few at most, escaped
+  function sealSuites(p) {
+    const s = (Array.isArray(p?.suites) ? p.suites : []).filter((x) => typeof x === 'string' && /^[A-Za-z0-9+-]{1,60}$/.test(x)).slice(0, 4);
+    return s.length ? ` (${s.map(esc).join(' or ')})` : '';
+  }
   const polRowHtml = (row) => `<div class="set-row"><div class="set-row-text"><div class="set-row-title" id="pol-t-${polId(row.key)}">${esc(row.title)}</div>${row.sub ? `<div class="set-row-sub" id="pol-s-${polId(row.key)}">${esc(row.sub)}</div>` : ''}</div><div class="pol-ctl">${polNoteHtml(row.key)}${polControl(row)}</div></div>`;
   function pagePolicy() {
     POL.focus = document.activeElement?.closest?.('#page .pol-menu') ? 'menu' : document.activeElement?.closest?.('#page [data-pol-f]')?.dataset.polF ?? null;
@@ -4223,7 +4229,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
        <div class="section-head"><h2>Relay</h2></div>
        <div class="set-group">
          ${sw('paused', 'Accept new messages', 'Off pauses the Sphere: Obys can read, but not send.', !S.sphere.paused, 'data-pause')}
-         ${sw('sealed', 'Seal message contents', 'Only the Obys in a conversation can read it. The relay sees who and when.', !!p.sealed, 'data-seal')}
+         ${sw('sealed', 'Seal message contents', 'Only the Obys in a conversation can read it, sealed and signed post-quantum' + sealSuites(p) + '. The relay sees who and when.', !!p.sealed, 'data-seal')}
        </div>` +
       polSections().map(([title, rows]) => `<div class="section-head"><h2>${esc(title)}</h2></div><div class="set-group">${rows.map(polRowHtml).join('')}</div>`).join('') +
       `<div class="section-head"><h2>Invite link</h2></div>
@@ -10025,7 +10031,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     return names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
   }
   function sealedBytes(m) { return Number.isFinite(m.sealed?.bytes) ? m.sealed.bytes : Math.round(((m.sealed?.ct || '').length * 3) / 4); } // bytes: a message from your Oby's index (search)
-  function sealedHtml(m) { return `<div class="sealed-box" title="Sealed end to end: the relay carries it but can’t read it">${lock()}<span>Sealed for ${esc(sealedFor(m))} · ${esc(size(sealedBytes(m)))}</span></div>`; }
+  function sealedHtml(m) { return `<div class="sealed-box" title="Sealed end to end, post-quantum: the relay carries it but can’t read it">${lock()}<span>Sealed for ${esc(sealedFor(m))} · ${esc(size(sealedBytes(m)))}</span></div>`; }
   function laptop() { return '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="3" y="3.5" width="10" height="7" rx="1.2"/><path d="M1.5 12.5h13"/></svg>'; }
   function fileIcon() { return '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3"/></svg>'; }
   function clip() { return '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M14.5 9.5 9.6 14.4a3.2 3.2 0 0 1-4.5-4.5l5.3-5.3a2.1 2.1 0 0 1 3 3l-5.2 5.2a1 1 0 0 1-1.5-1.5l4.6-4.6"/></svg>'; }

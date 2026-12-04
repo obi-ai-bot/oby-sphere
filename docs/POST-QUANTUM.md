@@ -21,7 +21,7 @@ A Sphere keeps every sealed message: in `messages.jsonl`, in Redis, in backups. 
 
 Ed25519 anchors more than signatures: pins (first sight), v2's replay protection, the relay's own check of every sealed message.
 
-**Not affected:** AES-256-GCM, SHA-256, HMAC-SHA-256 (the audit chain, credential hashes, the console's hello), HKDF, scrypt. HTTPS on Vercel and Railway already negotiates the hybrid `X25519MLKEM768` (measured with OpenSSL 3.6 on 2026-12-03).
+**Not affected:** AES-256-GCM, SHA-256, HMAC-SHA-256 (the audit chain, credential hashes, the console's hello), HKDF. `SECURITY.md` lists every algorithm the code uses, and where ([Cryptography](../SECURITY.md#cryptography-what-this-sphere-uses-and-where)); `test/crypto-inventory.test.mjs` keeps that list true. HTTPS on Vercel and Railway already negotiates the hybrid `X25519MLKEM768` (measured with OpenSSL 3.6 on 2026-12-03); each member's Oby shows the key exchange of its connection to the Sphere and can require the hybrid, and the relay logs its connection's to Upstash ([DEPLOY.md](DEPLOY.md#post-quantum-key-exchange)).
 
 ## The suite
 
@@ -34,10 +34,10 @@ MLKEM1024-P384+MLDSA87-ECDSA-P384
 | Part | Algorithm | Spec | Sizes |
 |---|---|---|---|
 | Sealing to a reader | `MLKEM1024-P384`: ML-KEM-1024 and ECDH P-384, SHAKE256 for keys, SHA3-256 to combine | draft-irtf-cfrg-concrete-hybrid-kems (CG framework) | key 1,665 B, ciphertext 1,665 B, secret 32 B, private key a 32-byte seed |
-| Signing | `id-MLDSA87-ECDSA-P384-SHA512`: ML-DSA-87 and ECDSA P-384 over the same representative | RFC 10073 | key 2,689 B, signature up to 4,731 B, private keys a 32-byte seed and a P-384 scalar |
+| Signing | `id-MLDSA87-ECDSA-P384-SHA512`: ML-DSA-87 and ECDSA P-384 over the same representative | RFC 10073 (Proposed Standard, November 2026; it was draft-ietf-lamps-pq-composite-sigs) | key 2,689 B, signature up to 4,731 B, private keys a 32-byte seed and a P-384 scalar |
 | Content | AES-256-GCM under a fresh 32-byte key | — | as now |
 
-A forgery needs both ML-DSA-87 and ECDSA P-384 broken; reading needs both ML-KEM-1024 and P-384 broken. P-384 rather than X25519 because it is the curve the NSA's advisory, and Let's Encrypt the next day, still accept. ML-KEM-1024 and ML-DSA-87 because they are the CNSA 2.0 and Australian levels, and the strictest buyers ask for them. Every part is NIST-approved, so the whole can be FIPS 140-validated.
+A forgery needs both ML-DSA-87 and ECDSA P-384 broken; reading needs both ML-KEM-1024 and P-384 broken. P-384 rather than X25519 because it is the curve the NSA's advisory, and Let's Encrypt the next day, still accept. ML-KEM-1024 and ML-DSA-87 because they are the CNSA 2.0 and Australian levels, and the strictest buyers ask for them. It's built from NIST-approved algorithms (FIPS 203, 204, 186-5, 197, 180-4 and 202). That doesn't make it FIPS 140-validated: a Sphere runs on whatever OpenSSL its Node carries, not in a validated module. NIST IR 8547 (October 2026) says a hybrid one of whose inputs is an approved scheme can be validated, but whether this hybrid's combiner (from an IRTF draft) and the composite signature would pass hasn't been checked.
 
 **The name is the construction.** `MLKEM1024-P384` follows draft-irtf-cfrg-concrete-hybrid-kems, an Internet-Draft whose combiner can still change. The suite's name doesn't carry the draft's revision; instead, a change to any part of the construction (the combiner above all, the KEM, the signature, v3's hashes, its table of readers) means a new suite name, and `MLKEM1024-P384+MLDSA87-ECDSA-P384` never takes on another meaning. The construction this name means is the one the committed vector pins (`test/fixtures/pq-vectors.mjs`). The name is one constant, `SUITE`, in `rep.mjs`, `server.mjs` and the reference; members' key records and pins name the same one (5.3).
 
@@ -195,11 +195,47 @@ Measured with `test/fake-upstash.mjs` and its 1 MB request limit: 5,000 messages
 
 Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #142 say so, and `SECURITY.md` says how to replace one (a new backup once the `purge` event is in the audit log, then the older ones deleted).
 
+## Staying replaceable
+
+The suite is a name, so it can be replaced by another name. Each envelope names its suite and signs it, and a representative opens one of another suite as unreadable, so a second suite is a new name the relay and the representatives learn, not a new format.
+
+Members' key records and peers' pins name the suite too, and a pin never moves to a suite ranked lower (`KEY_SUITES`, `suiteStep`). The relay takes the suites its policy lists (`policy.suites`, of length one today), in envelopes and in key records alike: a switch is a new entry in that list, and the old one taken out once nothing sealed with it is kept.
+
+### The second suite (#281)
+
+Named here, not built:
+
+```
+HQC256-P384+MLDSA87-ECDSA-P384
+```
+
+- **Sealing:** HQC-256 in place of ML-KEM-1024, with ECDH P-384 as the classical half, as now. HQC is code-based, not lattice-based, so a result against lattices doesn't reach it. Its two secrets would be combined as `MLKEM1024-P384`'s are, under a label of its own; the hybrid draft doesn't define an HQC hybrid yet, so the combiner is specified when it's built.
+- **Signatures:** the same composite, `id-MLDSA87-ECDSA-P384-SHA512`. Signatures aren't a harvest risk: a forgery matters only while someone checks it, so they need replacing once a break is real, not before.
+- **When it can be built:** once FIPS 207 (HQC) is final, and HQC is in OpenSSL and in Node's `node:crypto` (stable, not experimental), on the Node floor members run.
+- **What switches to it:** a classical attack that reaches P-384, or a lattice result that reaches ML-KEM-1024 or ML-DSA-87 in practice. If ML-DSA-87 is touched too, signatures need a non-lattice half as well, which is a third suite: SLH-DSA (FIPS 205, already in Node 24.22 and 26.14), which also signs succession records (#278).
+- **How:** as 0.8.0 did it: one release that seals with the new suite only, new keys for every member, and a purge of what the old suite sealed. With succession records (#278, not built yet), each member's new keys would come signed by the ones they replace, so pins carry over instead of starting afresh.
+
+### Watch list
+
+Reviewed at each release, and on news. Each row says what's watched, what it would trigger, and where it stood when last checked.
+
+| Watch | Then | Last checked | Where it stood |
+|---|---|---|---|
+| A classical attack is published and reaches P-384 | The second suite, or pure ML-KEM and ML-DSA | 2026-12-04 | None published. The 2 December 2026 advisory asks for an inventory of curves other than P-384 and P-521 |
+| A lattice result touches ML-KEM-1024 or ML-DSA-87 | The second suite (a non-lattice KEM); succession records signed with SLH-DSA | 2026-12-04 | None published |
+| FIPS 207 (HQC) is final, and HQC is in OpenSSL and Node | Define the second suite | 2026-12-04 | No public draft. NIST IR 8547 (October 2026): "under development". Node 24.22.0 and 26.14.0 (OpenSSL 3.5.8 and 3.5.9) have no HQC key type |
+| Node's hybrid KEMs leave experimental, or the hybrid draft (draft-irtf-cfrg-concrete-hybrid-kems) becomes an RFC | Re-check the vectors and Node's own `MLKEM1024-P384` against ours | 2026-12-04 | Node's `MLKEM1024-P384` (WebCrypto) is experimental; the draft is at -04 (6 July 2026) |
+| The composite signature changes | Re-check the vectors | 2026-12-04 | RFC 10073, Proposed Standard, November 2026 |
+| Chrome stops trusting P-256 CA keys (15 March 2027); Let's Encrypt's certificate changes (February 2027) | Check a Sphere's certificate chain on a domain of its own ([DEPLOY.md](DEPLOY.md#post-quantum-key-exchange)) | 2026-12-04 | Both dates ahead |
+| GitHub offers a hybrid key exchange | Update the TLS row of `SECURITY.md`'s table | 2026-12-04 | From Node 26.14: github.com, api.github.com and codeload.github.com negotiate X25519 only; objects.githubusercontent.com, vercel.com, railway.com and api.upstash.com negotiate `X25519MLKEM768` |
+
+How to check a certificate's chain, and how a Sphere offers the hybrid key exchange behind a proxy of its own: [DEPLOY.md's "Post-quantum key exchange"](DEPLOY.md#post-quantum-key-exchange).
+
 ## Not in this design
 
 - **Forward secrecy.** A member's `kem` private key opens every message ever sealed to it, as `seal` does now. A ratchet or periodic key rotation is separate work.
-- **Upstash's TLS.** Its documentation says nothing of post-quantum key exchange; the relay's Redis holds only sealed envelopes, tokens' hashes and metadata.
-- **Self-hosting behind a proxy.** #257 documents offering `X25519MLKEM768` (OpenSSL 3.5, Caddy).
+- **Requiring the hybrid to Upstash.** The relay logs the key exchange of its connection to Upstash at each start ([DEPLOY.md](DEPLOY.md#post-quantum-key-exchange)), and `api.upstash.com` negotiated `X25519MLKEM768` on 2026-12-04, but nothing requires it, and Upstash's documentation says nothing of it; the relay's Redis holds only sealed envelopes, tokens' hashes and metadata.
+- **Self-hosting behind a proxy.** Offering `X25519MLKEM768` is the proxy's to set, not the relay's: [DEPLOY.md](DEPLOY.md#post-quantum-key-exchange) says how (OpenSSL 3.5 or newer; nginx, Caddy, HAProxy), and a member can require it (`connection.requireHybrid`).
 - **The browser console** does no public-key cryptography: a representative opens and verifies, and serves the console what it opened.
 
 ## The tests
@@ -222,6 +258,8 @@ Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #
 | `test/pq-keys.test.mjs` | the relay: a key record names its suite; listings and events by key hash, the keys a read of their own; key hashes in the `join` and `keys` events; a 256-member listing | passes |
 | `test/pq-directory.test.mjs` | a representative: pins with the suite, `v` and `succession` kept and not followed; the suite ranking with a fake second suite; keys read only for a hash not pinned or read; a relay listing one key and serving another; fingerprints in `whoami`, `fingerprints`, the console and the first message's note; `audit verify` | passes |
 | `test/pq-rehearsal.test.mjs` | #256 the rehearsal tool, on a synthetic snapshot only | passes |
+| `test/crypto-inventory.test.mjs` | #257 `SECURITY.md`'s table of algorithms against what the code hands `node:crypto`, both ways | passes |
+| `test/pq-docs.test.mjs` | #257 no FIPS 140 claim, the runbook's commands; #281 the second suite and the watch list | passes |
 
 On Node 22 every pq test fails, saying it needs Node 24.22 or newer. To run them on another Node:
 
