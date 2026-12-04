@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, ADMIN, SERVER, relay, call, audit, tempDir, members, envelope, stopAll } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, SERVER, relay, call, audit, tempDir, members, envelope, stopAll, sealKeys } from './relay-hardening-helpers.mjs';
 
 let T;
 before(() => (T = tempDir('hardening-sizes')));
@@ -118,8 +118,8 @@ describe('long writing is cut to size before it is cleaned', () => {
   });
 });
 
-test('checking a key a member publishes keeps nothing; the sign keys kept for checking seals are bounded', () => {
-  // the relay's own functions, from its source: what cleanKeys and edKey keep
+test('checking a key a member publishes keeps nothing; the sig keys kept for checking seals are bounded', async () => {
+  // the relay's own functions, from its source: what cleanKeys and sigKey keep
   const src = fs.readFileSync(SERVER, 'utf8');
   const part = (from, to) => {
     const a = src.indexOf(from);
@@ -127,14 +127,15 @@ test('checking a key a member publishes keeps nothing; the sign keys kept for ch
     assert.ok(a >= 0 && b > a, `${from} … ${to} in server.mjs`);
     return src.slice(a, b);
   };
-  const code = [part('const B64U =', '// canonical JSON'), part('const signKeys =', '// Checks a sealed envelope'), part('function cleanKeys(', '// ======')].join('\n');
-  const { signKeys, edKey, cleanKeys } = new Function('crypto', `${code}\nreturn { signKeys, edKey, cleanKeys };`)(crypto);
-  const pub = () => ({ seal: crypto.generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x, sign: crypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x });
-  for (let i = 0; i < 200; i++) assert.ok(cleanKeys(pub()));
+  const code = [part('const B64U =', '// canonical JSON'), part('const SUITE =', '// Checks a sealed envelope'), part('const KEYS_RULE =', '// ======')].join('\n');
+  const { signKeys, sigKey, cleanKeys } = new Function('crypto', 'createHash', `${code}\nreturn { signKeys, sigKey, cleanKeys };`)(crypto, crypto.createHash);
+  for (let i = 0; i < 200; i++) assert.ok(cleanKeys((await sealKeys()).pub));
   assert.equal(signKeys.size, 0, 'checking a published key caches nothing');
-  assert.equal(cleanKeys({ seal: 'x', sign: 'y' }), null, 'a bad key is still refused');
-  const k = pub().sign;
-  assert.equal(edKey(k), edKey(k), 'a key in use is kept');
-  for (let i = 0; i < 6000; i++) edKey(crypto.randomBytes(32).toString('base64url'));
-  assert.ok(signKeys.size <= 4096, `${signKeys.size} sign keys kept`);
+  assert.equal(cleanKeys({ kem: 'x', sig: 'y' }), null, 'a bad key is still refused');
+  const k = (await sealKeys()).pub.sig;
+  assert.equal(sigKey(k), sigKey(k), 'a key in use is kept');
+  // other sig keys, cheaply: any ML-DSA-87 half parses, beside a P-384 point on the curve
+  const point = Buffer.from(k, 'base64url').subarray(2592);
+  for (let i = 0; i < 6000; i++) sigKey(Buffer.concat([crypto.randomBytes(2592), point]).toString('base64url'));
+  assert.ok(signKeys.size <= 4096, `${signKeys.size} sig keys kept`);
 });

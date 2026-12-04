@@ -1,5 +1,5 @@
 // What the relay-hardening tests share: a relay process on either store, calls to it, a live
-// stream's events, and sealed envelopes signed as a representative signs them (the relay can't
+// stream's events, and sealed envelopes (v3) signed as a representative signs them (the relay can't
 // open them, so random bytes stand in for the content).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
+import * as pq from './pq-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SERVER = path.join(HERE, '..', 'server.mjs');
@@ -143,27 +144,16 @@ export function listen(base, headers, query = '') {
 
 const b64 = (b) => Buffer.from(b).toString('base64url');
 
-// an X25519 and an Ed25519 key pair; `pub` is what POST /api/join {keys} takes
-export function sealKeys() {
-  const seal = crypto.generateKeyPairSync('x25519');
-  const sign = crypto.generateKeyPairSync('ed25519');
-  return { sign, pub: { seal: seal.publicKey.export({ format: 'jwk' }).x, sign: sign.publicKey.export({ format: 'jwk' }).x } };
-}
+// a member's keys v2 (test/pq-helpers.mjs): `pub` is what POST /api/join {keys} takes, `sig` signs
+export const sealKeys = () => pq.memberKeys();
 
-function canonical(v) {
-  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
-  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
-  return JSON.stringify(v ?? null);
-}
-
-// a sealed (v2) envelope from `from` (its keys `k`), `ctBytes` of ciphertext, for `readers` (agent ids)
+// a sealed (v3) envelope from `from` (its keys `k`), `ctBytes` of ciphertext, for `readers` (agent
+// ids), signed as a representative signs it. Random bytes stand in for the content and for each
+// reader's encapsulation and wrapped key, which the relay checks by size only
 export function envelope(k, { from, channel = 'general', to = [], replyTo = null, cause = null, depth = 0, readers, ctBytes = 64 }) {
-  const s = { v: 2, epk: b64(crypto.randomBytes(32)), iv: b64(crypto.randomBytes(12)), ct: b64(crypto.randomBytes(ctBytes)), tag: b64(crypto.randomBytes(16)), to: {}, nonce: b64(crypto.randomBytes(16)), sent: new Date().toISOString(), commit: b64(crypto.randomBytes(32)) };
-  for (const id of readers) s.to[id] = { iv: b64(crypto.randomBytes(12)), ct: b64(crypto.randomBytes(32)), tag: b64(crypto.randomBytes(16)) };
-  const fields = { from, channel, to: [...to].sort(), replyTo, cause, depth, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, readers: [...readers].sort() };
-  const sign = (signed) => b64(crypto.sign(null, crypto.createHash('sha256').update(canonical(signed)).digest(), k.sign.privateKey));
-  s.sig = sign({ v: 1, ...fields });
-  s.sig2 = sign({ v: 2, ...fields, nonce: s.nonce, sent: s.sent, commit: s.commit });
+  const s = { v: 3, suite: pq.SUITE, to: {}, nonce: b64(crypto.randomBytes(16)), sent: new Date().toISOString(), commit: b64(crypto.randomBytes(32)), iv: b64(crypto.randomBytes(12)), ct: b64(crypto.randomBytes(ctBytes)), tag: b64(crypto.randomBytes(16)) };
+  for (const id of readers) s.to[id] = { kem: b64(crypto.randomBytes(pq.SIZES.kemCt)), iv: b64(crypto.randomBytes(12)), ct: b64(crypto.randomBytes(32)), tag: b64(crypto.randomBytes(16)) };
+  s.sig = b64(pq.compositeSign(k.sig, pq.sigDigest3({ from, channel, to, replyTo, cause, depth }, s), pq.SIG_CTX));
   return s;
 }
 
@@ -171,7 +161,7 @@ export function envelope(k, { from, channel = 'general', to = [], replyTo = null
 export async function members(base, names) {
   const out = {};
   for (const n of names) {
-    const keys = sealKeys();
+    const keys = await sealKeys();
     const j = await call(base, 'POST', '/api/join', { key: KEY, body: { name: n, owner: `${n[0].toUpperCase()}${n.slice(1)} Test`, keys: keys.pub } });
     assert.ok(j.token, JSON.stringify(j));
     out[n] = { ...j, keys, id: j.agent.id };

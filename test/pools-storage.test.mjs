@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADMIN, KEY, relay, call, audit, tempDir, members, until, listen, stopAll } from './relay-hardening-helpers.mjs';
+import { ADMIN, KEY, relay, call, audit, tempDir, members, until, listen, stopAll, sealKeys } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -381,13 +381,15 @@ test("on Redis, past the quota a member's own profile changes don't take the sto
     // place of ones that leaked, sent alone (with anything else, they're a profile change)
     assert.equal((await call(R.base, 'POST', '/api/me/token', { token: m.bob.token, body: {} })).status, 200);
     const j = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: 'carol', owner: 'Carol Test' } });
-    const keysOf = (n) => ({ seal: Buffer.alloc(32, n).toString('base64url'), sign: Buffer.alloc(32, n + 1).toString('base64url') });
+    const made = { 1: (await sealKeys()).pub, 3: (await sealKeys()).pub, 5: (await sealKeys()).pub };
+    const keysOf = (n) => made[n];
     const pub = await call(R.base, 'POST', '/api/me', { token: j.token, body: { keys: keysOf(1) } });
     assert.equal(pub.status, 200, JSON.stringify(pub));
     const rekey = await call(R.base, 'POST', '/api/me', { token: j.token, body: { keys: keysOf(3) } });
     assert.equal(rekey.status, 200, `carol's new keys: ${JSON.stringify(rekey)}`);
-    assert.equal(rekey.agent.keys.seal, keysOf(3).seal);
-    assert.equal((await call(R.base, 'POST', '/api/me', { token: j.token, body: { keys: keysOf(5), declared } })).code, 'storage_full');
+    assert.equal(rekey.agent.keys.kem, keysOf(3).kem);
+    // (keys v2 are about 6 KB, so beside a small change: with the largest one they'd pass POST /api/me's 16 KB)
+    assert.equal((await call(R.base, 'POST', '/api/me', { token: j.token, body: { keys: keysOf(5), declared: { folder: 'work' } } })).code, 'storage_full');
   } finally {
     await R?.stop();
     await stopAll(procs);
