@@ -316,6 +316,7 @@ function apply(op, liveEvents = true) {
       const kept = { ...(f.keyHash && !back ? { keyHash: f.keyHash } : {}), ...(f.envKeyHash && !envBack ? { envKeyHash: f.envKeyHash } : {}) };
       if (v45 && kept.envKeyHash && kept.envKeyHash !== S.sphere.envKeyHash) kept.envKeyHashes = [...S.sphere.envKeyHashes, kept.envKeyHash];
       Object.assign(S.sphere, sphereRecord({ ...S.sphere, ...rest, ...kept }));
+      if ('purging' in rest && !(rest.purging > 0)) delete S.sphere.purging; // the purge at start audited (purgeClassical)
       if (S.sphere.keyHash !== before && before) S.sphere.retiredKeyHashes = [...(S.sphere.retiredKeyHashes || []).filter((h) => h !== before), before].slice(-RETIRED_KEYS_KEPT);
       // a new join key: viewers who came in with the old one are out
       if (liveEvents && S.sphere.keyHash !== before) for (const st of [...streams]) if (st.role === 'viewer' && !st.admin && st.keyHash !== S.sphere.keyHash) endStream(st);
@@ -467,7 +468,7 @@ function sphereRecord(s) {
   const envKeys = hashList(s.envKeyHashes, ENV_KEYS_KEPT);
   const retired = hashList(s.retiredKeyHashes, RETIRED_KEYS_KEPT);
   const envNames = nameList(s.envNames);
-  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}), ...(envKeys.length ? { envKeyHashes: envKeys } : {}), ...(retired.length ? { retiredKeyHashes: retired } : {}), ...(envNames.length ? { envNames } : {}) };
+  const out = { name: s.name, createdAt: s.createdAt, keyHash: s.keyHash, adminKeyHash: s.adminKeyHash, ...(s.envKeyHash ? { envKeyHash: s.envKeyHash } : {}), ...(envKeys.length ? { envKeyHashes: envKeys } : {}), ...(retired.length ? { retiredKeyHashes: retired } : {}), ...(envNames.length ? { envNames } : {}), ...(Number.isSafeInteger(s.purging) && s.purging > 0 ? { purging: s.purging } : {}) };
   if (s.key) out.keyHash = sha(String(s.key));
   if (s.adminKey) out.adminKeyHash = sha(String(s.adminKey));
   return out;
@@ -1240,6 +1241,7 @@ function fsStore() {
     },
     async sync() {},
     async freshPresence() {},
+    holdCompaction: (run) => run(), // each commit of the purge rewrites messages.jsonl itself
     async commit(build) {
       const b = builder();
       try {
@@ -1564,6 +1566,9 @@ function redisStore() {
   // a compaction forceAt brought forward: at once, then at most once every FORCED_GAP_MS here, so
   // deletions in a row don't move the whole state to and from the database each time
   let forcedAt = 0;
+  // no compaction starts while `held` (the purge at start, see holdCompaction): one that started in
+  // the middle would fold only what was purged by then, and the next must wait FORCED_GAP_MS
+  let held = false;
   const snapOld = (ptr) => !(Date.now() - Date.parse(ptr?.at) < CUT_EVERY_MS); // none yet, or an hour old
   const noteAt = (op, pos) => {
     if (op.t === 'msg' && op.m?.id) msgAt.set(op.m.id, pos);
@@ -1937,7 +1942,7 @@ function redisStore() {
   // deletion or a cut must leave the snapshot (forceAt), or a cut by count the log (countAt, hourly)
   function maybeCompact() {
     maybeFence();
-    if (compacting || CFG.compactEvery === Infinity || Date.now() < compactAfter || !compactionReady()) return;
+    if (compacting || held || CFG.compactEvery === Infinity || Date.now() < compactAfter || !compactionReady()) return;
     const forced = forceAt > base && Date.now() - forcedAt >= FORCED_GAP_MS;
     if (!forced && !(countAt > base && Date.now() >= countWait) && applied - base < Math.max(CFG.compactEvery, snapCount)) return;
     if (forced) forcedAt = Date.now();
@@ -2103,6 +2108,16 @@ function redisStore() {
       return fresh() ? Promise.resolve() : lock(() => (fresh() ? false : syncLocked({ cheap: true })));
     },
     commit: (build) => lock(() => commitLocked(build)),
+    // run(), with no compaction starting until it ends; then the one it brought forward starts at once
+    async holdCompaction(run) {
+      held = true;
+      try {
+        return await run();
+      } finally {
+        held = false;
+        maybeCompact();
+      }
+    },
     freshPresence: () => refreshPresence(),
     // a sliding minute: this minute's count plus the last minute's, weighted by how much of it is still in the window
     async rate(bucket, id, perMin) {
@@ -3237,16 +3252,28 @@ function deleteChannelOps(b, me, who, ch, max = CHANNEL_DELETE_BATCH, before = 0
 // for one changed in the store since. One `purge` event says how many. The file store's log is
 // rewritten at the end of each commit, so no byte of a purged envelope is left in it; on Redis each
 // entry is overwritten by position, and a copy folded into a snapshot leaves at the compaction the
-// deletion brings forward. A later start finds nothing, and audits nothing. No endpoint, no admin step.
+// purge brings forward, once it's done. A later start finds nothing, and audits nothing. No endpoint,
+// no admin step.
+// At most PURGE_BATCH a commit (each an overwrite on Redis and an audit event: about 250 KB a request,
+// under Upstash's 1 MB). The store counts what's purged so far (the Sphere's `purging`), and the
+// commit of the last ones writes the `purge` event with the whole count, so instances starting at once
+// on Redis share the work (each commit is built on the log as it stands) and audit it once, and a
+// start cut short in the middle (a function past its time, a crash) leaves the rest to the next start
+// and the count in the store. Returns how many this start purged itself.
 const PURGE_BATCH = 200;
 const classical = (m) => !!m.sealed && !m.deleted && !(m.sealed.v === 3 && SUITES.includes(m.sealed.suite));
 async function purgeClassical() {
-  let n = 0;
-  for (;;) {
+  let mine = 0;
+  for (let more = true; more; ) {
     const b = await store.commit((b) => {
+      more = false;
+      const left = messages.filter(classical);
+      const before = S.sphere.purging || 0;
+      if (!left.length && !before) return;
       const at = now();
       indexChain();
-      for (const m of messages.filter(classical).slice(0, PURGE_BATCH)) {
+      const batch = left.slice(0, PURGE_BATCH);
+      for (const m of batch) {
         const files = Object.values(S.files).filter((f) => !f.deleted && f.messageId === m.id).map((f) => f.id);
         // the message as stored, as a member's own deletion says it: one changed in the store since
         // its event (relabelled v2 by someone without the admin key) leaves a chain that doesn't
@@ -3256,14 +3283,18 @@ async function purgeClassical() {
         if (own) b.audit('delete', { actor: null, target: m.from ?? null, ref: m.id, content: contentHash(m), detail: `purged: a message sealed before v3 · #${m.channel}${files.length ? ` · ${files.length} file${files.length > 1 ? 's' : ''}` : ''}` });
         b.push({ t: 'delete', id: m.id, by: null, at, files, purge: true });
       }
+      const n = before + batch.length;
+      if (left.length > batch.length) {
+        b.push({ t: 'sphere', fields: { purging: n } });
+        more = true;
+        return;
+      }
+      if (before) b.push({ t: 'sphere', fields: { purging: 0 } });
+      b.audit('purge', { actor: 'operator', detail: `${n} message${n > 1 ? 's' : ''} sealed before v3 (X25519, Ed25519) purged at start: tombstones now, their envelopes and files gone` });
     });
-    const done = b.ops.filter((o) => o.t === 'delete').length;
-    n += done;
-    if (done < PURGE_BATCH) break;
+    mine += b.ops.filter((o) => o.t === 'delete').length;
   }
-  if (!n) return 0;
-  await store.commit((b) => b.audit('purge', { actor: 'operator', detail: `${n} message${n > 1 ? 's' : ''} sealed before v3 (X25519, Ed25519) purged at start: tombstones now, their envelopes and files gone` }));
-  return n;
+  return mine;
 }
 
 // ===== keeping messages for a set time (#139)
@@ -5761,7 +5792,7 @@ async function init() {
     markCompaction(b); // compaction: say once, in the log, that a relay that compacts is here
   });
   await maybeCut(); // keeping messages: past retainMessages (a log from before cuts were recorded), or expired
-  const purged = await purgeClassical(); // what was sealed before v3 (#256)
+  const purged = await store.holdCompaction(purgeClassical); // what was sealed before v3 (#256)
   if (purged) console.log(`  purged ${purged} message${purged > 1 ? 's' : ''} sealed before v3 (X25519, Ed25519): tombstones now`);
   startInfo = info;
   // localhost only where the relay holds both loopbacks (listen() below); else the address it holds

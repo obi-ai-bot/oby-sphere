@@ -6,9 +6,11 @@
 import http from 'node:http';
 
 // maxRequestBytes: a larger request is refused, as Upstash refuses one past its plan's size.
-// hold(cmd): awaited before a single command runs, so a test can order two instances' commands
-export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0, down = false, maxRequestBytes = Infinity, hold = null } = {}) {
-  const kv = new Map(); // key -> { v, exp }
+// hold(cmd): awaited before a single command runs, so a test can order two instances' commands;
+// when it gives 'drop', the command never runs and the connection is cut (a start killed mid-request).
+// kv: another fake's, so two addresses serve one database (a test tells two instances' commands apart)
+export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0, down = false, maxRequestBytes = Infinity, hold = null, kv = new Map() } = {}) {
+  // kv: key -> { v, exp }
   let isDown = down; // while down, every connection is dropped: a network error, as on a blip
   const live = (k) => {
     const e = kv.get(k);
@@ -35,6 +37,7 @@ export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0
   };
   const score = (s) => (s === '+inf' ? Infinity : s === '-inf' ? -Infinity : Number(s));
   let commands = 0;
+  let largest = 0; // the largest request body taken or refused, in bytes
 
   const run = (cmd, inner = false) => {
     if (!inner) commands++; // a script's own calls are part of the one EVAL
@@ -224,7 +227,6 @@ export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0
     }
   };
 
-  let largest = 0; // the largest request body taken or refused
   let refused = 0; // requests refused as past maxRequestBytes
   const server = http.createServer((req, res) => {
     if (isDown) return req.socket.destroy();
@@ -257,7 +259,7 @@ export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0
         }
       };
       if (req.url === '/pipeline') return reply(200, body.map(one));
-      if (hold) await hold(body);
+      if (hold && (await hold(body)) === 'drop') return req.socket.destroy();
       const r = one(body);
       return reply(r.error ? 400 : 200, r);
     });

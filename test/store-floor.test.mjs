@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { relay, call, sleep, until, tempDir, freePort, KEY, ADMIN } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
+import { relabelFs, relabelRedis, v2Envelope } from './pq-purge-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -243,6 +244,30 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       assert.notEqual(old.code, 0, 'it stops with an error');
       assert.match(old.errs, /takes relays of 0\.8\.0 or later, and this one is 0\.7\b/, 'it says which relays the store takes, and which it is');
       assert.deepEqual(s.held(), before, 'it changed nothing in the store');
+    });
+
+    // #256: the purge is one way. A store this relay purged holds tombstones where the v2 envelopes
+    // were, and the 0.7.0 relay, which would take v2 envelopes again, stops at its start: the store
+    // is as the purge left it, and the purge's own audit events with it
+    test(`${kind}: on a store this relay purged, the 0.7.0 relay refuses to start, and the purge stays as it was`, { timeout: 60000 }, async () => {
+      const s = await stores[kind](`purged-${kind}`);
+      const first = await relay(s.env, { tmp: s.t.dir, procs });
+      const a = await call(first.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test' } });
+      const id = (await call(first.base, 'POST', '/api/messages', { token: a.token, body: { channel: 'general', text: 'sealed before v3, once relabelled' } })).message.id;
+      await first.stop();
+      const seal = (m) => (m.id === id ? v2Envelope([a.agent.id]) : null);
+      assert.deepEqual(kind === 'fs' ? relabelFs(s.dir, seal) : relabelRedis(s.fake, s.prefix, seal), [id]);
+      const now = await relay(s.env, { tmp: s.t.dir, procs });
+      const events = (await call(now.base, 'GET', '/api/audit', { admin: ADMIN })).events;
+      assert.equal(events.filter((e) => e.type === 'purge').length, 1, 'this relay purged it');
+      await now.stop();
+      assert.equal(highest(s.floors()), '0.8.0');
+      const before = s.held();
+      const old = await startOlder(released('v0.7.0', s.t.dir), s.env, s.t.dir);
+      assert.equal(old.how, 'exited', `the 0.7.0 relay started on a purged store: ${old.errs}`);
+      assert.notEqual(old.code, 0);
+      assert.match(old.errs, /takes relays of 0\.8\.0 or later, and this one is 0\.7\b/);
+      assert.deepEqual(s.held(), before, 'the store is as the purge left it');
     });
   }
 

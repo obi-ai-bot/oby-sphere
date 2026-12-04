@@ -183,10 +183,17 @@ No endpoint and no admin step. A relay of this version takes no classical envelo
 
 - Each becomes a tombstone: where, when and its place in a thread stay; its envelope and files go.
 - Each gets a `delete` event carrying the hash of the message as stored, as a member's own deletion's does: one changed in the store since its own event (relabelled v2 by someone without the admin key) leaves a chain that doesn't verify. Then one `purge` event goes in the audit chain, with the count.
-- On the fs store `messages.jsonl` is rewritten, leaving no byte of a purged envelope on disk; on Redis the records go. A copy folded into a snapshot stays in the snapshot list a compaction replaced for up to 15 minutes, as after any deletion, for instances still reading it.
+- Its files go too, and their bytes come back to its member's quota and to the Sphere's.
+- It goes 200 messages a commit (about 250 KB a request, under Upstash's 1 MB). The store counts what's purged so far (`purging` in the Sphere's record), and the commit of the last ones writes the `purge` event with the whole count. So instances starting at once on Redis (Vercel) share the work, each commit built on the log as it stands, and write one `purge` event; and a start cut short in the middle (a function past its time, a crash) leaves the rest, and the count, to the next start. The store's floor is raised before the first of them.
+- On the fs store `messages.jsonl` is rewritten, leaving no byte of a purged envelope on disk; on Redis the records go. No compaction starts while the purge runs; the one it brings forward starts as it ends, and folds every purged message at once. A copy folded into a snapshot stays in the snapshot list that compaction replaced for up to 15 minutes, as after any deletion, for instances still reading it.
 - A later start finds nothing and audits nothing.
+- With sealing off, post-quantum sealing does nothing for a Sphere, and there's nothing to purge but what was sealed while sealing was on: its messages are plain text, to the relay and to whoever reads its store.
 
-Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #142 say so.
+Measured with `test/fake-upstash.mjs` and its 1 MB request limit: 5,000 messages sealed before v3 (in a snapshot and its tail, each envelope about 1.6 KB) are purged in a start of about 0.4 s, in 130 to 200 REST calls (some of them the compaction's, which starts as the purge ends), the largest request about 245 KB; with Upstash's own round trips (a few milliseconds in the same region, under 100 ms across regions) that's well inside a function's time (`maxDuration` 300 s). Nothing classical is left in Redis half a second after the start, but the snapshot that compaction replaced.
+
+**Rehearsing it.** `test/purge-rehearsal.mjs` loads a JSON snapshot of an Upstash database (every key with its type, TTL and value) into `test/fake-upstash.mjs`, in memory, starts this relay on it, and prints what the purge did: how many it purged, the store's floor, whether the audit chain verifies (by the relay's check and by its own, under the admin key), and anything classical still left. Nothing is written to disk, and nothing is sent anywhere but to the fake. Run it on a copy of the store before the cut (see its header for how).
+
+Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #142 say so, and `SECURITY.md` says how to replace one (a new backup once the `purge` event is in the audit log, then the older ones deleted).
 
 ## Not in this design
 
@@ -210,9 +217,11 @@ Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #
 | `test/pq-sizes.test.mjs` | #255 a member's share counts each envelope whole | passes |
 | `test/pq-hops.test.mjs` | #255 the largest sealed message through `MAX_JSON`, Upstash's 1 MB a request (and a compaction), Vercel's 4.5 MB, the live stream and pages, on the file store, Redis and as Vercel runs it | passes |
 | `test/pq-stall.test.mjs` | #255 a console sealing to 256 readers keeps answering | passes |
-| `test/pq-purge.test.mjs` | #256 the purge on Redis (in the log, in a snapshot), and a message relabelled v2 in the store leaving a chain that doesn't verify | passes |
+| `test/pq-purge.test.mjs` | #256 the purge on Redis (in the log, in a snapshot); a message relabelled v2 in the store leaving a chain that doesn't verify; two instances starting at once, one `purge` event; a purged message's files and the quotas they took, on both stores; nothing classical left in either store, compaction's output, any read, members' reads, searches, audit exports and profiles; an unsealed Sphere | passes |
+| `test/pq-purge-scale.test.mjs` | #256 5,000 messages purged through 1 MB requests, timed and counted; a start cut short, finished by the next with one `purge` event; the floor raised before the purge | passes |
 | `test/pq-keys.test.mjs` | the relay: a key record names its suite; listings and events by key hash, the keys a read of their own; key hashes in the `join` and `keys` events; a 256-member listing | passes |
 | `test/pq-directory.test.mjs` | a representative: pins with the suite, `v` and `succession` kept and not followed; the suite ranking with a fake second suite; keys read only for a hash not pinned or read; a relay listing one key and serving another; fingerprints in `whoami`, `fingerprints`, the console and the first message's note; `audit verify` | passes |
+| `test/pq-rehearsal.test.mjs` | #256 the rehearsal tool, on a synthetic snapshot only | passes |
 
 On Node 22 every pq test fails, saying it needs Node 24.22 or newer. To run them on another Node:
 
