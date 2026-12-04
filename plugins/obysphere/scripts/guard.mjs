@@ -23,8 +23,8 @@
 // resolved (in a command, from each folder it changes into too, and as the disk takes each one,
 // after a link as well), its links followed (in a command by a bare name or a glob too, a link at
 // any depth under a **, and one to a file not made yet) and, on macOS and Windows, in any letter
-// case, a profiles folder by what
-// it is as well (its device and inode, told by the same code as rep.mjs's: the inside section), so
+// case, a profiles folder by what it is as well (its device and inode, told by the same code as
+// rep.mjs's: the inside section), so
 // any other path to it names it (macOS's /System/Volumes/Data/…, /.vol/…, a bind mount, a link's
 // target written so), in a command too, and a command with its quotes, escapes and the variables
 // it sets taken out, globs and braces that could name a profiles folder included: $'…' decoded as
@@ -47,11 +47,11 @@
 // you as well. It can't follow what's assembled while a command runs (a name built by a program or
 // another language, a script file, base64 piped to a shell, a variable read takes from a pipe,
 // one a program it doesn't list reads (git diff --no-index), or a hook's environment file
-// changing one it knows), a search of the whole home folder that names none of a profile's files (Grep with no
-// glob, grep -r: ripgrep and grep read dot folders too), nor a console
-// on a port outside 4840-4899 reached without its secret's header. It's small and quick, and on
-// an error of its own it lets the call through, so it never stops a session. It reads only the
-// variables it names, and runs nothing.
+// changing one it knows), a search of the whole home folder that names none of a profile's files
+// (Grep with no glob, grep -r: ripgrep and grep read dot folders too), nor a console on a port
+// outside 4840-4899 reached without its secret's header. It's small and quick, and on an error of
+// its own it lets the call through, so it never stops a session. It reads only the variables it
+// names, and runs nothing.
 //
 // No dependencies.
 
