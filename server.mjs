@@ -1146,7 +1146,10 @@ function fsStore() {
         else if (o.tally) apply({ ...o.tally, t: 'tally' }, false); // compaction: the counts at the last compaction
         else if (o.id) apply({ t: 'msg', m: o }, false);
       });
-      let events = [];
+      // the chain as it is, never re-chained: what's in the folder can't say a log is from before the
+      // chain was keyed (plain keys in sphere.json are hashed above, and no more), so re-chaining at a
+      // start would pass a history rewritten there for the relay's own
+      const events = [];
       readLog(AUDIT, (line) => {
         try {
           events.push(JSON.parse(line));
@@ -1154,19 +1157,6 @@ function fsStore() {
           events.push(null); // a damaged line breaks the chain
         }
       });
-      if (legacyKeys && events.length && events.every(Boolean)) {
-        // an older, unkeyed chain: re-chained once under the admin key
-        let prev = ZERO;
-        events = events.map((e) => {
-          const x = { ...e, prev };
-          x.hash = hashEvent(x);
-          prev = x.hash;
-          return x;
-        });
-        fs.writeFileSync(AUDIT + '.tmp', events.map((e) => JSON.stringify(e)).join('\n') + '\n', { mode: 0o600 });
-        fs.renameSync(AUDIT + '.tmp', AUDIT);
-        console.log(`  re-keyed ${events.length} audit events under the admin key`);
-      }
       for (const e of events) {
         if (e) apply({ t: 'audit', e }, false);
         else auditEvents.push(null);
