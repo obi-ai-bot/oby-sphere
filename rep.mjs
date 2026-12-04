@@ -10080,14 +10080,9 @@ function getSec(p) {
   // keys, and keysRefused says why. Whatever keys a listing carries itself are never taken
   const fetched = new Map(); // agent id -> { hash, keys }
   const refused = new Map(); // agent id -> { hash, why }
-  // peers.json as it is now, read again when it changes, for what only shows pins (a pin is decided
-  // on a fresh read, under peers.lock: pinning)
-  let shown = { at: null, peers: {} };
-  const peersNow = () => {
-    const at = fileStamp(peersFile);
-    if (at !== shown.at) shown = { at, peers: readPeers() };
-    return shown.peers;
-  };
+  // peers.json as it is now, for what only shows pins (readPeers: read again when it changes; a pin
+  // is decided on a fresh read, under peers.lock: pinning)
+  const peersNow = readPeers;
   const known = (agent, peers = null) => {
     if (!validAgent(agent)) return agent;
     const { keys: _k, keysRefused: _r, ...a } = agent;
