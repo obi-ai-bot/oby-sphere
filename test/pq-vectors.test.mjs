@@ -27,19 +27,53 @@ test('MLKEM1024-P384: the key from the vector seed, and its decapsulation of the
   assert.equal(e.getPublicKey().toString('hex'), V.kem.ciphertext.slice(1568 * 2));
 });
 
-test("MLKEM1024-P384: the same keys and secrets as Node's WebCrypto, both ways", async () => {
-  need();
-  for (let i = 0; i < 3; i++) {
-    const seed = crypto.randomBytes(32);
-    const theirs = await subtle.importKey('raw-seed', seed, { name: 'MLKEM1024-P384' }, true, ['decapsulateBits']);
-    const ours = await pq.kemKeys(seed);
-    assert.equal(Buffer.from((await subtle.exportKey('jwk', theirs)).pub, 'base64url').toString('hex'), ours.pub.toString('hex'));
-    const pub = await subtle.importKey('raw-public', ours.pub, { name: 'MLKEM1024-P384' }, true, ['encapsulateBits']);
-    const { sharedKey, ciphertext } = await subtle.encapsulateBits({ name: 'MLKEM1024-P384' }, pub);
-    assert.ok((await pq.kemDecaps(ours, Buffer.from(ciphertext))).equals(Buffer.from(sharedKey)), 'Node encapsulates, we decapsulate');
-    const { ss, ct } = await pq.kemEncaps(ours.pub);
-    assert.ok(Buffer.from(await subtle.decapsulateBits({ name: 'MLKEM1024-P384' }, theirs, ct)).equals(ss), 'we encapsulate, Node decapsulates');
+// Where Node's own MLKEM1024-P384 (WebCrypto, experimental: it "might change at any time") and the
+// reference part ways, in words; none when they agree both ways. `webcrypto` stands in for Node's.
+async function nodeHybridDiffers(webcrypto = subtle) {
+  const out = [];
+  try {
+    for (let i = 0; i < 3 && !out.length; i++) {
+      const seed = crypto.randomBytes(32);
+      const theirs = await webcrypto.importKey('raw-seed', seed, { name: 'MLKEM1024-P384' }, true, ['decapsulateBits']);
+      const ours = await pq.kemKeys(seed);
+      if (Buffer.from((await webcrypto.exportKey('jwk', theirs)).pub, 'base64url').toString('hex') !== ours.pub.toString('hex')) out.push('the key from a seed');
+      const pub = await webcrypto.importKey('raw-public', ours.pub, { name: 'MLKEM1024-P384' }, true, ['encapsulateBits']);
+      const { sharedKey, ciphertext } = await webcrypto.encapsulateBits({ name: 'MLKEM1024-P384' }, pub);
+      if (!(await pq.kemDecaps(ours, Buffer.from(ciphertext))).equals(Buffer.from(sharedKey))) out.push('its encapsulation, decapsulated by the reference');
+      const { ss, ct } = await pq.kemEncaps(ours.pub);
+      if (!Buffer.from(await webcrypto.decapsulateBits({ name: 'MLKEM1024-P384' }, theirs, ct)).equals(ss)) out.push("the reference's encapsulation, decapsulated by Node");
+    }
+  } catch (e) {
+    out.push(`it failed: ${e.message}`);
   }
+  return out;
+}
+
+// The draft's vector, above, is the test that must pass. Node's experimental hybrid is a second
+// opinion: when its output changes, this says so and skips, and the vector still decides.
+test("MLKEM1024-P384: the same keys and secrets as Node's experimental WebCrypto, both ways (reported and skipped when Node's changes)", async (t) => {
+  need();
+  assert.equal((await pq.kemKeys(hex(V.kem.seed))).pub.toString('hex'), V.kem.encapsulation_key, 'the reference agrees with the vector');
+  const differs = await nodeHybridDiffers();
+  if (differs.length) {
+    t.diagnostic(`Node ${process.version}'s experimental MLKEM1024-P384 no longer agrees with the reference on ${differs.join('; ')}: the draft's vector decides (above)`);
+    return t.skip(`Node ${process.version}'s experimental MLKEM1024-P384 changed`);
+  }
+});
+
+test("the cross-check against Node's hybrid sees Node's output change", async () => {
+  need();
+  const shifted = { ...subtle, importKey: subtle.importKey.bind(subtle), encapsulateBits: subtle.encapsulateBits.bind(subtle), decapsulateBits: subtle.decapsulateBits.bind(subtle) };
+  shifted.exportKey = async (f, k) => {
+    const j = await subtle.exportKey(f, k);
+    const pub = Buffer.from(j.pub, 'base64url');
+    pub[0] ^= 1;
+    return { ...j, pub: pub.toString('base64url') };
+  };
+  assert.deepEqual(await nodeHybridDiffers(shifted), ['the key from a seed']);
+  const broken = { ...shifted, importKey: async () => { throw new Error('Unrecognized algorithm name'); } };
+  assert.match((await nodeHybridDiffers(broken))[0], /failed: Unrecognized algorithm name/);
+  assert.deepEqual(await nodeHybridDiffers(), [], "and this Node's agrees");
 });
 
 test('id-MLDSA87-ECDSA-P384-SHA512: the RFC 10073 vector verifies, and with either half broken it does not', () => {

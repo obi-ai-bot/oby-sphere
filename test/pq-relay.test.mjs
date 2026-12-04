@@ -176,6 +176,24 @@ describe('envelope v3, and v2 retired (#254)', () => {
     assert.match(r2.error, /suite/);
   });
 
+  test("the suites the relay takes are a list in its policy: the one suite by default, and an admin may set it only to suites the relay knows", async () => {
+    const rules = async () => (await call(R.base, 'GET', '/api/instruments', { token: m.bob.token })).rules;
+    assert.deepEqual((await rules()).suites, [pq.SUITE]);
+    for (const suites of [['MLKEM768-X25519+MLDSA65-Ed25519'], [], [pq.SUITE, pq.SUITE], pq.SUITE, [pq.SUITE, 'MLKEM768-X25519+MLDSA65-Ed25519'], [7]]) {
+      const r = await call(R.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { suites } });
+      assert.equal(r.status, 400, `${JSON.stringify(suites)}: ${JSON.stringify(r).slice(0, 200)}`);
+      assert.match(r.error, /suites/);
+    }
+    assert.deepEqual((await rules()).suites, [pq.SUITE], 'nothing changed');
+    const same = await call(R.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { suites: [pq.SUITE] } });
+    assert.equal(same.status, 200, JSON.stringify(same));
+    assert.deepEqual(same.policy.suites, [pq.SUITE]);
+    assert.equal((await post(R.base, m.alice, [m.bob.id], await v3())).status, 200, 'a listed suite is taken');
+    const other = await post(R.base, m.alice, [m.bob.id], await v3({ suite: 'MLKEM768-X25519+MLDSA65-Ed25519' }));
+    assert.equal(other.code, 'bad_envelope');
+    assert.match(other.error, new RegExp(`suite must be ${pq.SUITE.replace(/[+]/g, '\\+')}`));
+  });
+
   test("a reader's ciphertext of the wrong size, or a reader with no post-quantum key, is refused", async () => {
     const short = await v3();
     short.to[m.bob.id].kem = pq.b64(pq.unb64(short.to[m.bob.id].kem).subarray(0, 1088));

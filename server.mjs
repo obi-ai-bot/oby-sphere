@@ -2788,8 +2788,11 @@ function canonical(v) {
 }
 // ---- the one suite (docs/POST-QUANTUM.md): MLKEM1024-P384 to seal to each reader, the composite
 // id-MLDSA87-ECDSA-P384-SHA512 (RFC 10073) to sign. The relay never encapsulates or signs: it checks
-// members' keys parse, and both halves of every envelope's signature
+// members' keys parse, and both halves of every envelope's signature. A change to any part of it
+// (the combiner above all) is a new suite name, never a new meaning for this one
 const SUITE = 'MLKEM1024-P384+MLDSA87-ECDSA-P384';
+// the suites this relay knows; policy.suites, those it takes, is a list of these
+const SUITES = [SUITE];
 const PQ = { kem: 1665, kemCt: 1665, mlkem: 1568, sig: 2689, mldsa: 2592, mldsaSig: 4627, sigMax: 4731 };
 const SIG_PREFIX = Buffer.from('CompositeAlgorithmSignatures2025', 'ascii');
 const SIG_LABEL = Buffer.from('COMPSIG-MLDSA87-ECDSA-P384-SHA512', 'ascii');
@@ -2860,7 +2863,8 @@ function checkSeal(me, sealed, m, required) {
   const bad = (why) => err(400, 'bad_envelope', `That sealed message is malformed: ${why}.`);
   const forged = () => err(400, 'bad_signature', "That sealed message's signature doesn't match its sender's key: it was changed or forged.");
   if (!sealed || typeof sealed !== 'object' || sealed.v !== 3) throw bad('v must be 3 (v1 and v2 envelopes are retired: update rep.mjs to seal v3)');
-  if (sealed.suite !== SUITE) throw bad(`suite must be ${SUITE}`);
+  if (!S.policy.suites.includes(sealed.suite)) throw bad(`suite must be ${S.policy.suites.join(' or ')}`);
+  const suite = sealed.suite;
   if (!me.keys?.kem || !me.keys?.sig) throw err(400, 'bad_envelope', 'Publish your post-quantum keys first (POST /api/me {keys}): update rep.mjs.');
   if (!b64Len(sealed.iv, 12) || !b64Len(sealed.tag, 16)) throw bad('iv or tag');
   if (!b64Max(sealed.ct, 1024 * 1024)) throw bad('ct missing or too large');
@@ -2892,9 +2896,9 @@ function checkSeal(me, sealed, m, required) {
     lines[id] = table[id];
   }
   for (const id of required) if (id && !clean[id]) throw bad(`${S.agents[id]?.name ?? id} must be a reader`);
-  const out = { v: 3, suite: SUITE, to: { ...clean }, readers: { ...lines }, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, sig: sealed.sig };
+  const out = { v: 3, suite, to: { ...clean }, readers: { ...lines }, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, sig: sealed.sig };
   // as rep.mjs makes them: the header, then what's signed (over what's kept here, so what's kept is what was signed)
-  const h = canonical({ v: 3, suite: SUITE, from: me.id, channel: m.channel, to: [...m.to].sort(), replyTo: m.replyTo ?? null, cause: m.cause ?? null, depth: m.depth ?? 0, readers: [...readers].sort(), nonce: out.nonce, sent: out.sent, commit: out.commit });
+  const h = canonical({ v: 3, suite, from: me.id, channel: m.channel, to: [...m.to].sort(), replyTo: m.replyTo ?? null, cause: m.cause ?? null, depth: m.depth ?? 0, readers: [...readers].sort(), nonce: out.nonce, sent: out.sent, commit: out.commit });
   const digest = createHash('sha384').update(canonical({ h, readers: out.readers, iv: out.iv, ct: out.ct, tag: out.tag })).digest();
   if (!compositeVerify(me.keys, digest, sig)) throw forged();
   return out;
@@ -3214,7 +3218,7 @@ function deleteChannelOps(b, me, who, ch, max = CHANNEL_DELETE_BATCH, before = 0
 // entry is overwritten by position, and a copy folded into a snapshot leaves at the compaction the
 // deletion brings forward. A later start finds nothing, and audits nothing. No endpoint, no admin step.
 const PURGE_BATCH = 200;
-const classical = (m) => !!m.sealed && !m.deleted && !(m.sealed.v === 3 && m.sealed.suite === SUITE);
+const classical = (m) => !!m.sealed && !m.deleted && !(m.sealed.v === 3 && SUITES.includes(m.sealed.suite));
 async function purgeClassical() {
   let n = 0;
   for (;;) {
@@ -4413,6 +4417,7 @@ async function route(req, res, url) {
       if (body.sealed !== undefined && typeof body.sealed !== 'boolean') throw err(400, 'bad_request', 'sealed is true or false.');
       if (body.paused !== undefined && typeof body.paused !== 'boolean') throw err(400, 'bad_request', 'paused is true or false.');
       if (body.join !== undefined && body.join !== 'key' && body.join !== 'invites') throw err(400, 'bad_request', 'join is "key" (the join key or an invite joins) or "invites" (only an invite does).');
+      const suites = body.suites === undefined ? null : suitesOf(body.suites);
       await store.commit((b) => {
         stillAdmin();
         const pol = {};
@@ -4438,6 +4443,10 @@ async function route(req, res, url) {
         if (body.join !== undefined && body.join !== (S.policy.join || 'key')) {
           pol.join = body.join;
           b.audit('policy', { actor, detail: (body.join === 'invites' ? 'joining: invites only, the join key no longer joins' : 'joining: with the join key or an invite') + by });
+        }
+        if (suites && suites.join() !== S.policy.suites.join()) {
+          pol.suites = suites;
+          b.audit('policy', { actor, detail: `sealed messages' suites: ${S.policy.suites.join(', ')} → ${suites.join(', ')}${by}` });
         }
         if (Object.keys(pol).length) b.push({ t: 'policy', policy: pol });
         // keeping messages: a new period, or fewer kept, cuts now, in this commit, by the shorter period
@@ -5463,8 +5472,16 @@ function sendFile(res, file, type) {
   fs.createReadStream(file).pipe(res);
 }
 
+// policy.suites: the suites a sealed message may name, of those this relay knows (a stored list from
+// a relay that knows others keeps only these); the one suite until an admin sets it
 function mergePolicy(p) {
-  return { ...DEFAULT_POLICY, ...(p || {}), rate: { ...DEFAULT_POLICY.rate, ...(p?.rate || {}) } };
+  const suites = Array.isArray(p?.suites) ? p.suites.filter((s, i) => SUITES.includes(s) && p.suites.indexOf(s) === i) : [];
+  return { ...DEFAULT_POLICY, ...(p || {}), rate: { ...DEFAULT_POLICY.rate, ...(p?.rate || {}) }, suites: suites.length ? suites : [SUITE] };
+}
+// a POST /api/admin/policy `suites`: a list, not empty, of suites this relay knows, each once
+function suitesOf(v) {
+  if (!Array.isArray(v) || !v.length || v.some((s, i) => !SUITES.includes(s) || v.indexOf(s) !== i)) throw err(400, 'bad_request', `suites is a list of the suites sealed messages may use, each once, of those this relay knows: ${SUITES.join(', ')}.`);
+  return [...v];
 }
 
 function ring(size) {
