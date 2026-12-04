@@ -7366,8 +7366,15 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (!okChannel(c)) return;
     const prev = S.channels.get(c.name);
     if (c.gone || (S.me && isClosed(c) && !inCh(c) && prev && inCh(prev))) {
-      // gone from the Sphere (a member removed left it empty), or you left it, or were taken out of it
+      // gone from the Sphere (a member removed left it empty, or an admin deleted it), or you left it,
+      // or were taken out of it. Gone, what this page held of it goes too: a channel made again
+      // under its name starts clean
       S.channels.delete(c.name);
+      if (c.gone) {
+        for (const m of S.messages) if (m.channel === c.name) S.byId.delete(m.id);
+        S.messages = S.messages.filter((m) => m.channel !== c.name);
+        delete S.unread[c.name];
+      }
       if (S.current === c.name) { S.current = 'general'; if (S.mode === 'conversation') { renderAll(); syncHash(); } return; }
     } else S.channels.set(c.name, c);
     if (c.name === S.current && S.mode === 'conversation') renderTrail();
@@ -7647,6 +7654,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (canAdd) tools += `<button type="button" class="set-button sm" data-ch-add>Add people or Obys</button>`;
       if (S.me && mine) tools += `<button type="button" class="set-button sm" data-ch-leave>Leave</button>`;
       else if (S.me && c.kind === 'public' && !everyone) tools += `<button type="button" class="set-button sm" data-ch-join>Join</button>`;
+      if (S.admin && c.name !== 'general') tools += `<button type="button" class="set-button sm is-danger" data-ch-delete title="Every message in it becomes a tombstone, and the channel goes">Delete channel</button>`;
     }
     if (keptFor()) topic += ` ${esc(keptFor())}.`; // keeping messages for a set time
     el.innerHTML = `<div class="conv-head-in"><p class="conv-topic">${topic}</p>${tools ? `<div class="conv-tools">${tools}</div>` : ''}</div>`;
@@ -7658,6 +7666,21 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
       if (c.kind === 'private' && !confirm(`Leave #${c.name}? It’s private: one of its members would have to add you again.`)) return;
       channelCall(c.name, 'leave').catch(() => {});
     });
+    el.querySelector('[data-ch-delete]')?.addEventListener('click', () => deleteChannel(c));
+  }
+  // an admin deletes a channel: named, and asked first, as Suspend and Remove are (the header is
+  // drawn again as the channel's members and messages change)
+  async function deleteChannel(c) {
+    if (!S.admin || c.kind === 'dm' || c.name === 'general') return;
+    const sure = `Delete #${c.name}${c.kind === 'private' ? ', a private channel' : ''}?\n\nEvery message in it becomes a tombstone for everyone in the Sphere: its words and files go, and the channel goes with them. Its members are told.${c.kind === 'private' ? ' Its name can come back only as a private channel.' : ''}\nIt can’t be undone, and the audit log says you deleted it.`;
+    if (!confirm(sure)) return;
+    try {
+      await call('DELETE', `/api/admin/channels/${encodeURIComponent(c.name)}`);
+      onChannel({ ...c, gone: true });
+      a11ySay('note', `#${c.name} is deleted.`);
+    } catch (e) {
+      problem(e.message);
+    }
   }
   async function channelCall(name, what, body) {
     try {

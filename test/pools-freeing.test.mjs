@@ -174,7 +174,7 @@ test('the console page drops a channel the relay says is gone, and leaves it for
   assert.ok(from > 0 && to > from, "the page's onChannel is where this test looks for it");
   const drawn = [];
   const ctx = {
-    S: { me: { id: 'a_alice' }, mode: 'conversation', current: 'plans', channels: new Map() },
+    S: { me: { id: 'a_alice' }, mode: 'conversation', current: 'plans', channels: new Map(), messages: [], byId: new Map(), unread: {} },
     okChannel: (c) => !!c && /^[a-z0-9-]{1,32}$/.test(String(c.name)),
     isClosed: (c) => c.kind === 'private' || c.kind === 'dm',
     inCh: (c, a = ctx.S.me) => !!a && (c.members || []).includes(a.id),

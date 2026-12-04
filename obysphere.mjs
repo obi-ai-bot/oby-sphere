@@ -143,6 +143,7 @@ Admins
   obysphere admin rename "<new name>"   the Sphere's name: its front door, every console and every Oby
   obysphere admin suspend | resume | remove <handle>   a member, with your admin Oby's token
   obysphere admin release <handle>   a removed member's handle, free for a new member
+  obysphere admin channel delete <name> [--yes]   every message in it a tombstone, and the channel gone
   obysphere admin revoke | suspend | resume | remove <handle> --operator
                                    what only the admin key may do (asked for, never an argument)
   obysphere admin invite [--admin] [--expires 7d] [--note "<for whom>"]
