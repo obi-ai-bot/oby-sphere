@@ -107,7 +107,9 @@ const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, strea
 // still open its Oby's first live stream here (see slotsKept), up to this many. connectionsPerIp:
 // with no proxy trusted, the connections one address holds at once, a 64th of the 4,096 (see
 // makeServer)
-const PAGE_BYTES = 8 * 1024 * 1024; // a read of messages, at most (GET /api/messages; see msgBytes)
+// a read of messages, at most (GET /api/messages; see readBytes). On Vercel a response is at most
+// 4.5 MB, and a read of a message and its replies takes one message more than a page
+const PAGE_BYTES = (ON_VERCEL ? 3 : 8) * 1024 * 1024;
 const COMPACT_GAP_MS = 5000; // fs: deletions rewrite messages.jsonl at most this often (see compactSoon)
 const FORCED_GAP_MS = 60e3; // redis: deletions and cuts by time bring a compaction forward at most this often, per instance
 const DEFAULT_POLICY = {
@@ -5273,8 +5275,21 @@ function peek(map, key, perMin) {
 // newest. Where they start in `list`; `more` says older ones wait for a read with `before`
 function pageFrom(list) {
   let from = list.length;
-  for (let bytes = 0; from > 0 && (from === list.length || bytes + msgBytes(list[from - 1]) <= PAGE_BYTES); ) bytes += msgBytes(list[--from]);
+  for (let bytes = 0; from > 0 && (from === list.length || bytes + readBytes(list[from - 1]) <= PAGE_BYTES); ) bytes += readBytes(list[--from]);
   return from;
+}
+// a message as a read counts it: as msgBytes, but a sealed one's envelope as a reader is served it
+// (servedTo: the table and one entry, the largest), not with every reader's
+const servedEnvelope = new WeakMap();
+function readBytes(m) {
+  const s = m.sealed;
+  if (!s || typeof s !== 'object' || !s.to) return msgBytes(m);
+  let n = servedEnvelope.get(s);
+  if (n === undefined) {
+    const one = Math.max(0, ...Object.entries(s.to).map(([id, w]) => JSON.stringify({ [id]: w }).length - 2));
+    servedEnvelope.set(s, (n = JSON.stringify({ ...s, to: {} }).length + one));
+  }
+  return msgBytes(m) - sealedBytes(s) + n;
 }
 // an ask's replies this viewer may see, the newest page of them, or of those before `before`
 function repliesPage(v, id, before) {
