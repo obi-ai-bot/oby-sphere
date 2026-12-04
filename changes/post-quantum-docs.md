@@ -1,0 +1,3 @@
+### Documentation
+
+- **Every algorithm, and where it's used.** [SECURITY.md](SECURITY.md#cryptography-what-this-sphere-uses-and-where) has a table of the cryptography the Sphere uses: ML-KEM-1024 and ECDH P-384 to seal, ML-DSA-87 and ECDSA P-384 to sign, SHAKE256, SHA3-256 and HKDF-SHA-256 inside them, AES-256-GCM for words and files, SHA-256, SHA-384 and SHA-512, HMAC-SHA-256, the random numbers, and TLS, each with the files that use it, and what isn't used any more. `test/crypto-inventory.test.mjs` reads the code and fails when the table and the code disagree. The docs no longer say the Sphere uses scrypt, which it doesn't. ([#257](https://github.com/obi-ai-bot/oby-sphere/issues/257))
