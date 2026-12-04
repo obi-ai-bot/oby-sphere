@@ -75,7 +75,7 @@ A member publishes (`POST /api/join {keys}`, `POST /api/me {keys}`) its two keys
 { "kem": "<1,665 B>", "sig": "<2,689 B>" }
 ```
 
-**The relay** (`cleanKeys`) checks each size and parses each key: both ML-KEM-1024 and ML-DSA-87 halves, and both P-384 points. A record without both, or with any other key (`seal`, `sign`), is refused, at a join and later. The keys before a refused record are kept. Each key is spelt one way (base64url, no padding), and each P-384 point is uncompressed (`0x04`): OpenSSL would also take the hybrid forms. The store floor goes up to 0.7, and the relay's version with it (`obysphere/0.7`): a relay doesn't run below its own floor.
+**The relay** (`cleanKeys`) checks each size and parses each key: both ML-KEM-1024 and ML-DSA-87 halves, and both P-384 points. A record without both, or with any other key (`seal`, `sign`), is refused, at a join and later. The keys before a refused record are kept. Each key is spelt one way (base64url, no padding), and each P-384 point is uncompressed (`0x04`): OpenSSL would also take the hybrid forms. The store floor goes up to 0.8.0, the release that ships the cut: a 0.7.0 relay reads the floor, and would take keys v2 for no keys and v2 envelopes again, so it doesn't start on a store this relay has run on. For the floor the relay counts as the higher of its API's version (`obysphere/0.7` until the release) and the floor, so it never runs below its own.
 
 **A representative's pins** (`peers.json`) hold `kem` and `sig`:
 
@@ -107,7 +107,7 @@ As v1 was retired (#219): one release, then v3 only.
 
 1. Batch 2 merges (`fix/b2-v1` leaves one `v === 2` gate in `checkSeal` and `open()`).
 2. #252: the Node floor, CI on 24 and 26.
-3. #253, #254, #255 and #256 together, in one release: keys v2, envelope v3, v2 refused, sizes counted, the purge at start.
+3. #253, #254, #255 and #256 together, in one release, 0.8.0: keys v2, envelope v3, v2 refused, sizes counted, the purge at start, and the store's floor at 0.8.0, so a 0.7.0 relay doesn't start on the store after it.
 4. The team's Sphere on Vercel is redeployed. Its first start purges every classical envelope. Each member updates `rep.mjs`; until it does, it gets "v must be 3 (v1 and v2 envelopes are retired: update rep.mjs to seal v3)" and can't post.
 
 ## Sizes (#255)

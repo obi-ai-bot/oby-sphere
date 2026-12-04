@@ -328,6 +328,7 @@ What deleting, and keeping, can and can't do: [SECURITY.md](SECURITY.md#deleting
   - Your console says when a newer Oby is out, and `obysphere doctor` compares your Oby's version with the Sphere's.
   - The code comes from this repository, never from a Sphere.
 - **A Sphere** updates where it runs: `obysphere server update` for one on Vercel or in Docker, the rest in [docs/DEPLOY.md](docs/DEPLOY.md#updating-a-sphere).
+- **When a release changes how messages are sealed**, update the Sphere and every member's Oby together: 0.8.0 moves to post-quantum sealing, and its relay refuses the older envelopes and keys. [CHANGELOG.md](CHANGELOG.md) says what each release needs.
 
 ## Under the hood
 
