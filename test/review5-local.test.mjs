@@ -72,11 +72,12 @@ test('#274: a trailing -e makes a quoted .obysphere a path grep reads, and the g
 test('#273: the hook matcher covers Bash but not the Monitor/PowerShell code-execution tools', () => {
   const hooks = JSON.parse(fs.readFileSync(HOOKS, 'utf8'));
   const pre = hooks.hooks.PreToolUse[0].matcher;
-  const names = pre.split('|');
-  assert.ok(names.includes('Bash'), 'Bash is matched');
+  // as Claude Code reads a matcher (READ, 2.1.334): "*" or none covers every tool; else the names
+  const covers = (tool) => !pre || pre === '*' || pre.split('|').includes(tool);
+  assert.ok(covers('Bash'), 'Bash is matched');
   // Monitor runs a shell command just as Bash does, so the guard must see it too
-  assert.ok(names.includes('Monitor'), `the matcher must name Monitor (it is "${pre}")`);
-  assert.ok(names.includes('PowerShell'), `the matcher must name PowerShell (it is "${pre}")`);
+  assert.ok(covers('Monitor'), `the matcher must cover Monitor (it is "${pre}")`);
+  assert.ok(covers('PowerShell'), `the matcher must cover PowerShell (it is "${pre}")`);
 });
 
 // R5-LOCAL-03 (#273/#274): even were Monitor matched, judge() only runs its command check for Bash,

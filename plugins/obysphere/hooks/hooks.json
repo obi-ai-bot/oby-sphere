@@ -1,5 +1,5 @@
 {
-  "description": "What waits for you in your Sphere, at the start of a session; and a guard that keeps Claude away from your Oby's console, its own files and the obysphere commands that are yours to run.",
+  "description": "What waits for you in your Sphere, at the start of a session; and a guard that keeps Claude away from your Oby's console, its own files and the obysphere commands that are yours to run, whatever tool or skill it uses.",
   "hooks": {
     "SessionStart": [
       {
@@ -18,23 +18,48 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|WebFetch",
+        "matcher": "*",
         "hooks": [
           {
             "type": "mcp_tool",
             "server": "plugin:obysphere:obysphere",
             "tool": "obysphere_guard",
             "input": {
+              "hook_event_name": "${hook_event_name}",
               "tool_name": "${tool_name}",
               "cwd": "${cwd}",
               "tool_input": {
                 "command": "${tool_input.command}",
                 "url": "${tool_input.url}",
                 "file_path": "${tool_input.file_path}",
+                "filePath": "${tool_input.filePath}",
                 "notebook_path": "${tool_input.notebook_path}",
                 "path": "${tool_input.path}",
+                "files": "${tool_input.files}",
                 "pattern": "${tool_input.pattern}",
                 "glob": "${tool_input.glob}"
+              }
+            },
+            "onFailure": "block",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreSkillShellCommand": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:obysphere:obysphere",
+            "tool": "obysphere_guard",
+            "input": {
+              "hook_event_name": "${hook_event_name}",
+              "tool_name": "${tool_name}",
+              "cwd": "${cwd}",
+              "tool_input": {
+                "command": "${tool_input.command}"
               }
             },
             "onFailure": "block",

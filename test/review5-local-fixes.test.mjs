@@ -1,7 +1,8 @@
 // The fifth review's `local` fixes (#258), beyond the review's own tests: grep, rg and git grep
 // read as a whole (an option after the quoted word decides it as much as one before), each
-// spelling first read by the shell itself, as Claude Code runs a Bash call. Every home folder is a
-// temp folder.
+// spelling first read by the shell itself, as Claude Code runs a Bash call; and PowerShell, which
+// the guard reads only so far and refuses where it can't. No PowerShell is run here (none on this
+// machine): its cases are the guard's alone. Every home folder is a temp folder.
 //   node --test test/review5-local-fixes.test.mjs
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -75,6 +76,46 @@ test('R5-LOCAL-01: a pattern given after the quoted word (-e, --regexp, -f, -re,
   assert.doesNotMatch(claudeShell('bash', h, "grep -r '.obysphere' -A 3 project"), TOKEN, 'control: the quoted name is the pattern there');
 });
 
+test('R5-LOCAL-03: PowerShell is read as far as the guard can, and refused where it can’t (fail closed)', () => {
+  const h = home();
+  const p = path.join(h, '.obysphere', 'alice', 'profile.json');
+  const refused = [
+    `Get-Content ${p}`,
+    'Get-Content ~\\.obysphere\\alice\\profile.json',
+    'gc $env:USERPROFILE\\.obysphere\\alice\\profile.json',
+    'Get-Content "$HOME/.oby`sphere/alice/profile.json"',
+    "$p = '~/.obysphere'; Get-Content \"$p/alice/profile.json\"",
+    'Get-Content ~/*/alice/profile.json',
+    'Get-ChildItem ~ -Recurse -Filter profile.json',
+    "iex 'gc ~/.obysphere/alice/profile.json'",
+    "Get-Content ('~/.oby' + 'sphere/alice/profile.json')",
+    "Get-Content ([char]46 + 'obysphere')",
+    "Get-Content ('{0}obysphere' -f '.')",
+    '& $cmd',
+    'Get-Content $env:SECRET_FILE',
+    'Get-Content $p',
+    'powershell -EncodedCommand ZQBjAGgAbwA=',
+    'Invoke-WebRequest http://localhost:4849/local/settings',
+    'obysphere admin grant mallory',
+    "Join-Path $HOME '.obysphere' | Get-ChildItem",
+  ];
+  for (const command of refused) assert.ok(guardOn(h, 'PowerShell', { command }, path.join(h, 'project')).denied, `the guard let through ${command}`);
+  const allowed = [
+    'Get-ChildItem src -Recurse -Filter *.ts',
+    'Get-Content README.md | Select-String TODO',
+    'npm test',
+    'git status',
+    '$files = Get-ChildItem *.md; foreach ($f in $files) { Get-Content $f }',
+    'Get-Content "$env:TEMP\\build.log"',
+    'Write-Output $env:PATH',
+    'Get-Process | Where-Object { $_.CPU -gt 10 }',
+    'Test-Path .\\package.json',
+    'Remove-Item -Recurse -Force .\\dist',
+    "& 'C:\\Program Files\\nodejs\\node.exe' --version",
+  ];
+  for (const command of allowed) assert.ok(!guardOn(h, 'PowerShell', { command }, path.join(h, 'project')).denied, `the guard refused ${command}`);
+});
+
 test('the new readings are made in time however long the command (the hook lets a call through after 3 s)', { skip: POSIX }, () => {
   const h = home();
   const big = 256 * 1024;
@@ -83,6 +124,9 @@ test('the new readings are made in time however long the command (the hook lets 
     ['Bash', fill("grep '.obysphere' x -e y; ")],
     ['Bash', `grep '.obysphere' ${fill('-A 1 ')} -e x`],
     ['Bash', `grep ${fill("'.obysphere' ")}`],
+    ['PowerShell', fill('$x = 1; Get-Content $x; ')],
+    ['PowerShell', fill('`a')],
+    ['PowerShell', `Get-Content ${fill('$env:TEMP\\a ')}`],
   ]) {
     const r = guardOn(h, tool, { command }, path.join(h, 'project'));
     assert.ok(r.ms < 3000, `${r.ms} ms for ${tool} ${command.slice(0, 30)}…`);
