@@ -191,6 +191,8 @@ No endpoint and no admin step. A relay of this version takes no classical envelo
 
 Measured with `test/fake-upstash.mjs` and its 1 MB request limit: 5,000 messages sealed before v3 (in a snapshot and its tail, each envelope about 1.6 KB) are purged in a start of about 0.4 s, in 130 to 200 REST calls (some of them the compaction's, which starts as the purge ends), the largest request about 245 KB; with Upstash's own round trips (a few milliseconds in the same region, under 100 ms across regions) that's well inside a function's time (`maxDuration` 300 s). Nothing classical is left in Redis half a second after the start, but the snapshot that compaction replaced.
 
+**Rehearsing it.** `test/purge-rehearsal.mjs` loads a JSON snapshot of an Upstash database (every key with its type, TTL and value) into `test/fake-upstash.mjs`, in memory, starts this relay on it, and prints what the purge did: how many it purged, the store's floor, whether the audit chain verifies (by the relay's check and by its own, under the admin key), and anything classical still left. Nothing is written to disk, and nothing is sent anywhere but to the fake. Run it on a copy of the store before the cut (see its header for how).
+
 Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #142 say so.
 
 ## Not in this design
@@ -219,6 +221,7 @@ Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #
 | `test/pq-purge-scale.test.mjs` | #256 5,000 messages purged through 1 MB requests, timed and counted; a start cut short, finished by the next with one `purge` event; the floor raised before the purge | passes |
 | `test/pq-keys.test.mjs` | the relay: a key record names its suite; listings and events by key hash, the keys a read of their own; key hashes in the `join` and `keys` events; a 256-member listing | passes |
 | `test/pq-directory.test.mjs` | a representative: pins with the suite, `v` and `succession` kept and not followed; the suite ranking with a fake second suite; keys read only for a hash not pinned or read; a relay listing one key and serving another; fingerprints in `whoami`, `fingerprints`, the console and the first message's note; `audit verify` | passes |
+| `test/pq-rehearsal.test.mjs` | #256 the rehearsal tool, on a synthetic snapshot only | passes |
 
 On Node 22 every pq test fails, saying it needs Node 24.22 or newer. To run them on another Node:
 
