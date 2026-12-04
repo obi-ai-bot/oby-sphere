@@ -99,7 +99,7 @@ const KEY_MIN = 22; // characters in a join or admin key: about 128 bits when ra
 const ZERO = '0'.repeat(64);
 const CLAIM_MS = 15 * 60e3; // a claim holds this long (a representative gives up on an ask after 10 min)
 const STATUS_MS = 20 * 60e3; // "working" older than this is stale
-const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, polls: 1024, held: 3584, kept: 1024, connectionsPerIp: 64 };
+const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, heldBytes: 4 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, polls: 1024, held: 3584, kept: 1024, connectionsPerIp: 64 };
 // held: streams and waiting long-polls together, at most, of the 4,096 connections the relay takes
 // (maxConnections), so the rest are always there for everything else, an admin's calls included.
 // polls: long-polls waiting, all readers together. kept: of `held`, one for each member that may
@@ -2428,10 +2428,9 @@ async function reconcileAll() {
   for (const id of Object.keys(S.agents)) await reconcile(id);
 }
 
-// a reader that doesn't read (more than ~1 MB waiting) is dropped, not buffered without end. A
-// message too large to send whole without dropping readers (past half that) goes as a stub, which
-// the reader fetches whole (GET /api/messages/:id); the limits on messages keep one from being that
-// large, so this is a last guard
+// A message too large to send whole without dropping readers (past half of LIMITS.bufferedBytes)
+// goes as a stub, which the reader fetches whole (GET /api/messages/:id); the limits on messages keep
+// one from being that large, so this is a last guard
 function broadcast(event, data, who = ALL) {
   let line = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   if (line.length > LIMITS.bufferedBytes / 2 && event === 'message') {
@@ -2439,18 +2438,57 @@ function broadcast(event, data, who = ALL) {
     for (const k of TOMBSTONE_KEYS) if (data[k] !== undefined) stub[k] = data[k];
     line = `event: ${event}\ndata: ${JSON.stringify(stub)}\n\n`;
   }
-  for (const st of streams) {
-    if (st.res.writableEnded || !who(st)) continue;
-    st.res.write(line);
-    if (st.res.writableLength > LIMITS.bufferedBytes) {
-      streams.delete(st);
-      st.res.destroy();
-    }
-  }
+  for (const st of streams) if (!st.res.writableEnded && who(st)) streamWrite(st, line);
 }
 
-function endStream(st) {
+// One stream's events, in order (#255). An instance on Redis sends a catch-up's events at once, as it
+// applies them (up to 200 log entries a read, a member's record about 9 KB with keys v2): more than a
+// stream may have waiting. Past a quarter of LIMITS.bufferedBytes waiting, a stream holds what comes
+// next (st.held) and writes it as its reader takes the rest ('drain'), so that stream waits, not the
+// relay or the others. A reader that takes nothing for LIMITS.stallMs, or falls LIMITS.heldBytes
+// behind, is dropped, not buffered without end; and one with more than LIMITS.bufferedBytes waiting
+// still is, as before
+function streamWrite(st, line) {
+  if (st.held) {
+    st.held.push(line);
+    st.heldBytes += line.length;
+    if (st.heldBytes > LIMITS.heldBytes) dropStream(st);
+    return;
+  }
+  st.res.write(line);
+  if (st.res.writableLength > LIMITS.bufferedBytes) return dropStream(st);
+  if (st.res.writableLength > LIMITS.bufferedBytes / 4) {
+    st.held = [];
+    st.heldBytes = 0;
+    waitDrain(st);
+  }
+}
+function waitDrain(st) {
+  clearTimeout(st.stall);
+  st.stall = setTimeout(() => dropStream(st), LIMITS.stallMs).unref();
+  st.res.once('drain', () => {
+    if (!streams.has(st) || st.res.writableEnded) return clearTimeout(st.stall);
+    while (st.held.length && st.res.writableLength <= LIMITS.bufferedBytes / 4) {
+      const line = st.held.shift();
+      st.heldBytes -= line.length;
+      st.res.write(line);
+    }
+    if (st.held.length) return waitDrain(st);
+    clearTimeout(st.stall);
+    st.held = null;
+  });
+}
+function dropStream(st) {
+  clearTimeout(st.stall);
   streams.delete(st);
+  st.res.destroy();
+}
+
+// ended on purpose: what it holds goes first
+function endStream(st) {
+  clearTimeout(st.stall);
+  streams.delete(st);
+  for (const line of st.held || []) st.res.write(line);
   st.res.end();
 }
 
@@ -2465,7 +2503,7 @@ function involved(m, id) {
 
 setInterval(() => {
   const line = `: ping ${Date.now()}\n\n`;
-  for (const st of streams) if (!st.res.writableEnded) st.res.write(line);
+  for (const st of streams) if (!st.res.writableEnded) streamWrite(st, line);
 }, 20000).unref();
 
 // claims, and failed-key records, don't outlive their use
@@ -4195,7 +4233,7 @@ async function route(req, res, url) {
       // a serverless function has a time limit: end cleanly before it, the client reconnects
       const t = setTimeout(() => {
         st.planned = true;
-        res.end();
+        endStream(st);
       }, CFG.streamMaxMs);
       res.on('close', () => clearTimeout(t));
     }
