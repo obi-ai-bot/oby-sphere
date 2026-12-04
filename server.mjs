@@ -3082,8 +3082,9 @@ function deleteChannelOps(b, me, who, ch, max = CHANNEL_DELETE_BATCH, before = 0
 // A relay of this version takes no classical envelope (v1, v2: X25519 and Ed25519), and at its start
 // purges any it still holds from before the cut, as deletions: each message becomes its tombstone
 // (where, when and its place in a thread stay; its envelope and files go, from memory and from
-// storage, as for a member's own deletion), with a `delete` event carrying its own event's content
-// so the chain still verifies, and one `purge` event says how many. The file store's log is
+// storage, as for a member's own deletion), with a `delete` event carrying the hash of the message
+// as stored, as that deletion's does: the chain verifies for a message as it was posted, and doesn't
+// for one changed in the store since. One `purge` event says how many. The file store's log is
 // rewritten at the end of each commit, so no byte of a purged envelope is left in it; on Redis each
 // entry is overwritten by position, and a copy folded into a snapshot leaves at the compaction the
 // deletion brings forward. A later start finds nothing, and audits nothing. No endpoint, no admin step.
@@ -3097,10 +3098,12 @@ async function purgeClassical() {
       indexChain();
       for (const m of messages.filter(classical).slice(0, PURGE_BATCH)) {
         const files = Object.values(S.files).filter((f) => !f.deleted && f.messageId === m.id).map((f) => f.id);
-        // the content its own event carried (what the chain checks a tombstone by); a message with
-        // no event of its own (from before the audit chain) has nothing to answer for
+        // the message as stored, as a member's own deletion says it: one changed in the store since
+        // its event (relabelled v2 by someone without the admin key) leaves a chain that doesn't
+        // verify, rather than one that hides the change. A message with no event of its own (from
+        // before the audit chain) has nothing to answer for
         const own = chain.events.get(m.id);
-        if (own) b.audit('delete', { actor: null, target: m.from ?? null, ref: m.id, content: own.content, detail: `purged: a message sealed before v3 · #${m.channel}${files.length ? ` · ${files.length} file${files.length > 1 ? 's' : ''}` : ''}` });
+        if (own) b.audit('delete', { actor: null, target: m.from ?? null, ref: m.id, content: contentHash(m), detail: `purged: a message sealed before v3 · #${m.channel}${files.length ? ` · ${files.length} file${files.length > 1 ? 's' : ''}` : ''}` });
         b.push({ t: 'delete', id: m.id, by: null, at, files, purge: true });
       }
     });

@@ -94,6 +94,26 @@ export const call = async (base, method, url, { token, key, admin, body, headers
 
 export const audit = async (base) => (await call(base, 'GET', '/api/audit?limit=1000', { admin: ADMIN })).events;
 
+// what a message event's `content` is: the message as stored, without its timing patches (API.md)
+export const contentOf = (m) => {
+  const { claimedAt, startedAt, waiting, ...posted } = m;
+  return crypto.createHash('sha256').update(JSON.stringify(posted)).digest('hex');
+};
+// An audit log (its events, in seq order) chained again under the admin key, the message event of
+// `ref` carrying `content`: what a relay would have recorded for a message a test plants in the
+// store. Only with the admin key, as anyone changing the chain needs it
+export function rechain(events, ref, content, admin = ADMIN) {
+  const k = crypto.createHmac('sha256', admin).update('obysphere/audit/v1').digest();
+  let prev = '0'.repeat(64);
+  return events.map((e) => {
+    const x = { ...e, prev };
+    if (x.ref === ref && ['ask', 'reply', 'post'].includes(x.type)) x.content = content;
+    x.hash = crypto.createHmac('sha256', k).update(x.prev + JSON.stringify([x.seq, x.ts, x.type, x.actor, x.target, x.ref, x.detail, x.content ?? null])).digest('hex');
+    prev = x.hash;
+    return x;
+  });
+}
+
 // the live events one stream gets, as [event, data]; `ready` once the relay holds the stream
 export function listen(base, headers, query = '') {
   const got = [];

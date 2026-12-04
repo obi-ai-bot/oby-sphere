@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, ADMIN, relay, call, audit, tempDir, until } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, until, rechain, contentOf } from './relay-hardening-helpers.mjs';
 import { envelope as envelopeV2 } from './sealing-hostile-helpers.mjs';
 import * as pq from './pq-helpers.mjs';
 
@@ -213,9 +213,10 @@ describe('a relay purges what was sealed classically when it starts (#256)', () 
     await R.stop();
     const file = path.join(data(), 'messages.jsonl');
     const v2 = { v: 2, epk: pq.b64(crypto.randomBytes(32)), iv: pq.b64(crypto.randomBytes(12)), ct: MARK, tag: pq.b64(crypto.randomBytes(16)), to: { [m.bob.id]: { iv: pq.b64(crypto.randomBytes(12)), ct: pq.b64(crypto.randomBytes(32)), tag: pq.b64(crypto.randomBytes(16)) } }, sig: pq.b64(crypto.randomBytes(64)), nonce: pq.b64(crypto.randomBytes(16)), sent: new Date().toISOString(), commit: pq.b64(crypto.randomBytes(32)), sig2: pq.b64(crypto.randomBytes(64)) };
+    let planted = null;
     const seal = (o) => {
       if (!o || typeof o !== 'object') return false;
-      if (o.id === old && 'text' in o) return Object.assign(o, { text: '', sealed: v2 }), true;
+      if (o.id === old && 'text' in o) return Object.assign(o, { text: '', sealed: v2 }), (planted = o), true;
       return Object.values(o).some(seal);
     };
     const lines = fs.readFileSync(file, 'utf8').split('\n').map((l) => {
@@ -225,6 +226,11 @@ describe('a relay purges what was sealed classically when it starts (#256)', () 
     });
     fs.writeFileSync(file, lines.join('\n'));
     assert.ok(fs.readFileSync(file, 'utf8').includes(MARK), 'the v2 envelope is in the log');
+    // and its own event says so, as a relay from before the cut recorded it (chained again with the
+    // admin key): the chain verifies before the purge, and must after it
+    const auditFile = path.join(data(), 'audit.jsonl');
+    const events = fs.readFileSync(auditFile, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
+    fs.writeFileSync(auditFile, rechain(events, old, contentOf(planted)).map((e) => JSON.stringify(e)).join('\n') + '\n');
     R = await relay({ SPHERE_DATA: data(), ...FAST }, { tmp: T.dir, procs });
   });
   after(() => [...procs].forEach((p) => p.kill()));
