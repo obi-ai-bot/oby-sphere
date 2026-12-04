@@ -1241,6 +1241,7 @@ function fsStore() {
     },
     async sync() {},
     async freshPresence() {},
+    holdCompaction: (run) => run(), // each commit of the purge rewrites messages.jsonl itself
     async commit(build) {
       const b = builder();
       try {
@@ -1565,6 +1566,9 @@ function redisStore() {
   // a compaction forceAt brought forward: at once, then at most once every FORCED_GAP_MS here, so
   // deletions in a row don't move the whole state to and from the database each time
   let forcedAt = 0;
+  // no compaction starts while `held` (the purge at start, see holdCompaction): one that started in
+  // the middle would fold only what was purged by then, and the next must wait FORCED_GAP_MS
+  let held = false;
   const snapOld = (ptr) => !(Date.now() - Date.parse(ptr?.at) < CUT_EVERY_MS); // none yet, or an hour old
   const noteAt = (op, pos) => {
     if (op.t === 'msg' && op.m?.id) msgAt.set(op.m.id, pos);
@@ -1938,7 +1942,7 @@ function redisStore() {
   // deletion or a cut must leave the snapshot (forceAt), or a cut by count the log (countAt, hourly)
   function maybeCompact() {
     maybeFence();
-    if (compacting || CFG.compactEvery === Infinity || Date.now() < compactAfter || !compactionReady()) return;
+    if (compacting || held || CFG.compactEvery === Infinity || Date.now() < compactAfter || !compactionReady()) return;
     const forced = forceAt > base && Date.now() - forcedAt >= FORCED_GAP_MS;
     if (!forced && !(countAt > base && Date.now() >= countWait) && applied - base < Math.max(CFG.compactEvery, snapCount)) return;
     if (forced) forcedAt = Date.now();
@@ -2104,6 +2108,16 @@ function redisStore() {
       return fresh() ? Promise.resolve() : lock(() => (fresh() ? false : syncLocked({ cheap: true })));
     },
     commit: (build) => lock(() => commitLocked(build)),
+    // run(), with no compaction starting until it ends; then the one it brought forward starts at once
+    async holdCompaction(run) {
+      held = true;
+      try {
+        return await run();
+      } finally {
+        held = false;
+        maybeCompact();
+      }
+    },
     freshPresence: () => refreshPresence(),
     // a sliding minute: this minute's count plus the last minute's, weighted by how much of it is still in the window
     async rate(bucket, id, perMin) {
@@ -3238,7 +3252,8 @@ function deleteChannelOps(b, me, who, ch, max = CHANNEL_DELETE_BATCH, before = 0
 // for one changed in the store since. One `purge` event says how many. The file store's log is
 // rewritten at the end of each commit, so no byte of a purged envelope is left in it; on Redis each
 // entry is overwritten by position, and a copy folded into a snapshot leaves at the compaction the
-// deletion brings forward. A later start finds nothing, and audits nothing. No endpoint, no admin step.
+// purge brings forward, once it's done. A later start finds nothing, and audits nothing. No endpoint,
+// no admin step.
 // At most PURGE_BATCH a commit (each an overwrite on Redis and an audit event: about 250 KB a request,
 // under Upstash's 1 MB). The store counts what's purged so far (the Sphere's `purging`), and the
 // commit of the last ones writes the `purge` event with the whole count, so instances starting at once
@@ -5777,7 +5792,7 @@ async function init() {
     markCompaction(b); // compaction: say once, in the log, that a relay that compacts is here
   });
   await maybeCut(); // keeping messages: past retainMessages (a log from before cuts were recorded), or expired
-  const purged = await purgeClassical(); // what was sealed before v3 (#256)
+  const purged = await store.holdCompaction(purgeClassical); // what was sealed before v3 (#256)
   if (purged) console.log(`  purged ${purged} message${purged > 1 ? 's' : ''} sealed before v3 (X25519, Ed25519): tombstones now`);
   startInfo = info;
   // localhost only where the relay holds both loopbacks (listen() below); else the address it holds
