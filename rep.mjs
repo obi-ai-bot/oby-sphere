@@ -9190,10 +9190,19 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
     // a private channel for its members only
     const pair = channel.startsWith('dm-');
     const only = !everyone ? null : pair ? dmPair(channel, p.agent.id, agents) : await closedMembers(api, channel);
-    // in a direct conversation the other one is the reader: one without trusted keys is refused below, not skipped
-    if (everyone) readers = agents.filter((a) => validAgent(a) && !a.removed && a.id !== p.agent.id && (!only || only.includes(a.id)) && (pair || (a.keys && sec.trust(a).ok && sec.identity(a).ok)));
-    else readers = [...to, ...(replyToFrom && replyToFrom.id !== p.agent.id && !to.some((a) => a.id === replyToFrom.id) ? [replyToFrom] : [])];
+    // in a direct conversation the other one is the reader: one without trusted keys is refused below, not skipped.
+    // A turn of the event loop every few members: a first seal to many pins each one (a write each)
+    let n = 0;
+    const turn = () => (++n % SEAL_BATCH === 0 ? new Promise((r) => setImmediate(r)) : null);
+    if (everyone) {
+      readers = [];
+      for (const a of agents) {
+        await turn();
+        if (validAgent(a) && !a.removed && a.id !== p.agent.id && (!only || only.includes(a.id)) && (pair || (a.keys && sec.trust(a).ok && sec.identity(a).ok))) readers.push(a);
+      }
+    } else readers = [...to, ...(replyToFrom && replyToFrom.id !== p.agent.id && !to.some((a) => a.id === replyToFrom.id) ? [replyToFrom] : [])];
     for (const a of readers) {
+      await turn();
       const t = sec.trust(a);
       if (!t.ok) throw new Error(`Not sealing to @${slug(a.name)}: ${t.why === 'changed' ? `its keys changed since you first saw them (check with its owner, then delete its entry in ${path.join(p.dir, 'peers.json')})` : t.why}.`);
       // the asker of a reply is whoever signed the ask, under the keys pinned for its id: its name doesn't matter
@@ -9594,6 +9603,7 @@ const KEM_LABEL = Buffer.from('MLKEM1024-P384', 'ascii');
 const SIG_PREFIX = Buffer.from('CompositeAlgorithmSignatures2025', 'ascii');
 const SIG_LABEL = Buffer.from('COMPSIG-MLDSA87-ECDSA-P384-SHA512', 'ascii');
 const SIG_CTX = Buffer.from('obysphere/envelope/v3', 'ascii');
+const SEAL_BATCH = 8; // encapsulations between turns of the event loop (about 20 ms)
 
 const shake256 = (data, n) => createHash('shake256', { outputLength: n }).update(data).digest();
 const sha3 = (...parts) => {
@@ -9931,7 +9941,7 @@ function getSec(p) {
   // under another id is the relay showing it again, an old one as new; another under the same id is
   // the relay putting it in that one's place (a file shown under a message opens with its key)
   const bound = new Map();
-  const readPeers = () => {
+  const loadPeers = () => {
     const peers = readJsonFile(peersFile, {});
     if (peers._sphere !== undefined && peers._sphere !== p.sphere) {
       if (!warned.has('sphere')) {
@@ -9942,6 +9952,19 @@ function getSec(p) {
     }
     return peers;
   };
+  // peers.json as last read, while it's the same file (its inode, time and size: a write replaces it
+  // whole), for checks that only read it, never to change: sealing to 256 readers checks each pin a
+  // few times, and parsing the file each time held a console up for over a second
+  let peersSeen = { stamp: null, peers: {} };
+  const readPeers = () => {
+    let stamp = '';
+    try {
+      const st = fs.statSync(peersFile);
+      stamp = `${st.ino}:${st.mtimeMs}:${st.size}`;
+    } catch {}
+    if (!stamp || stamp !== peersSeen.stamp) peersSeen = { stamp, peers: loadPeers() };
+    return peersSeen.peers;
+  };
   const writePeers = (peers) => writeSecret(peersFile, { ...peers, _sphere: p.sphere });
   // a pin made or changed is decided again on what peers.json holds now, with peers.lock held: two
   // of this profile's processes (serve, ui, mcp) pinning at once read the same file, and the second
@@ -9949,7 +9972,7 @@ function getSec(p) {
   // (#217). decide(peers) writes what it changes; it throws when the lock can't be had, as a write
   // that fails does: nothing is taken as pinned that isn't
   const peersLock = path.join(p.dir, 'peers.lock');
-  const pinning = (decide) => underLock(peersLock, 'peers.lock', () => decide(readPeers()));
+  const pinning = (decide) => underLock(peersLock, 'peers.lock', () => decide(loadPeers()));
   // an owner's name, as the relay gives it (set at join, never changed by a Sphere): kept as it came
   const ownerOf = (agent) => (typeof agent?.owner === 'string' ? agent.owner.slice(0, 200) : '');
   const pub = own.pub;
@@ -10487,7 +10510,11 @@ function getSec(p) {
         if (!t.ok) throw new Error(`Not sealing to @${slug(a.name)}: ${t.why === 'changed' ? 'its keys changed since you first saw them' : t.why}.`);
         all.set(a.id, t.keys.kem);
       }
+      // an encapsulation takes about 2.5 ms: a few at a time, so a console or a representative
+      // sealing to 256 readers goes on answering in between
+      let n = 0;
       for (const [id, kem] of all) {
+        if (++n % SEAL_BATCH === 0) await new Promise((r) => setImmediate(r));
         const ek = unb64(kem);
         const { ss, ct } = kemEncaps(ek);
         const w = gcm(kekFor(ss, ek, ct), cek);

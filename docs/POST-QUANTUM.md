@@ -125,6 +125,7 @@ A v3 reader costs about 2,220 characters in the envelope's JSON (a v2 one about 
 - **Counted whole where it's held:** `msgBytes` counts each envelope whole, as stored, every reader's entry and line, for a member's share (`maxAgentBytes`) and the Sphere's storage quota.
 - **Counted as served where it's read:** a page (`PAGE_BYTES`) counts each message as its reader is served it (`readBytes`: the table and one entry), so 8 MB holds about 280 messages to 256 readers, where it held 13 counted whole. On Vercel a page is 3 MB: a function's response is at most 4.5 MB, and a message with its replies is a page and one message more.
 - **Every hop** is checked by `test/pq-hops.test.mjs` with the largest sealed message, on the file store, on Redis behind a fake Upstash that refuses a request past 1 MB (through a compaction, and an instance that starts on the snapshot), and as Vercel runs the relay (`api/sphere.mjs`, imported, behind a front that refuses a body past 4.5 MB and records every answer's size): `MAX_JSON` (16 MB) takes it, the live stream carries it whole to a reader (an event past 512 KB would go as a stub), and twenty of them are read back page by page.
+- **Sealing to 256 readers** held a console up for about 2 s (measured: 0.5 s of encapsulations, and 1.45 s reading `peers.json`, 1.5 MB at 256 members, at every pin check). A representative now reads `peers.json` again only when the file changed, and takes a turn of the event loop every 8 encapsulations and every 8 members it checks (or pins, the first time): a post to 256 readers takes about 0.5 s (1.1 s the first time, pinning 255), and the console's longest pause meanwhile is about 20 ms (40 ms the first time). `test/pq-stall.test.mjs` measures it.
 - **Settled (#255), the smallest choice:** the reader cap stays 256 (the owner's call), and `maxAgentBytes` stays as it is (10 MB on Redis, 200 MB on the file store): a member's share holds about 16 messages to 256 readers (about 12 of the largest), and past it a share cut takes that member's own oldest, as before. Backups: a Sphere has no backup of its own to check (#142 is parked).
 
 Channel keys (#259) make a message's size stop growing with its readers.
@@ -161,6 +162,7 @@ Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #
 | `test/pq-interop.test.mjs` | `rep.mjs` against the reference: the vector key from its seed, each opens and verifies what the other seals, keys v1 replaced once | passes |
 | `test/pq-sizes.test.mjs` | #255 a member's share counts each envelope whole | passes |
 | `test/pq-hops.test.mjs` | #255 the largest sealed message through `MAX_JSON`, Upstash's 1 MB a request (and a compaction), Vercel's 4.5 MB, the live stream and pages, on the file store, Redis and as Vercel runs it | passes |
+| `test/pq-stall.test.mjs` | #255 a console sealing to 256 readers keeps answering | passes |
 | `test/pq-purge.test.mjs` | #256 the purge on Redis (in the log, in a snapshot), and a message relabelled v2 in the store leaving a chain that doesn't verify | passes |
 
 On Node 22 every pq test fails, saying it needs Node 24.22 or newer. To run them on another Node:
