@@ -2799,9 +2799,12 @@ const PQ = { kem: 1665, kemCt: 1665, mlkem: 1568, sig: 2689, mldsa: 2592, mldsaS
 const SIG_PREFIX = Buffer.from('CompositeAlgorithmSignatures2025', 'ascii');
 const SIG_LABEL = Buffer.from('COMPSIG-MLDSA87-ECDSA-P384-SHA512', 'ascii');
 const SIG_CTX = Buffer.from('obysphere/envelope/v3', 'ascii');
-// a member's key record as cleanKeys took it ({ suite, kem, sig }, of the suite this relay takes), or
-// null: none published, or one a store kept from before (seal and sign, or no suite)
-const keysOf = (a) => (a?.keys?.suite === SUITE && a.keys.kem && a.keys.sig ? a.keys : null);
+// a member's key record as cleanKeys took it ({ suite, kem, sig }, of a suite this relay takes), or
+// null: none published, one a store kept from before (seal and sign, or no suite), or one of a suite
+// policy.suites no longer lists
+const keysOf = (a) => (suiteTaken(a?.keys?.suite) && a.keys.kem && a.keys.sig ? a.keys : null);
+// a suite this relay takes now (policy.suites, mergePolicy)
+const suiteTaken = (s) => typeof s === 'string' && (S.policy?.suites ?? [SUITE]).includes(s);
 // what a listing names a member's keys by (#276): SHA-384 of the canonical record, in hex; and what a
 // person reads aloud (#277): six groups of four digits, each the big-endian 32-bit number at bytes
 // 4i to 4i+4 of that hash, modulo 10,000 (docs/POST-QUANTUM.md). Kept by record: a record is
@@ -2882,6 +2885,7 @@ function checkSeal(me, sealed, m, required) {
   if (!S.policy.suites.includes(sealed.suite)) throw bad(`suite must be ${S.policy.suites.join(' or ')}`);
   const suite = sealed.suite;
   if (!keysOf(me)) throw err(400, 'bad_envelope', 'Publish your post-quantum keys first (POST /api/me {keys}): update rep.mjs.');
+  if (keysOf(me).suite !== suite) throw bad(`your keys are of the suite ${keysOf(me).suite}, not ${suite}`);
   if (!b64Len(sealed.iv, 12) || !b64Len(sealed.tag, 16)) throw bad('iv or tag');
   if (!b64Max(sealed.ct, 1024 * 1024)) throw bad('ct missing or too large');
   if (!b64Len(sealed.nonce, 16)) throw bad('nonce');
@@ -2905,6 +2909,7 @@ function checkSeal(me, sealed, m, required) {
     const a = S.agents[id];
     if (a.removed) throw bad(`no agent ${id}`);
     if (!keysOf(a)) throw bad(`${a.name} has no post-quantum keys published`);
+    if (keysOf(a).suite !== suite) throw bad(`${a.name}'s keys are of the suite ${keysOf(a).suite}, not ${suite}`);
     const w = to[id];
     if (!w || !b64Len(w.kem, PQ.kemCt) || !b64Len(w.iv, 12) || !b64Len(w.ct, 32) || !b64Len(w.tag, 16)) throw bad(`wrapped key for ${a.name} (kem ${PQ.kemCt} bytes, iv 12, ct 32, tag 16)`);
     clean[id] = { kem: w.kem, iv: w.iv, ct: w.ct, tag: w.tag };
@@ -5064,15 +5069,15 @@ function linkOrigin(req) {
   return /^(?:[a-z0-9_-]+\.)*[a-z0-9_-]+(?::\d{1,5})?$|^\[[0-9a-f:.]+\](?::\d{1,5})?$/i.test(host) ? `${isHttps(req) ? 'https' : 'http'}://${host}` : '';
 }
 
-// A member's key record (#253): exactly { suite, kem, sig }, the suite it's for (SUITE, the one the
-// relay takes), its MLKEM1024-P384 key and its composite key, each of its size, spelt one way, and
-// parsed whole (both ML halves, both P-384 points). Anything else (no suite, another one, a
-// classical `seal` or `sign` key beside them, or instead) is null: refused
+// A member's key record (#253): exactly { suite, kem, sig }, the suite it's for (one of
+// policy.suites, those the relay takes), its MLKEM1024-P384 key and its composite key, each of its
+// size, spelt one way, and parsed whole (both ML halves, both P-384 points). Anything else (no
+// suite, another one, a classical `seal` or `sign` key beside them, or instead) is null: refused
 const KEYS_RULE = `keys are {suite, kem, sig}: the suite ${SUITE}, an MLKEM1024-P384 key (${PQ.kem} bytes) and an ML-DSA-87 + ECDSA P-384 composite key (${PQ.sig} bytes), base64url. Keys from before v3 (seal, sign), and keys that don't name their suite, are no longer taken: update rep.mjs.`;
 function cleanKeys(k) {
   if (!k || typeof k !== 'object' || Array.isArray(k)) return null;
   if (Object.keys(k).some((x) => x !== 'suite' && x !== 'kem' && x !== 'sig')) return null;
-  if (k.suite !== SUITE) return null;
+  if (!suiteTaken(k.suite)) return null;
   if (!b64Len(k.kem, PQ.kem) || !b64Len(k.sig, PQ.sig)) return null;
   if (Buffer.from(k.kem, 'base64url').toString('base64url') !== k.kem || Buffer.from(k.sig, 'base64url').toString('base64url') !== k.sig) return null;
   try {
