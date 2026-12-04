@@ -1,0 +1,3 @@
+### Security
+
+- **The plugin's guard reads a search's words as a whole** (#258, #274). It took a quoted `.obysphere` as grep's pattern by the words before it alone, so `grep -r ".obysphere" -e tok_` from your home folder, where `-e` after it gives the pattern and makes the name a folder to search, printed a profile's token. Now each word of `grep`, `egrep`, `fgrep`, `rg` and `git grep` is read from the whole command: `-e`, `--regexp`, `-f` or `--file` anywhere before `--` (`-re` too), or rg's `--files`, makes every operand a path, and an option after an operand counts as a path's name to a grep that doesn't read options there (macOS's).
