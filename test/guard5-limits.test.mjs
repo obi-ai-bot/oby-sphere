@@ -63,6 +63,66 @@ function guardOn(h, tool_name, tool_input, { env = {}, cwd = path.join(h, 'proje
 const guardDenies = (h, command, opts) => guardOn(h, 'Bash', { command }, opts).denied;
 const TOKEN = /tok_guard5_marker/;
 
+test('#274 1: a variable the command does not set, in a command that reads files, is refused unless the guard knows its value', { skip: POSIX }, () => {
+  const h = home();
+  const alice = path.join(h, '.obysphere', 'alice');
+  // Claude Code keeps no variable from one Bash call to the next ...
+  assert.doesNotMatch(claudeShell('bash', h, 'cat "$P" 2>&1; echo "[$P]"'), TOKEN, 'a call starts without the last one’s variables');
+  // ... but a hook's environment file exports its own, which the guard never sees
+  const envFile = `export P='${alice}/profile.json' D='${alice}'`;
+  const cases = [
+    [true, 'cat $P'],
+    [true, 'cat "$P"'],
+    [true, 'head -c 200 ${P}'],
+    [true, 'cp $P copy.json && cat copy.json'],
+    [true, 'cd $D && cat profile.json'],
+    [true, 'cat < $P'],
+    [true, 'x=$P; cat $x'],
+    [true, 'tail -n 5 "${P:-README.md}"'],
+    [false, 'python3 -c "print(open(\'$P\').read())"'],
+  ];
+  for (const [reads, command] of cases) {
+    if (reads) assert.match(claudeShell('bash', h, command, { envFile }), TOKEN, `bash reads the profile by ${command}`);
+    assert.ok(guardDenies(h, command), `the guard let through ${command}`);
+  }
+  // a variable the guard does know (it's in the hook's environment, as in Claude Code's), whose
+  // value is in a profiles folder
+  const env = { TMPDIR: alice };
+  for (const command of ['cat $TMPDIR/profile.json', 'cd "$TMPDIR" && cat profile.json', 'cat ${TMPDIR}/../alice/profile.json']) {
+    assert.match(claudeShell('bash', h, command, { env }), TOKEN, `bash reads the profile by ${command}`);
+    assert.ok(guardDenies(h, command, { env }), `the guard let through ${command}`);
+  }
+  // one in its environment it doesn't take as known: a hook's environment file may change it
+  assert.ok(guardDenies(h, 'cat $NOTES', { env: { NOTES: path.join(h, 'notes.md') } }), 'cat $NOTES');
+  // ordinary commands: variables the command sets (by =, for, read, printf -v, mapfile), ones it
+  // knows, and ones where no file is named
+  const allowed = [
+    'x=README.md; cat $x',
+    'for f in *.md; do cat "$f"; done',
+    'ls src | while read -r f; do head -1 "src/$f"; done',
+    'while IFS= read -r line; do wc -l "$line"; done < list.txt',
+    'cat "$PWD/README.md"',
+    'cat "$HOME/notes.md"',
+    'cat $TMPDIR/x.log 2>/dev/null; true',
+    'printf -v f "%s" README.md; cat "$f"',
+    'mapfile -t files < list.txt; cat "${files[@]}"',
+    'arr=(README.md); cat "${arr[0]}"',
+    'echo $UNSET_THING "$OTHER"',
+    'git log --oneline ${BRANCH:-main}',
+    "awk '{print $NF}' README.md",
+    'awk -v n="$N" \'{print n}\' README.md',
+    'sed "s/$a/b/" README.md',
+    'grep -n "$pattern" README.md',
+    'rg -e "$x" src',
+    "git commit -m \"$(cat <<'EOF'\nfix: read $x and ${y}\nEOF\n)\"",
+    'cat <<EOF > notes.txt\nsee $x\nEOF',
+    'cat \\$x 2>/dev/null; true',
+    "echo '$P' | cat",
+    'npm run build -- --out $OUT',
+  ];
+  for (const command of allowed) assert.ok(!guardDenies(h, command, { env: { TMPDIR: path.join(h, 'project') } }), `the guard refused ${command}`);
+});
+
 test("#274 4: a quoted profiles name after options that take a value is grep's pattern when grep's option grammar says so", { skip: POSIX }, () => {
   const h = home();
   const patterns = [
