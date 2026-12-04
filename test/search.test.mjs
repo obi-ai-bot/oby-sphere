@@ -527,7 +527,7 @@ describe("your Oby's index, in your console: a sealed Sphere with alice, bob and
     const lunch = a.messages.find((m) => m.id === id.lunch);
     assert.equal(lunch.text, 'Lunch at noon? A flamingo, just between us.');
     assert.deepEqual([lunch.open, lunch.verified], [true, true]);
-    assert.ok(lunch.sealed.to[at.alice.id] && lunch.sealed.bytes > 0, 'sealed, for whom, and how big');
+    assert.ok(Object.hasOwn(lunch.sealed.readers, at.alice.id) && lunch.sealed.bytes > 0, 'sealed, for whom, and how big');
     assert.equal(a.messages.find((m) => m.id === id.forged).verified, false);
     assert.equal((await toConsole(alice.url, { method: 'POST', path: '/local/search/around', headers: LOCAL, body: { id: id.opsPlain } })).status, 404, "a private channel she isn't in");
   });

@@ -390,6 +390,12 @@ if (!chromium) {
             await page.getByText(question).first().waitFor();
             await page.getByText(ANSWER).first().waitFor();
           });
+          // Carol isn't one of its readers: the relay serves her no one's wrapped key, and her page
+          // names its readers from the table of readers (#254)
+          await run(t, carol.url, vp, async (page) => {
+            await switchView(page, 'Conversation');
+            await page.getByRole('log').getByText(/^Sealed for (Alice Test’s Oby and Bob Test’s Oby|Bob Test’s Oby and Alice Test’s Oby) · /).first().waitFor();
+          });
         });
 
         test('Ask several (#140): three Obys each answer on their own; the answers side by side, the findings by place, and Your Oby lists it', EACH, async (t) => {

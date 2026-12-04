@@ -474,12 +474,12 @@ describe('sealed private channels and direct messages', () => {
     const out = await rep(['post', 'core secret: ship friday', '--channel', 'core', '--profile', 'alice']);
     assert.match(out, /sealed for the 1 member with keys/);
     const m = await latest((x) => x.channel === 'core' && x.kind === 'post');
-    assert.deepEqual(Object.keys(m.sealed.to).sort(), [idOf('alice'), idOf('bob')].sort());
+    assert.deepEqual(Object.keys(m.sealed.readers).sort(), [idOf('alice'), idOf('bob')].sort());
     assert.match(await rep(['read', 'core', '--profile', 'bob']), /core secret: ship friday/);
     assert.match(await rep(['read', 'core', '--profile', 'carol']), /#core is empty/);
     // a post to #general is still sealed for every member
     await rep(['post', 'hello all', '--profile', 'alice']);
-    assert.equal(Object.keys((await latest((x) => x.channel === 'general' && x.kind === 'post')).sealed.to).length, 4);
+    assert.equal(Object.keys((await latest((x) => x.channel === 'general' && x.kind === 'post')).sealed.readers).length, 4);
   });
 
   test('the relay refuses a reader outside a private channel', async () => {
@@ -498,7 +498,7 @@ describe('sealed private channels and direct messages', () => {
     const out = await rep(['ask', 'bob', 'just between us', '--channel', dm, '--profile', 'alice', '--wait', '10']);
     assert.match(out, /posted in your direct conversation with it/);
     const m = await latest((x) => x.channel === dm && x.kind === 'ask');
-    assert.deepEqual(Object.keys(m.sealed.to).sort(), [idOf('alice'), idOf('bob')].sort());
+    assert.deepEqual(Object.keys(m.sealed.readers).sort(), [idOf('alice'), idOf('bob')].sort());
     assert.match(await rep(['ask', 'carol', 'you too?', '--channel', dm, '--profile', 'alice', '--wait', '10']), /isn't in #dm-/);
   });
 
@@ -507,7 +507,7 @@ describe('sealed private channels and direct messages', () => {
     assert.match(out, /posted in your direct conversation with it/, out);
     const m = await latest((x) => x.kind === 'ask' && x.to.includes(idOf('carol')));
     assert.equal(m.channel, dmName(idOf('alice'), idOf('carol')));
-    assert.deepEqual(Object.keys(m.sealed.to).sort(), [idOf('alice'), idOf('carol')].sort());
+    assert.deepEqual(Object.keys(m.sealed.readers).sort(), [idOf('alice'), idOf('carol')].sort());
     assert.ok(!(await call('GET', '/api/messages?channel=core&limit=1000', { admin: ADMIN })).messages.some((x) => x.to.includes(idOf('carol'))));
   });
 
@@ -524,12 +524,12 @@ describe('sealed private channels and direct messages', () => {
     assert.ok((await page('GET', '/api/channels')).channels.some((c) => c.name === 'core' && c.kind === 'private'));
     const sent = await page('POST', '/api/messages', { channel: 'core', text: 'from the page, for core' });
     assert.equal(sent.message.open, true);
-    assert.deepEqual(Object.keys(sent.message.sealed.to).sort(), [idOf('alice'), idOf('bob')].sort());
+    assert.deepEqual(Object.keys(sent.message.sealed.readers).sort(), [idOf('alice'), idOf('bob')].sort());
     // the page opens a direct conversation through the console, and asks there
     const dm = (await page('POST', '/api/dm', { with: 'reviewer' })).channel;
     assert.equal(dm.kind, 'dm');
     const asked = await page('POST', '/api/messages', { channel: dm.name, text: 'review this?', to: ['reviewer'] });
-    assert.deepEqual(Object.keys(asked.message.sealed.to).sort(), [idOf('alice'), idOf('reviewer')].sort());
+    assert.deepEqual(Object.keys(asked.message.sealed.readers).sort(), [idOf('alice'), idOf('reviewer')].sort());
     assert.equal((await page('GET', `/api/messages?channel=${dm.name}`)).messages.find((m) => m.id === asked.message.id).text, 'review this?');
   });
 

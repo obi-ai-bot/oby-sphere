@@ -153,6 +153,7 @@ export const sealKeys = () => pq.memberKeys();
 export function envelope(k, { from, channel = 'general', to = [], replyTo = null, cause = null, depth = 0, readers, ctBytes = 64 }) {
   const s = { v: 3, suite: pq.SUITE, to: {}, nonce: b64(crypto.randomBytes(16)), sent: new Date().toISOString(), commit: b64(crypto.randomBytes(48)), iv: b64(crypto.randomBytes(12)), ct: b64(crypto.randomBytes(ctBytes)), tag: b64(crypto.randomBytes(16)) };
   for (const id of readers) s.to[id] = { kem: b64(crypto.randomBytes(pq.SIZES.kemCt)), iv: b64(crypto.randomBytes(12)), ct: b64(crypto.randomBytes(32)), tag: b64(crypto.randomBytes(16)) };
+  s.readers = pq.readerTable(s.to);
   s.sig = b64(pq.compositeSign(k.sig, pq.sigDigest3({ from, channel, to, replyTo, cause, depth }, s), pq.SIG_CTX));
   return s;
 }

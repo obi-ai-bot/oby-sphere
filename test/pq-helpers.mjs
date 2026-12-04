@@ -168,10 +168,19 @@ const sha384 = (...parts) => {
 // to the suite, that reader's key and that ciphertext
 export const kek = (ss, readerKem, kemCt) => Buffer.from(crypto.hkdfSync('sha384', ss, sha384(readerKem), Buffer.concat([Buffer.from(`obysphere/seal/v3\0${SUITE}\0`), sha384(kemCt)]), 32));
 export const cekCommit = (cek) => sha384('obysphere/commit/v3\0', cek);
-// the header: everything about the message but its words, as the body's associated data
-export const header = (m, s) => Buffer.from(canonical({ v: 3, suite: s.suite, from: m.from, channel: m.channel, to: [...(m.to || [])].sort(), replyTo: m.replyTo ?? null, cause: m.cause ?? null, depth: m.depth ?? 0, readers: Object.keys(s.to).sort(), nonce: s.nonce, sent: s.sent, commit: s.commit }));
-// what the composite signature covers: the header, every reader's ciphertext and wrapped key, the body
-export const sigDigest3 = (m, s) => sha384(canonical({ h: header(m, s).toString('utf8'), to: s.to, iv: s.iv, ct: s.ct, tag: s.tag }));
+// one reader's line in the table of readers: SHA-384 of the canonical JSON of its entry in `to`
+// (its encapsulation and wrapped key), 48 bytes
+export const entryHash = (w) => b64(sha384(canonical({ kem: w.kem, iv: w.iv, ct: w.ct, tag: w.tag })));
+export const readerTable = (to) => Object.fromEntries(Object.entries(to).map(([id, w]) => [id, entryHash(w)]));
+// what a relay serves `id` of an envelope: the table whole, and of `to` only its own entry (none
+// when it isn't a reader)
+export const servedTo = (s, id) => ({ ...s, to: id && Object.hasOwn(s.to, id) ? { [id]: s.to[id] } : {} });
+// the header: everything about the message but its words, as the body's associated data. Its
+// readers are the table's
+export const header = (m, s) => Buffer.from(canonical({ v: 3, suite: s.suite, from: m.from, channel: m.channel, to: [...(m.to || [])].sort(), replyTo: m.replyTo ?? null, cause: m.cause ?? null, depth: m.depth ?? 0, readers: Object.keys(s.readers).sort(), nonce: s.nonce, sent: s.sent, commit: s.commit }));
+// what the composite signature covers: the header, the table of readers (each reader's entry by its
+// hash), the body
+export const sigDigest3 = (m, s) => sha384(canonical({ h: header(m, s).toString('utf8'), readers: s.readers, iv: s.iv, ct: s.ct, tag: s.tag }));
 export const SIG_CTX = Buffer.from('obysphere/envelope/v3');
 
 // readers: { agentId: its kem key (base64url) }; inner: { text, files, meta? }; sigKeys: the sender's
@@ -185,15 +194,17 @@ export async function envelope3({ readers, inner, sig = null, m, suite = SUITE, 
     const w = gcm(kek(ss, pub, ct), cek);
     to[id] = { kem: b64(ct), iv: b64(w.iv), ct: b64(w.ct), tag: b64(w.tag) };
   }
-  const s = { v: 3, suite, to, nonce, sent, commit: b64(cekCommit(cek)) };
+  const s = { v: 3, suite, to, readers: readerTable(to), nonce, sent, commit: b64(cekCommit(cek)) };
   const body = gcm(cek, Buffer.from(JSON.stringify(inner), 'utf8'), header(m, s));
   Object.assign(s, { iv: b64(body.iv), ct: b64(body.ct), tag: b64(body.tag) });
   s.sig = sig ? b64(compositeSign(sig, sigDigest3(m, s), SIG_CTX)) : b64(crypto.randomBytes(SIZES.mldsaSig + 103));
   return s;
 }
-// what a reader with `keys` (from kemKeys) opens; throws if it can't
+// what a reader with `keys` (from kemKeys) opens; throws if it can't, or its entry isn't its line in
+// the table
 export async function open3(keys, readerKemB64, m, s) {
   const mine = s.to[m.reader];
+  if (!mine || entryHash(mine) !== s.readers?.[m.reader]) throw new Error("this reader's entry isn't its line in the table");
   const ct = unb64(mine.kem);
   const ss = await kemDecaps(keys, ct);
   const cek = ungcm(kek(ss, unb64(readerKemB64), ct), unb64(mine.iv), unb64(mine.ct), unb64(mine.tag));

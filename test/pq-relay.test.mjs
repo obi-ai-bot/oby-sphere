@@ -94,15 +94,42 @@ describe('envelope v3, and v2 retired (#254)', () => {
   const v3 = (over = {}, inner = { text: 'hello in v3', files: [] }) =>
     pq.envelope3({ readers: { [m.alice.id]: m.alice.keys.pub.kem, [m.bob.id]: m.bob.keys.pub.kem }, inner, sig: m.alice.keys.sig, m: fields(m.alice.id, [m.bob.id]), ...over });
 
-  test('a well-formed v3 is taken, and its reader reads it back whole and opens it', async () => {
+  test('a well-formed v3 is taken, and its reader reads back its own entry and the table, and opens it', async () => {
     const sealed = await v3();
     const r = await post(R.base, m.alice, [m.bob.id], sealed);
     assert.equal(r.status, 200, JSON.stringify(r));
     const got = (await call(R.base, 'GET', '/api/messages?channel=general', { token: m.bob.token })).messages.find((x) => x.id === r.message.id);
     assert.equal(got?.sealed?.v, 3);
     assert.equal(got.sealed.suite, pq.SUITE);
-    assert.deepEqual(got.sealed.to, sealed.to);
+    assert.deepEqual(got.sealed.to, { [m.bob.id]: sealed.to[m.bob.id] });
+    assert.deepEqual(got.sealed.readers, sealed.readers);
     assert.equal((await pq.open3(m.bob.keys.kem, m.bob.keys.pub.kem, { ...fields(m.alice.id, [m.bob.id]), reader: m.bob.id }, got.sealed)).text, 'hello in v3');
+    assert.equal(pq.compositeVerify(m.alice.keys.sig.pub, pq.sigDigest3(fields(m.alice.id, [m.bob.id]), got.sealed), pq.unb64(got.sealed.sig), pq.SIG_CTX), true, 'the signature checks over the table, with one entry');
+  });
+
+  test("a table of readers that's missing, short, longer than to, or with a line that isn't its entry's SHA-384, is refused", async () => {
+    const cases = {
+      'no table': (s) => delete s.readers,
+      'a reader missing from the table': (s) => delete s.readers[m.bob.id],
+      'a reader the table names that to lacks': (s) => (s.readers[m.carol.id] = s.readers[m.bob.id]),
+      "a line that isn't its entry's hash": (s) => (s.readers[m.bob.id] = pq.b64(Buffer.alloc(48, 7))),
+      'a line of another length': (s) => (s.readers[m.bob.id] = s.readers[m.bob.id].slice(0, 43)),
+    };
+    for (const [why, change] of Object.entries(cases)) {
+      const sealed = await v3();
+      change(sealed);
+      const r = await post(R.base, m.alice, [m.bob.id], sealed);
+      assert.equal(r.status, 400, `${why}: ${JSON.stringify(r).slice(0, 300)}`);
+      assert.equal(r.code, 'bad_envelope', why);
+    }
+  });
+
+  test("an entry and its line changed together, after signing, is refused as forged: the signature covers the table", async () => {
+    const sealed = await v3();
+    const other = await v3();
+    sealed.to[m.bob.id] = other.to[m.bob.id];
+    sealed.readers[m.bob.id] = other.readers[m.bob.id];
+    assert.equal((await post(R.base, m.alice, [m.bob.id], sealed)).code, 'bad_signature');
   });
 
   test('a v2 envelope, well-formed and signed, is refused: v2 is retired', async () => {
@@ -175,7 +202,7 @@ for (const kind of ['fs', 'redis']) {
       await fake?.close();
     });
 
-    test('is taken, and read back whole by its last reader', async () => {
+    test('is taken whole, and its last reader is served its own entry and the table, about 30 KB of the 580 KB stored', async (t) => {
       const all = Object.values(m);
       const [from, ...rest] = all;
       const readers = Object.fromEntries(all.map((x) => [x.id, x.keys.pub.kem]));
@@ -186,7 +213,11 @@ for (const kind of ['fs', 'redis']) {
       assert.equal(r.status, 200, JSON.stringify(r).slice(0, 400));
       const last = rest.at(-1);
       const got = (await call(R.base, 'GET', '/api/messages?channel=general', { token: last.token })).messages.find((x) => x.id === r.message.id);
-      assert.equal(Object.keys(got?.sealed?.to || {}).length, 256);
+      assert.deepEqual(Object.keys(got?.sealed?.to || {}), [last.id]);
+      assert.equal(Object.keys(got.sealed.readers).length, 256);
+      const served = JSON.stringify(got).length;
+      t.diagnostic(`256 readers: ${bytes} characters sealed and stored, ${served} served to one reader`);
+      assert.ok(served < 32_000, `one reader is served ${served} characters`);
       assert.equal((await pq.open3(last.keys.kem, last.keys.pub.kem, { ...fields(from.id, []), reader: last.id }, got.sealed)).text, 'to everyone');
     });
   });

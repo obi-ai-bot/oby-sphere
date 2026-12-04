@@ -23,7 +23,7 @@ import * as pq from './pq-helpers.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.join(HERE, '..');
 export const KEY = 'join-key-sealing-hostile-0123456789';
-const ADMIN = 'admin-key-sealing-hostile-012345678';
+export const ADMIN = 'admin-key-sealing-hostile-012345678';
 const RESERVED = new Set([4848, 4849, 4850, 4851]); // the demo's ports
 export const freePort = () =>
   new Promise((resolve) => {
