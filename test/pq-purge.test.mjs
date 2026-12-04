@@ -10,8 +10,10 @@ import crypto from 'node:crypto';
 import { startFakeUpstash } from './fake-upstash.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { KEY, ADMIN, relay, call, audit, tempDir, until, rechain, contentOf, stopAll, sleep } from './relay-hardening-helpers.mjs';
-import { templateOf, growLog } from './pq-purge-helpers.mjs';
+import { spawn } from 'node:child_process';
+import { KEY, ADMIN, SERVER, relay, call, audit, tempDir, until, rechain, contentOf, stopAll, sleep } from './relay-hardening-helpers.mjs';
+import { templateOf, growLog, relabelFs, relabelRedis, v2Envelope, inRedis, inFolder, classicalIn } from './pq-purge-helpers.mjs';
+import { sealedSphere, stop, KEY as SEALED_KEY } from './sealing-hostile-helpers.mjs';
 import * as pq from './pq-helpers.mjs';
 
 let T, fake;
@@ -273,6 +275,223 @@ describe('two relays starting at once on one Redis store purge each message once
       assert.deepEqual(old.filter((id) => deletes.get(id) !== 1), [], 'each purged message has one delete event');
       const msgs = await allMessages(R.base, b.token);
       assert.deepEqual(msgs.filter((m) => old.includes(m.id) && m.sealed).map((m) => m.id), [], 'every one is a tombstone');
+    }
+  });
+});
+
+// #256: a purged message's files go as a deletion's do: their bytes leave the store, and what they
+// took comes back to their member's share (maxAgentBytes) and to the Sphere's (maxSphereBytes). Alice
+// holds two files of 400 KB, of a share of 1 MB, and the Sphere's quota leaves 300 KB: neither she
+// nor Bob may upload 400 KB more. Her first message is sealed before v3; once it's purged, she may.
+for (const kind of ['fs', 'redis']) {
+  describe(`${kind}: a purged message's files are deleted, and their bytes freed from its member's quota and the Sphere's (#256)`, () => {
+    const procs = new Set();
+    const KB = 1024;
+    const prefix = 'pqfiles:';
+    const dir = () => path.join(T.dir, `files-${kind}`);
+    let R, a, b, M1, fA, fB, held;
+    const env = () => (kind === 'fs' ? { SPHERE_DATA: dir(), SPHERE_WRITES_PER_MIN: '100000' } : { SPHERE_STORE: 'redis', UPSTASH_REDIS_REST_URL: fake.url, UPSTASH_REDIS_REST_TOKEN: fake.token, SPHERE_REDIS_PREFIX: prefix, SPHERE_WRITES_PER_MIN: '100000', SPHERE_COMPACT_EVERY: '0' });
+    const stored = (id) => (kind === 'fs' ? fs.existsSync(path.join(dir(), 'files', id)) : fake.kv.has(prefix + 'file:' + id));
+    const upload = (tok) => fetch(R.base + '/api/files', { method: 'POST', headers: { authorization: `Bearer ${tok}`, 'x-file-name': 'more.bin', 'content-type': 'application/octet-stream' }, body: crypto.randomBytes(400 * KB) });
+    const post = async (text) => {
+      const r = await call(R.base, 'POST', '/api/messages', { token: a.token, body: { channel: 'general', text, files: [{ name: 'notes.bin', mime: 'application/octet-stream', data: crypto.randomBytes(400 * KB).toString('base64') }] } });
+      assert.equal(r.status, 200, JSON.stringify(r).slice(0, 300));
+      return r.message;
+    };
+    before(async () => {
+      need();
+      R = await relay(env(), { tmp: T.dir, procs });
+      a = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test', keys: (await pq.memberKeys()).pub } });
+      b = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: 'bob', owner: 'Bob Test', keys: (await pq.memberKeys()).pub } });
+      assert.equal((await call(R.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { maxAgentBytes: 1024 * KB } })).status, 200);
+      M1 = await post('the first: sealed before v3, once relabelled');
+      fA = M1.files[0].id;
+      fB = (await post('the second stays')).files[0].id;
+      const s0 = (await call(R.base, 'GET', '/api/stats', { admin: ADMIN })).storageBytes;
+      assert.equal((await call(R.base, 'POST', '/api/admin/policy', { admin: ADMIN, body: { maxSphereBytes: s0 + 300 * KB } })).status, 200);
+      held = { alice: (await upload(a.token)).status, bob: (await upload(b.token)).status };
+      await R.stop();
+      const seal = (m) => (m.id === M1.id ? v2Envelope([a.agent.id, b.agent.id]) : null);
+      assert.deepEqual(kind === 'fs' ? relabelFs(dir(), seal) : relabelRedis(fake, prefix, seal), [M1.id]);
+      R = await relay(env(), { tmp: T.dir, procs });
+    });
+    after(() => stopAll(procs));
+
+    test('before the purge, neither Alice (her share) nor Bob (the Sphere\'s) could store 400 KB more', () => {
+      assert.deepEqual(held, { alice: 413, bob: 507 });
+    });
+
+    test("its file's bytes are gone from the store, the other message's stay, and its delete event counts the file", async () => {
+      assert.equal(stored(fA), false, "the purged message's file");
+      assert.equal(stored(fB), true, "the other message's file");
+      assert.equal((await fetch(`${R.base}/api/files/${fA}`, { headers: { authorization: `Bearer ${a.token}` } })).status, 404);
+      const events = await audit(R.base);
+      assert.match(events.find((e) => e.type === 'delete' && e.ref === M1.id)?.detail || '', /^purged: a message sealed before v3 · #general · 1 file$/);
+    });
+
+    test('what it took is free again, in her share and in the Sphere\'s: she stores 400 KB', async () => {
+      const r = await upload(a.token);
+      assert.equal(r.status, 200, await r.text());
+    });
+  });
+}
+
+// #256: nothing classical is left once the purge is done: not in the relay's store (every file of
+// the data folder; every key of the Sphere in Redis, its log and tail and the snapshot the purge's
+// compaction writes, but the snapshot it replaced, set to go within 15 minutes), nor in what any
+// read gives (GET /api/messages, each message, the audit log). Each looked through for what only a
+// v1 or v2 envelope holds ("epk", "sig2", a sealed object of version 1 or 2) and for its body.
+for (const kind of ['fs', 'redis']) {
+  describe(`${kind}: after the purge, nothing classical is left in the store, in compaction's output, or in any read (#256)`, () => {
+    const procs = new Set();
+    const prefix = 'pqleft:';
+    const dir = () => path.join(T.dir, `left-${kind}`);
+    const MARK = pq.b64(Buffer.from(`LEFT-${kind}-${crypto.randomBytes(6).toString('hex')}-`.repeat(3)));
+    const found = (s) => classicalIn(s) || s.includes(MARK);
+    let R, m, old;
+    const env = () => (kind === 'fs' ? { SPHERE_DATA: dir(), SPHERE_WRITES_PER_MIN: '100000' } : { SPHERE_STORE: 'redis', UPSTASH_REDIS_REST_URL: fake.url, UPSTASH_REDIS_REST_TOKEN: fake.token, SPHERE_REDIS_PREFIX: prefix, SPHERE_WRITES_PER_MIN: '100000', SPHERE_COMPACT_EVERY: '6', SPHERE_COMPACT_WAIT_MS: '0' });
+    before(async () => {
+      need();
+      R = await relay(env(), { tmp: T.dir, procs });
+      m = {};
+      for (const n of ['alice', 'bob', 'carol']) m[n] = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: n, owner: `${n[0].toUpperCase()}${n.slice(1)} Test`, keys: (await pq.memberKeys()).pub } });
+      const say = async (who, body) => (await call(R.base, 'POST', '/api/messages', { token: m[who].token, body: { channel: 'general', ...body } })).message;
+      // an ask, its reply, a post with a file, and one in a direct conversation: each sealed before v3
+      const ask = await say('alice', { to: ['bob'], text: 'an ask' });
+      const reply = await say('bob', { replyTo: ask.id, text: 'its reply' });
+      const withFile = await say('carol', { text: 'a post', files: [{ name: 'a.txt', mime: 'text/plain', data: Buffer.from('file words').toString('base64') }] });
+      const dm = (await call(R.base, 'POST', '/api/messages', { token: m.alice.token, body: { channel: 'dm', to: ['carol'], text: 'just to carol' } })).message;
+      old = [ask, reply, withFile, dm].filter(Boolean).map((x) => x.id);
+      for (let i = 0; i < 8; i++) await say('carol', { text: `plain ${i}` });
+      if (kind === 'redis') assert.ok(await until(() => fake.kv.has(prefix + 'snap'), 8000), 'some are folded into a snapshot');
+      await R.stop();
+      const readers = Object.values(m).map((x) => x.agent.id);
+      const ids = new Set(old);
+      const seal = (x) => (ids.has(x.id) ? v2Envelope(readers, MARK) : null);
+      assert.deepEqual((kind === 'fs' ? relabelFs(dir(), seal) : relabelRedis(fake, prefix, seal)).sort(), [...old].sort());
+      R = await relay(env(), { tmp: T.dir, procs });
+    });
+    after(() => stopAll(procs));
+
+    test('the store holds no byte of a classical envelope', { timeout: 30000 }, async () => {
+      const soon = () => Date.now() + 900e3 + 5000;
+      const left = () => (kind === 'fs' ? inFolder(dir(), found) : inRedis(fake, prefix, found).filter(([, exp]) => !exp || exp > soon()).map(([k]) => k));
+      await until(async () => (await call(R.base, 'GET', '/api/stats', { admin: ADMIN }), left().length === 0), 15000);
+      assert.deepEqual(left(), [], 'what still holds one');
+      if (kind === 'redis') {
+        const ptr = JSON.parse(fake.kv.get(prefix + 'snap').v);
+        const snap = fake.kv.get(prefix + 'snap:' + ptr.id).v;
+        assert.ok(snap.some((s) => old.some((id) => s.includes(id))), 'the snapshot the purge brought forward holds their tombstones');
+        assert.ok(!snap.some(found), 'and nothing classical');
+      }
+    });
+
+    test('no read gives one: the messages, each of them, and the audit log', async () => {
+      for (const n of Object.keys(m)) {
+        for (const ch of ['general', 'dm']) {
+          const r = await call(R.base, 'GET', `/api/messages?channel=${ch}&limit=1000`, { token: m[n].token });
+          assert.ok(!found(JSON.stringify(r)), `${n} reads #${ch}`);
+        }
+        for (const id of old) assert.ok(!found(JSON.stringify(await call(R.base, 'GET', `/api/messages/${id}`, { token: m[n].token }))), `${n} reads ${id}`);
+      }
+      const { events, verified } = await auditAll(R.base);
+      assert.equal(verified, true);
+      assert.ok(!found(JSON.stringify(events)), 'the audit log');
+      assert.equal(events.filter((e) => e.type === 'purge').map(purgedCount)[0], old.length);
+    });
+  });
+}
+
+// #256: the same, seen from members' Obys. A sealed Sphere with real representatives: alice seals two
+// messages, bob's Oby reads and searches them (its seen/ records them); the relay then holds alice's
+// first as a relay from before the cut kept it, and its next start purges it. After that, nothing
+// classical is in what bob's Oby reads, searches or exports from the audit log, or in either
+// profile's folder (seen/ included), and the purged words are found nowhere; the other message is.
+describe("after the purge, nothing classical is in what members' Obys read, search or export, or in their profiles (#256)", () => {
+  const ADMIN_SEALED = 'admin-key-sealing-hostile-012345678'; // test/sealing-hostile-helpers.mjs
+  const MARK = pq.b64(Buffer.from(`REPS-${crypto.randomBytes(6).toString('hex')}-`.repeat(3)));
+  const found = (s) => classicalIn(s) || s.includes(MARK);
+  let s, old;
+  before(async () => {
+    need();
+    s = await sealedSphere('pq-purge-reps', { members: ['alice', 'bob'] });
+    for (const w of ['PURGEDWORDS alice sealed before the cut', 'KEPTWORDS alice sealed after it']) {
+      const r = await s.rep(['post', w, '--profile', 'alice']);
+      assert.equal(r.code, 0, r.out);
+    }
+    const mine = (await s.call('GET', '/api/messages?channel=general', { tok: s.profile('bob').token })).messages.filter((x) => x.from === s.ids.alice && x.sealed);
+    old = mine[0].id;
+    assert.match((await s.rep(['read', '--profile', 'bob'])).out, /PURGEDWORDS/, "bob's Oby read it");
+    assert.match((await s.rep(['search', 'PURGEDWORDS', '--profile', 'bob'])).out, /1 message matches/, 'and found it');
+    // the relay again on its folder, holding alice's first message as a relay from before the cut kept it
+    const data = path.join(s.tmp, 'relay');
+    await stop(s.procs[0]);
+    assert.deepEqual(relabelFs(data, (x) => (x.id === old ? v2Envelope([s.ids.alice, s.ids.bob], MARK) : null), ADMIN_SEALED), [old]);
+    const port = new URL(s.base).port;
+    const p = spawn(process.execPath, [SERVER, '--port', port, '--host', '127.0.0.1', '--data', data], { env: { ...process.env, HOME: s.homeDir, SPHERE_KEY: SEALED_KEY, SPHERE_ADMIN_KEY: ADMIN_SEALED, SPHERE_STORE: 'fs', SPHERE_SEALED: '1' }, stdio: 'ignore' });
+    s.procs.push(p);
+    assert.ok(await until(() => fetch(s.base + '/healthz').then((r) => r.ok, () => false), 15000), 'the relay started again');
+  });
+  after(async () => {
+    await s?.close();
+  });
+
+  test("bob's Oby reads, searches and exports nothing classical, and nothing of the purged message's words", { timeout: 120000 }, async () => {
+    const read = await s.rep(['read', '--profile', 'bob']);
+    assert.equal(read.code, 0, read.out);
+    assert.match(read.out, /KEPTWORDS/, 'the other message reads as before');
+    assert.ok(!read.out.includes('PURGEDWORDS') && !found(read.out), read.out);
+    assert.match((await s.rep(['search', 'PURGEDWORDS', '--profile', 'bob'])).out, /No message matches/);
+    assert.match((await s.rep(['search', 'KEPTWORDS', '--profile', 'bob'])).out, /1 message matches/);
+    const file = path.join(s.tmp, 'audit-export.jsonl');
+    const ex = await s.rep(['admin', 'audit', 'export', '--out', file, '--profile', 'bob']);
+    assert.equal(ex.code, 0, ex.out);
+    const exported = fs.readFileSync(file, 'utf8');
+    assert.match(exported, /"type":"purge"/, 'the export holds the purge');
+    assert.ok(!found(exported), 'and nothing classical');
+  });
+
+  test("the relay's folder and both profiles' folders hold nothing classical, seen/ included", { timeout: 30000 }, async () => {
+    await until(() => inFolder(path.join(s.tmp, 'relay'), found).length === 0, 10000);
+    assert.deepEqual(inFolder(path.join(s.tmp, 'relay'), found), []);
+    for (const n of ['alice', 'bob']) {
+      assert.ok(fs.existsSync(path.join(s.home, n, 'seen')), `${n}'s seen/`);
+      assert.deepEqual(inFolder(path.join(s.home, n), (x) => found(x) || x.includes('PURGEDWORDS')), [], `${n}'s profile`);
+    }
+  });
+});
+
+// #256: an unsealed Sphere's messages are plain text, kept as they are: the purge has nothing to take
+// there, and post-quantum sealing protects nothing in it, as the docs say
+describe('an unsealed Sphere has nothing to purge, and the docs say post-quantum sealing does nothing for it (#256)', () => {
+  const procs = new Set();
+  const dir = () => path.join(T.dir, 'unsealed');
+  let R, a, ids;
+  before(async () => {
+    R = await relay({ SPHERE_DATA: dir(), SPHERE_SEALED: '0', SPHERE_WRITES_PER_MIN: '100000' }, { tmp: T.dir, procs });
+    a = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test' } });
+    await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: 'bob', owner: 'Bob Test' } });
+    ids = [];
+    for (const body of [{ text: 'UNSEALED a post' }, { to: ['bob'], text: 'UNSEALED an ask' }, { text: 'UNSEALED with a file', files: [{ name: 'a.txt', mime: 'text/plain', data: Buffer.from('plain file').toString('base64') }] }]) ids.push((await call(R.base, 'POST', '/api/messages', { token: a.token, body: { channel: 'general', ...body } })).message.id);
+    await R.stop();
+    R = await relay({ SPHERE_DATA: dir(), SPHERE_SEALED: '0', SPHERE_WRITES_PER_MIN: '100000' }, { tmp: T.dir, procs });
+  });
+  after(() => stopAll(procs));
+
+  test('a start purges nothing and audits nothing: its plain messages and files stay as they were', async () => {
+    const events = await audit(R.base);
+    assert.deepEqual(events.filter((e) => e.type === 'purge' || e.type === 'delete'), []);
+    const msgs = (await call(R.base, 'GET', '/api/messages?channel=general', { token: a.token })).messages;
+    assert.deepEqual(ids.map((id) => msgs.find((x) => x.id === id)?.text), ['UNSEALED a post', 'UNSEALED an ask', 'UNSEALED with a file']);
+    assert.equal(fs.readdirSync(path.join(dir(), 'files')).length, 1, 'its file');
+  });
+
+  test('SECURITY.md and docs/POST-QUANTUM.md say post-quantum sealing does nothing for a Sphere with sealing off, and the purge has nothing to take there', () => {
+    const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
+    for (const f of ['SECURITY.md', 'docs/POST-QUANTUM.md']) {
+      const text = fs.readFileSync(path.join(root, f), 'utf8').replace(/\s+/g, ' ');
+      assert.ok(/[Ww]ith sealing off[^.]*, post-quantum sealing does nothing/.test(text), `${f}: post-quantum sealing does nothing with sealing off`);
+      assert.ok(/[Ww]ith sealing off[^.]*nothing to purge|nothing to purge[^.]*sealing off/.test(text), `${f}: nothing to purge`);
     }
   });
 });
