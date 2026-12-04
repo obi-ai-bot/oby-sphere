@@ -183,6 +183,7 @@ No endpoint and no admin step. A relay of this version takes no classical envelo
 
 - Each becomes a tombstone: where, when and its place in a thread stay; its envelope and files go.
 - Each gets a `delete` event carrying the hash of the message as stored, as a member's own deletion's does: one changed in the store since its own event (relabelled v2 by someone without the admin key) leaves a chain that doesn't verify. Then one `purge` event goes in the audit chain, with the count.
+- It goes 200 messages a commit (about 250 KB a request, under Upstash's 1 MB). The store counts what's purged so far (`purging` in the Sphere's record), and the commit of the last ones writes the `purge` event with the whole count. So instances starting at once on Redis (Vercel) share the work, each commit built on the log as it stands, and write one `purge` event; and a start cut short in the middle (a function past its time, a crash) leaves the rest, and the count, to the next start. The store's floor is raised before the first of them.
 - On the fs store `messages.jsonl` is rewritten, leaving no byte of a purged envelope on disk; on Redis the records go. A copy folded into a snapshot stays in the snapshot list a compaction replaced for up to 15 minutes, as after any deletion, for instances still reading it.
 - A later start finds nothing and audits nothing.
 
@@ -210,7 +211,8 @@ Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #
 | `test/pq-sizes.test.mjs` | #255 a member's share counts each envelope whole | passes |
 | `test/pq-hops.test.mjs` | #255 the largest sealed message through `MAX_JSON`, Upstash's 1 MB a request (and a compaction), Vercel's 4.5 MB, the live stream and pages, on the file store, Redis and as Vercel runs it | passes |
 | `test/pq-stall.test.mjs` | #255 a console sealing to 256 readers keeps answering | passes |
-| `test/pq-purge.test.mjs` | #256 the purge on Redis (in the log, in a snapshot), and a message relabelled v2 in the store leaving a chain that doesn't verify | passes |
+| `test/pq-purge.test.mjs` | #256 the purge on Redis (in the log, in a snapshot); a message relabelled v2 in the store leaving a chain that doesn't verify; two instances starting at once, one `purge` event | passes |
+| `test/pq-purge-scale.test.mjs` | #256 a start cut short, finished by the next with one `purge` event; the floor raised before the purge | passes |
 | `test/pq-keys.test.mjs` | the relay: a key record names its suite; listings and events by key hash, the keys a read of their own; key hashes in the `join` and `keys` events; a 256-member listing | passes |
 | `test/pq-directory.test.mjs` | a representative: pins with the suite, `v` and `succession` kept and not followed; the suite ranking with a fake second suite; keys read only for a hash not pinned or read; a relay listing one key and serving another; fingerprints in `whoami`, `fingerprints`, the console and the first message's note; `audit verify` | passes |
 

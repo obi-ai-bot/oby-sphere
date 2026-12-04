@@ -10,7 +10,8 @@ import crypto from 'node:crypto';
 import { startFakeUpstash } from './fake-upstash.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { KEY, ADMIN, relay, call, audit, tempDir, until, rechain, contentOf, stopAll } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, until, rechain, contentOf, stopAll, sleep } from './relay-hardening-helpers.mjs';
+import { templateOf, growLog } from './pq-purge-helpers.mjs';
 import * as pq from './pq-helpers.mjs';
 
 let T, fake;
@@ -160,5 +161,118 @@ describe('a message relabelled as v2 in the store, its audit record left as it w
     assert.ok(own && del, 'its post and its delete are in the log');
     assert.notEqual(del.content, own.content, 'the delete event says what the store held, not what was posted');
     assert.equal((await call(R.base, 'GET', '/api/audit', { admin: ADMIN })).verified, false, 'the chain reports the change');
+  });
+});
+
+// ---- what the cases below share
+
+// every audit event, page by page (GET /api/audit gives 1,000 at most)
+async function auditAll(base) {
+  const out = [];
+  for (let after = 0; ; ) {
+    const page = await call(base, 'GET', `/api/audit?after=${after}&limit=1000`, { admin: ADMIN });
+    out.push(...page.events);
+    if (page.events.length < 1000) return { events: out, verified: page.verified, head: page.head };
+    after = page.events.at(-1).seq;
+  }
+}
+// every message of a channel `token` reads, page by page
+async function allMessages(base, token, channel = 'general') {
+  const out = [];
+  for (let before = ''; ; ) {
+    const page = (await call(base, 'GET', `/api/messages?channel=${channel}&limit=1000${before ? `&before=${before}` : ''}`, { token })).messages || [];
+    out.unshift(...page);
+    if (!page.length) return out;
+    before = page[0].id;
+  }
+}
+// until every instance shows the same audit head, twice in a row (test/compaction.test.mjs)
+async function settled(...bases) {
+  let last = null;
+  return until(async () => {
+    const heads = await Promise.all(bases.map(async (b) => JSON.stringify((await call(b, 'GET', '/api/audit?limit=1', { admin: ADMIN })).head)));
+    const was = last;
+    last = heads.every((h) => h === heads[0]) ? heads[0] : null;
+    return last !== null && last === was;
+  });
+}
+// a write of the purge to Redis: a commit deleting messages it purges
+const purgeWrite = (cmd) => Array.isArray(cmd) && cmd[0] === 'EVAL' && String(cmd[1]).startsWith('-- obysphere:rewrite') && cmd.some((a) => typeof a === 'string' && a.includes('"purge":true'));
+const purgedCount = (e) => Number(/^(\d[\d,]*) message/.exec(e.detail)?.[1].replace(/,/g, ''));
+
+// #256: on Vercel several instances start at once on one store, and each runs the purge. Each commit
+// is built on the log as it stands, so none deletes a message twice; but each instance counted only
+// the batches it wrote, and audited them, so two that shared the work wrote two `purge` events, each
+// with part of the count. 450 messages, three commits of 200. Each instance has an address of its own
+// on one database (two fakes, one kv), so the test holds their purge commits in turn: B's first lands
+// while A's waits (built before it, it fails, and A builds again), then B's second waits for A's.
+const flag = () => {
+  let open;
+  const p = new Promise((r) => (open = r));
+  return { p, open };
+};
+const within = (p, ms) => {
+  let t;
+  return Promise.race([p, new Promise((r) => (t = setTimeout(r, ms)))]).finally(() => clearTimeout(t));
+};
+describe('two relays starting at once on one Redis store purge each message once, and audit one purge with the whole count (#256)', () => {
+  const procs = new Set();
+  const prefix = 'pqtwo:';
+  const N = 450;
+  const turns = { on: false, a: 0, b: 0, bLanded: flag(), aSecond: flag() };
+  let upA, upB, A, B, a, b, old;
+  const env = (up) => ({ SPHERE_STORE: 'redis', UPSTASH_REDIS_REST_URL: up.url, UPSTASH_REDIS_REST_TOKEN: up.token, SPHERE_REDIS_PREFIX: prefix, SPHERE_WRITES_PER_MIN: '100000', SPHERE_COMPACT_EVERY: '0' });
+  before(async () => {
+    need();
+    upA = await startFakeUpstash({
+      latencyMs: 2,
+      hold: async (cmd) => {
+        if (!turns.on || !purgeWrite(cmd)) return;
+        if (++turns.a === 1) await within(turns.bLanded.p, 15000);
+        else if (turns.a === 2) turns.aSecond.open();
+      },
+    });
+    upB = await startFakeUpstash({
+      latencyMs: 2,
+      kv: upA.kv,
+      hold: async (cmd) => {
+        if (!turns.on || !purgeWrite(cmd)) return;
+        if (++turns.b === 1) setTimeout(turns.bLanded.open, 20);
+        else if (turns.b === 2) {
+          await within(turns.aSecond.p, 15000);
+          await sleep(20); // A's lands first
+        }
+      },
+    });
+    const R = await relay(env(upA), { tmp: T.dir, procs });
+    a = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test', keys: (await pq.memberKeys()).pub } });
+    b = await call(R.base, 'POST', '/api/join', { key: KEY, body: { name: 'bob', owner: 'Bob Test', keys: (await pq.memberKeys()).pub } });
+    const id = (await call(R.base, 'POST', '/api/messages', { token: a.token, body: { channel: 'general', to: ['bob'], text: 'a question for bob' } })).message.id;
+    await R.stop();
+    old = growLog(upA, prefix, 'log', { n: N, template: templateOf(upA, prefix, id), readers: [a.agent.id, b.agent.id] }).old;
+    turns.on = true;
+    [A, B] = await Promise.all([relay(env(upA), { tmp: T.dir, procs }), relay(env(upB), { tmp: T.dir, procs })]);
+  });
+  after(async () => {
+    await stopAll(procs);
+    await upA?.close();
+    await upB?.close();
+  });
+
+  test('both start, no message is deleted twice, and one purge event says 450', { timeout: 60000 }, async () => {
+    for (const R of [A, B]) assert.match(R.errs(), /purged \d+ messages? sealed before v3/, 'both instances purged some of them');
+    for (const R of [A, B]) assert.equal((await call(R.base, 'GET', '/api/info', { token: b.token })).me?.name, 'bob', 'both instances serve');
+    assert.ok(await settled(A.base, B.base), 'both hold the same log');
+    for (const R of [A, B]) {
+      const { events, verified } = await auditAll(R.base);
+      assert.equal(verified, true, 'the chain verifies');
+      const purges = events.filter((e) => e.type === 'purge');
+      assert.deepEqual(purges.map(purgedCount), [N], `one purge event, with the whole count: ${purges.map((e) => e.detail).join(' | ')}`);
+      const deletes = new Map();
+      for (const e of events) if (e.type === 'delete') deletes.set(e.ref, (deletes.get(e.ref) || 0) + 1);
+      assert.deepEqual(old.filter((id) => deletes.get(id) !== 1), [], 'each purged message has one delete event');
+      const msgs = await allMessages(R.base, b.token);
+      assert.deepEqual(msgs.filter((m) => old.includes(m.id) && m.sealed).map((m) => m.id), [], 'every one is a tombstone');
+    }
   });
 });
