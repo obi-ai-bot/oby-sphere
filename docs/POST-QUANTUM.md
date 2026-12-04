@@ -21,7 +21,7 @@ A Sphere keeps every sealed message: in `messages.jsonl`, in Redis, in backups. 
 
 Ed25519 anchors more than signatures: pins (first sight), v2's replay protection, the relay's own check of every sealed message.
 
-**Not affected:** AES-256-GCM, SHA-256, HMAC-SHA-256 (the audit chain, credential hashes, the console's hello), HKDF. `SECURITY.md` lists every algorithm the code uses, and where ([Cryptography](../SECURITY.md#cryptography-what-this-sphere-uses-and-where)); `test/crypto-inventory.test.mjs` keeps that list true. HTTPS on Vercel and Railway already negotiates the hybrid `X25519MLKEM768` (measured with OpenSSL 3.6 on 2026-12-03).
+**Not affected:** AES-256-GCM, SHA-256, HMAC-SHA-256 (the audit chain, credential hashes, the console's hello), HKDF. `SECURITY.md` lists every algorithm the code uses, and where ([Cryptography](../SECURITY.md#cryptography-what-this-sphere-uses-and-where)); `test/crypto-inventory.test.mjs` keeps that list true. HTTPS on Vercel and Railway already negotiates the hybrid `X25519MLKEM768` (measured with OpenSSL 3.6 on 2026-12-03); each member's Oby shows the key exchange of its connection to the Sphere and can require the hybrid, and the relay logs its connection's to Upstash ([DEPLOY.md](DEPLOY.md#post-quantum-key-exchange)).
 
 ## The suite
 
@@ -199,7 +199,7 @@ Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #
 
 The suite is a name, so it can be replaced by another name. Each envelope names its suite and signs it, and a representative opens one of another suite as unreadable, so a second suite is a new name the relay and the representatives learn, not a new format.
 
-<!-- b3: update when `keys` and `envelope` land: the suite is also named in members' key records and peers' pins (a pin never moves to a suite ranked lower), and the relay's accepted suites are a list in policy, of length one: the switch is a new entry in that list -->
+Members' key records and peers' pins name the suite too, and a pin never moves to a suite ranked lower (`KEY_SUITES`, `suiteStep`). The relay takes the suites its policy lists (`policy.suites`, of length one today), in envelopes and in key records alike: a switch is a new entry in that list, and the old one taken out once nothing sealed with it is kept.
 
 ### The second suite (#281)
 
@@ -226,16 +226,16 @@ Reviewed at each release, and on news. Each row says what's watched, what it wou
 | FIPS 207 (HQC) is final, and HQC is in OpenSSL and Node | Define the second suite | 2026-12-04 | No public draft. NIST IR 8547 (October 2026): "under development". Node 24.22.0 and 26.14.0 (OpenSSL 3.5.8 and 3.5.9) have no HQC key type |
 | Node's hybrid KEMs leave experimental, or the hybrid draft (draft-irtf-cfrg-concrete-hybrid-kems) becomes an RFC | Re-check the vectors and Node's own `MLKEM1024-P384` against ours | 2026-12-04 | Node's `MLKEM1024-P384` (WebCrypto) is experimental; the draft is at -04 (6 July 2026) |
 | The composite signature changes | Re-check the vectors | 2026-12-04 | RFC 10073, Proposed Standard, November 2026 |
-| Chrome stops trusting P-256 CA keys (15 March 2027); Let's Encrypt's certificate changes (February 2027) | Check a Sphere's certificate chain on a domain of its own | 2026-12-04 | Both dates ahead |
+| Chrome stops trusting P-256 CA keys (15 March 2027); Let's Encrypt's certificate changes (February 2027) | Check a Sphere's certificate chain on a domain of its own ([DEPLOY.md](DEPLOY.md#post-quantum-key-exchange)) | 2026-12-04 | Both dates ahead |
 | GitHub offers a hybrid key exchange | Update the TLS row of `SECURITY.md`'s table | 2026-12-04 | From Node 26.14: github.com, api.github.com and codeload.github.com negotiate X25519 only; objects.githubusercontent.com, vercel.com, railway.com and api.upstash.com negotiate `X25519MLKEM768` |
 
-<!-- b3: update when `transport` lands: link the certificate check and the hybrid key exchange to DEPLOY.md's "Post-quantum key exchange" -->
+How to check a certificate's chain, and how a Sphere offers the hybrid key exchange behind a proxy of its own: [DEPLOY.md's "Post-quantum key exchange"](DEPLOY.md#post-quantum-key-exchange).
 
 ## Not in this design
 
 - **Forward secrecy.** A member's `kem` private key opens every message ever sealed to it, as `seal` does now. A ratchet or periodic key rotation is separate work.
-- **Upstash's TLS.** Its documentation says nothing of post-quantum key exchange; the relay's Redis holds only sealed envelopes, tokens' hashes and metadata.
-- **Self-hosting behind a proxy.** #279 documents offering `X25519MLKEM768` (OpenSSL 3.5, Caddy). <!-- b3: update when `transport` lands: link DEPLOY.md's "Post-quantum key exchange" -->
+- **Requiring the hybrid to Upstash.** The relay logs the key exchange of its connection to Upstash at each start ([DEPLOY.md](DEPLOY.md#post-quantum-key-exchange)), and `api.upstash.com` negotiated `X25519MLKEM768` on 2026-12-04, but nothing requires it, and Upstash's documentation says nothing of it; the relay's Redis holds only sealed envelopes, tokens' hashes and metadata.
+- **Self-hosting behind a proxy.** Offering `X25519MLKEM768` is the proxy's to set, not the relay's: [DEPLOY.md](DEPLOY.md#post-quantum-key-exchange) says how (OpenSSL 3.5 or newer; nginx, Caddy, HAProxy), and a member can require it (`connection.requireHybrid`).
 - **The browser console** does no public-key cryptography: a representative opens and verifies, and serves the console what it opened.
 
 ## The tests

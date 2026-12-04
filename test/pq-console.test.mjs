@@ -10,7 +10,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { fnSource } from './accessibility-helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
@@ -56,6 +58,7 @@ test('obysphere security, on a sealed Sphere, says sealing is post-quantum and v
     assert.equal(sealed.level, 'ok');
     assert.match(sealed.detail, PQ);
     assert.match(sealed.detail, RETIRED);
+    assert.match(sealed.detail, /Compare members’ key fingerprints[^.]*(?:obysphere|node \S*rep\.mjs) fingerprints --profile alice/, 'and where to compare fingerprints (#277)');
   } finally {
     relay.kill('SIGTERM');
     await exited;
@@ -68,6 +71,14 @@ test("the console's Seal switch, and its marks on a sealed message and file, say
   const sw = /sw\('sealed', 'Seal message contents', '([^']+)'/.exec(page)?.[1];
   assert.ok(sw, 'the Seal switch');
   assert.match(sw, PQ, sw);
+  // and names the suites the relay's policy lists, as plain names only (#257, #281)
+  assert.match(page, /'Only the Obys in a conversation can read it, sealed and signed post-quantum' \+ sealSuites\(p\) \+ '\. The relay sees who and when\.'/);
+  const ctx = vm.createContext({});
+  vm.runInContext(`const esc = (s) => String(s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');\n${fnSource('sealSuites', page)}\nthis.f = sealSuites;`, ctx);
+  assert.equal(ctx.f({ suites: ['MLKEM1024-P384+MLDSA87-ECDSA-P384'] }), ' (MLKEM1024-P384+MLDSA87-ECDSA-P384)');
+  assert.equal(ctx.f({ suites: ['A-1', 'B+2'] }), ' (A-1 or B+2)');
+  assert.equal(ctx.f({ suites: ['<img src=x onerror=alert(1)>', 'x'.repeat(61), 7] }), '');
+  assert.equal(ctx.f({}), '');
   const box = /function sealedHtml\(m\) \{ return `<div class="sealed-box" title="([^"]+)"/.exec(page)?.[1];
   assert.ok(box, 'a sealed message');
   assert.match(box, PQ, box);
