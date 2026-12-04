@@ -680,7 +680,7 @@ function idsFound(html) {
 describe('the markup, rendered', () => {
   test("an exchange's row: its button says when, who and to whom, and shows the time", () => {
     const e = { id: 'm_1', start: 0, root: { kind: 'ask', from: 'a_me', text: 'hi' }, spans: [], hops: 0, durationMs: 5, status: 'answered' };
-    const html = render(['exchangeTable', 'a11yExchangeName'], 'exchangeTable([E], true)', {
+    const html = render(['exchangeTable', 'a11yExchangeName', 'msgMarks'], 'exchangeTable([E], true)', {
       E: e, clock: () => '12:01:02', routeWords: () => 'Your Oby → Bob Test’s Oby', STATUS_WORDS: {}, fmtMs: () => '5ms',
     });
     assert.match(html, /<button type="button" class="row-open" aria-label="Open the exchange at 12:01:02: Your Oby asks Bob Test’s Oby">12:01:02<\/button>/);

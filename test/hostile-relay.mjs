@@ -8,6 +8,7 @@
 //   h.request = async (req, url, body) => ({ status, json } | { status, raw }) | undefined     answer it here
 //   h.event = (ev, data) => data2 | null | undefined   rewrite a live event (null: dropped)
 //   h.inject('message', {...})                          a live event of its own, to every stream
+//   h.raw('data: {...}\n\n')                            bytes of its own, framed as it likes, to every stream
 //   h.posts                                             every POST /api/messages body that went through
 //   await h.close()
 import http from 'node:http';
@@ -22,6 +23,9 @@ export async function startHostileRelay(target) {
     posts: [],
     inject(ev, data) {
       for (const res of streams) res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
+    },
+    raw(text) {
+      for (const res of streams) res.write(text);
     },
     streams: () => streams.size,
     close: () =>

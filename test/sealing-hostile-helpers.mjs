@@ -99,7 +99,8 @@ export function envelope({ readers, inner, sign = null, m, v = 2, sent = new Dat
   return s;
 }
 
-export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', 'mallory'] } = {}) {
+// sealed: false for a Sphere that doesn't seal (its relay keeps plain words)
+export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', 'mallory'], sealed = true } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `sphere-${name}-`)));
   const home = path.join(tmp, 'reps');
   const homeDir = path.join(tmp, 'home');
@@ -114,7 +115,7 @@ export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', '
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const relay = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--port', String(port), '--host', '127.0.0.1', '--data', path.join(tmp, 'relay')], {
-    env: { ...process.env, HOME: homeDir, SPHERE_KEY: KEY, SPHERE_ADMIN_KEY: ADMIN, SPHERE_STORE: 'fs', SPHERE_SEALED: '1', SPHERE_ASKS_PER_MIN: '1000', SPHERE_WRITES_PER_MIN: '1000' },
+    env: { ...process.env, HOME: homeDir, SPHERE_KEY: KEY, SPHERE_ADMIN_KEY: ADMIN, SPHERE_STORE: 'fs', SPHERE_SEALED: sealed ? '1' : '0', SPHERE_ASKS_PER_MIN: '1000', SPHERE_WRITES_PER_MIN: '1000' },
     stdio: process.env.SPHERE_TEST_DEBUG ? 'inherit' : 'ignore',
   });
   procs.push(relay);

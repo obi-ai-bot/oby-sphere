@@ -271,10 +271,12 @@ describe('a model reads the same everywhere', () => {
 describe('fewer words on the pages', () => {
   test('in a sealed Sphere a message has no "Sealed end to end" line of its own; a forged one still says so', () => {
     const m = fn('messageHtml');
-    assert.match(m, /S\.sphere\?\.policy\?\.sealed \? '' : `<p class="room-state">\$\{lock\(\)\}Sealed end to end<\/p>`/);
-    assert.match(m, /Its signature didn’t verify: treat it as forged/);
-    assert.match(m, /m\.sealed && m\.open && !S\.sphere\?\.policy\?\.sealed \? `<p class="room-state">/, 'your own messages too');
-    assert.equal((m.match(/Sealed end to end<\/p>/g) || []).length, 2, 'no other line says it');
+    assert.match(m, /const sealedNote = m\.sealed && m\.open && m\.verified !== false && !S\.sphere\?\.policy\?\.sealed \? `<p class="room-state">\$\{lock\(\)\}Sealed end to end<\/p>` : ''/);
+    // a forged one says so through its marks (msgMarks), your own messages too
+    assert.match(fn('msgMarks'), /Its signature didn’t verify: treat it as forged/);
+    assert.match(m, /const marks = msgMarks\(m\)/);
+    assert.match(m, /\$\{sealedNote\}\$\{marks\}/, 'your own messages too');
+    assert.equal((m.match(/Sealed end to end<\/p>/g) || []).length, 1, 'no other line says it');
   });
   test('the side panel says whether the Sphere is sealed (Overview no longer does: the review, P4)', () => {
     assert.match(fn('renderHealth'), / · \$\{S\.sphere\.policy\?\.sealed \? 'Sealed' : 'Not sealed'\}/);

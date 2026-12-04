@@ -425,7 +425,10 @@ describe("what a member's machine keeps of the messages it opened (seen/), again
     }
     const kept = fs.existsSync(seenOf('alice')) ? fs.readdirSync(seenOf('alice')).filter((f) => f.endsWith('.log')).map((f) => fs.readFileSync(path.join(seenOf('alice'), f), 'utf8')).join('') : '';
     assert.ok(!kept.includes(shown.id), `seen/ keeps nothing of it:\n${kept.split('\n').filter((l) => l.includes(shown.id)).join('\n')}`);
-    assert.match(fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8'), /Refused: \$\{esc\(m\.refused\)\}/, "the page shows the console's reason");
+    // the page says the console's reason as a mark (msgMarks), escaped where every mark is drawn
+    const page = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+    assert.match(page, /`Refused: \$\{m\.refused\}`/, "the page shows the console's reason");
+    assert.match(page, /esc\(k\.words\)/, 'and escapes it');
   });
 
   // S3-R3-REVIEW-01. S3-R2-REVIEW-CLIENT-01's fix binds each sealed message a profile opens to the id
