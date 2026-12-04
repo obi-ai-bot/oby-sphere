@@ -118,8 +118,13 @@ for (const kind of ['fs', 'redis']) {
       assert.equal(ask.sealed.v, 3); // with its suite, nonce, send time and commitment, under its composite signature
       assert.equal(ask.sealed.suite, pq.SUITE);
       for (const f of ['nonce', 'sent', 'commit', 'sig']) assert.ok(ask.sealed[f], f);
-      for (const r of Object.values(ask.sealed.to)) assert.equal(pq.unb64(r.kem).length, pq.SIZES.kemCt, "each reader's own encapsulation");
-      assert.deepEqual(Object.keys(ask.sealed.to).length, 2);
+      // carol isn't a reader: she's served the table of readers, and no one's entry
+      assert.deepEqual(ask.sealed.to, {});
+      assert.equal(Object.keys(ask.sealed.readers).length, 2);
+      for (const line of Object.values(ask.sealed.readers)) assert.equal(pq.unb64(line).length, 48, "each reader's line: the SHA-384 of its entry");
+      const bobs = (await call('GET', '/api/messages', { tok: token('bob') })).messages.find((m) => m.id === ask.id).sealed;
+      assert.deepEqual(Object.keys(bobs.to), [ask.to[0]], 'bob is served his own entry alone');
+      assert.equal(pq.unb64(bobs.to[ask.to[0]].kem).length, pq.SIZES.kemCt, "a reader's own encapsulation");
       assert.deepEqual(ask.files.map((x) => [x.name, x.mime]), [['sealed', 'application/octet-stream']]);
       const othersFile = Buffer.from(await (await fetch(`${base}/api/files/${ask.files[0].id}`, { headers: { authorization: `Bearer ${token('carol')}` } })).arrayBuffer()).toString('latin1');
       assert.ok(!othersFile.includes(FILE_SECRET), "a member it isn't sealed for downloads ciphertext");
@@ -141,9 +146,10 @@ for (const kind of ['fs', 'redis']) {
     });
 
     test('changed, replayed or reader-less envelopes are refused', async () => {
-      const { messages } = await call('GET', '/api/messages', { tok: token('carol') });
-      const ask = messages.find((m) => m.kind === 'ask');
-      const s = ask.sealed;
+      // the whole envelope, from what its two readers are each served
+      const served = async (n) => (await call('GET', '/api/messages', { tok: token(n) })).messages.find((m) => m.kind === 'ask');
+      const ask = await served('alice');
+      const s = { ...ask.sealed, to: { ...ask.sealed.to, ...(await served('bob')).sealed.to } };
       const ct = Buffer.from(s.ct, 'base64url');
       ct[0] ^= 1;
       const changed = await call('POST', '/api/messages', { tok: token('alice'), body: { text: '', to: ask.to, sealed: { ...s, ct: ct.toString('base64url') } } });

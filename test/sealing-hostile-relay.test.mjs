@@ -244,9 +244,12 @@ describe('a sealed Sphere whose relay turns hostile', () => {
       assert.equal(pin.sphere, h.url);
       assert.equal(fs.statSync(path.join(home, n, 'sealed.json')).mode & 0o777, 0o600);
     }
-    const { messages } = await call('GET', '/api/messages', { tok: profile('alice').token });
-    genuine.ask1 = messages.find((m) => m.kind === 'ask' && m.from === ids.alice);
-    genuine.reply1 = messages.find((m) => m.kind === 'reply' && m.replyTo === genuine.ask1.id);
+    // as the relay holds them: each envelope whole, from what alice and bob are each served (a reader
+    // is served its own entry alone)
+    const [mine, his] = await Promise.all(['alice', 'bob'].map(async (n) => (await call('GET', '/api/messages', { tok: profile(n).token })).messages));
+    const whole = (m) => (m?.sealed ? { ...m, sealed: { ...m.sealed, to: { ...m.sealed.to, ...his.find((x) => x.id === m.id)?.sealed?.to } } } : m);
+    genuine.ask1 = whole(mine.find((m) => m.kind === 'ask' && m.from === ids.alice));
+    genuine.reply1 = whole(mine.find((m) => m.kind === 'reply' && m.replyTo === genuine.ask1.id));
     assert.equal(genuine.ask1.sealed.v, 3, 'a new envelope');
     for (const f of ['suite', 'nonce', 'sent', 'commit', 'sig']) assert.ok(genuine.ask1.sealed[f], `the relay keeps ${f}`);
     assert.ok(genuine.reply1?.sealed, 'the reply is sealed');

@@ -224,6 +224,8 @@ export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0
     }
   };
 
+  let largest = 0; // the largest request body taken or refused
+  let refused = 0; // requests refused as past maxRequestBytes
   const server = http.createServer((req, res) => {
     if (isDown) return req.socket.destroy();
     const chunks = [];
@@ -235,7 +237,12 @@ export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0
         res.end(JSON.stringify(body));
       };
       if (req.headers.authorization !== `Bearer ${token}`) return reply(401, { error: 'Unauthorized' });
-      if (Buffer.concat(chunks).length > maxRequestBytes) return reply(400, { error: 'ERR max request size exceeded' });
+      const size = Buffer.concat(chunks).length;
+      largest = Math.max(largest, size);
+      if (size > maxRequestBytes) {
+        refused++;
+        return reply(400, { error: 'ERR max request size exceeded' });
+      }
       let body;
       try {
         body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -262,6 +269,8 @@ export function startFakeUpstash({ port = 0, token = 'fake-token', latencyMs = 0
         token,
         kv,
         commands: () => commands,
+        largest: () => largest,
+        refused: () => refused,
         setDown: (v) => { isDown = !!v; },
         close: () => new Promise((r) => server.close(r)),
       }),

@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { sealedSphere, envelope as envelopeV2 } from './sealing-hostile-helpers.mjs';
+import { sealedSphere, envelope as envelopeV2, ADMIN } from './sealing-hostile-helpers.mjs';
 import * as pq from './pq-helpers.mjs';
 
 const need = () => assert.ok(pq.pqReady(), pq.PQ_SKIP || '');
@@ -85,6 +85,59 @@ describe('a representative and post-quantum sealing', () => {
     const swapped = await s.rep(['ask', 'bob', 'PQ-SWAPPED seal this to mallory', '--profile', 'alice', '--wait', '2']);
     assert.match(swapped.out, /Not sealing to @bob/, swapped.out);
     assert.equal((await s.call('GET', '/api/messages?channel=general', { tok: s.profile('alice').token })).messages.length, before, 'nothing was sent');
+  });
+
+  // the table of readers (#254): the relay serves bob his own entry and the table; here it lies about either
+  test("a relay that withholds a reader's entry, swaps it, or changes the table is caught: nothing it changed is shown as its sender's", async () => {
+    s.reset();
+    const words = (n) => `PQ-TABLE-${n} for bob`;
+    const asks = [];
+    for (let i = 0; i < 5; i++) {
+      await s.rep(['ask', 'bob', words(i), '--profile', 'alice', '--wait', '1']);
+      const mine = (await s.call('GET', '/api/messages?channel=general', { tok: s.profile('alice').token })).messages.filter((m) => m.from === s.ids.alice && m.to.includes(s.ids.bob)).at(-1);
+      asks.push(mine);
+    }
+    const [withheld, swapped, otherLine, noLine, untouched] = asks.map((m) => m.id);
+    const aliceEntry = (id) => asks.find((m) => m.id === id).sealed.to[s.ids.alice];
+    const lie = {
+      [withheld]: (x) => ({ ...x, to: {} }),
+      [swapped]: (x) => ({ ...x, to: { [s.ids.bob]: aliceEntry(swapped) } }),
+      [otherLine]: (x) => ({ ...x, readers: { ...x.readers, [s.ids.alice]: pq.b64(Buffer.alloc(48, 1)) } }),
+      [noLine]: (x) => ({ ...x, readers: Object.fromEntries(Object.entries(x.readers).filter(([id]) => id !== s.ids.bob)) }),
+    };
+    s.h.json = (url, j, req) => (s.isFrom(req, 'bob') && Array.isArray(j?.messages) ? { ...j, messages: j.messages.map((m) => (lie[m.id] && m.sealed ? { ...m, sealed: lie[m.id](m.sealed) } : m)) } : undefined);
+    const read = (await s.rep(['read', '--profile', 'bob', '--limit', '40'])).out;
+    const line = (id) => read.split('\n').find((l) => l.includes(id)) || '';
+    assert.match(line(withheld), /withheld your copy of its key/, read);
+    assert.match(line(swapped), /isn't the one its sender signed: the relay changed it/, read);
+    assert.match(line(noLine), /isn't the one its sender signed: the relay changed it/, read);
+    assert.match(line(otherLine), /not verified/, read);
+    for (const id of [withheld, swapped, noLine]) assert.ok(!line(id).includes('PQ-TABLE-'), `no words: ${line(id)}`);
+    assert.match(line(untouched), /PQ-TABLE-4 for bob/);
+    assert.doesNotMatch(line(untouched), /not verified|not opened/, 'the one the relay left alone opens and verifies');
+  });
+
+  test("a member who isn't a reader is served no one's entry, and still names its readers from the table", async () => {
+    s.reset();
+    await s.rep(['ask', 'bob', 'PQ-TABLE-NOT-FOR-CAROL', '--profile', 'alice', '--wait', '1']);
+    const theirs = (await s.call('GET', '/api/messages?channel=general', { tok: s.profile('carol').token })).messages.filter((m) => m.from === s.ids.alice && m.to.includes(s.ids.bob)).at(-1);
+    assert.deepEqual(theirs.sealed.to, {});
+    assert.deepEqual(Object.keys(theirs.sealed.readers).sort(), [s.ids.alice, s.ids.bob].sort());
+    const read = (await s.rep(['read', '--profile', 'carol'])).out;
+    assert.match(read.split('\n').find((l) => l.includes(theirs.id)) || '', /\[sealed for (alice, bob|bob, alice): not for you\]/, read);
+  });
+
+  test("the audit chain checks against what a member is served (its own entry and the table), and an entry the relay changed fails it", async () => {
+    s.reset();
+    await s.rep(['ask', 'bob', 'PQ-TABLE-AUDITED', '--profile', 'alice', '--wait', '1']);
+    const ask = (await s.call('GET', '/api/messages?channel=general', { tok: s.profile('alice').token })).messages.filter((m) => m.from === s.ids.alice && m.to.includes(s.ids.bob)).at(-1);
+    const verify = () => s.rep(['admin', 'audit', 'verify', '--profile', 'bob'], { OBYSPHERE_ADMIN_KEY: ADMIN });
+    const ok = await verify();
+    assert.equal(ok.code, 0, ok.out);
+    s.h.json = (url, j, req) => (s.isFrom(req, 'bob') && Array.isArray(j?.messages) ? { ...j, messages: j.messages.map((m) => (m.id === ask.id ? { ...m, sealed: { ...m.sealed, to: { [s.ids.bob]: ask.sealed.to[s.ids.alice] } } } : m)) } : undefined);
+    const changed = await verify();
+    assert.equal(changed.code, 1, changed.out);
+    assert.match(changed.out, new RegExp(`${ask.id}[^\\n]*changed since`), changed.out);
   });
 
   test('a pin from before v3 (X25519 and Ed25519, no kem) is dropped: the member is pinned afresh, with no warning', async () => {

@@ -107,7 +107,9 @@ const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, strea
 // still open its Oby's first live stream here (see slotsKept), up to this many. connectionsPerIp:
 // with no proxy trusted, the connections one address holds at once, a 64th of the 4,096 (see
 // makeServer)
-const PAGE_BYTES = 8 * 1024 * 1024; // a read of messages, at most (GET /api/messages; see msgBytes)
+// a read of messages, at most (GET /api/messages; see readBytes). On Vercel a response is at most
+// 4.5 MB, and a read of a message and its replies takes one message more than a page
+const PAGE_BYTES = (ON_VERCEL ? 3 : 8) * 1024 * 1024;
 const COMPACT_GAP_MS = 5000; // fs: deletions rewrite messages.jsonl at most this often (see compactSoon)
 const FORCED_GAP_MS = 60e3; // redis: deletions and cuts by time bring a compaction forward at most this often, per instance
 const DEFAULT_POLICY = {
@@ -662,9 +664,15 @@ function hashEvent(e, key = chainKey) {
     .digest('hex');
 }
 // what a message event's `content` covers: the message as posted (not its later timing patches,
-// nor whether it waits for its owner)
+// nor whether it waits for its owner). A v3 envelope's `to` is left out: each reader is served its
+// own entry alone (servedTo), and the table of readers, which is in, holds every entry's hash
+// (entriesHold checks what's stored against it)
 function contentHash(m) {
   const { claimedAt, startedAt, waiting, ...posted } = m;
+  if (posted.sealed?.v === 3) {
+    const { to, ...rest } = posted.sealed;
+    posted.sealed = rest;
+  }
   return sha(JSON.stringify(posted));
 }
 
@@ -721,7 +729,7 @@ function eventHolds(e) {
   if (MSG_EVENTS.has(e.type) && e.content) {
     if (!m) return !chain.cut || e.seq <= chain.line || e.seq <= (chain.lines.get(e.actor) ?? 0) || e.seq <= (chain.events.get(chain.trimmed)?.seq ?? 0); // no cut yet: older relays trimmed without a trace
     if (m.deleted) return chain.deletes.get(e.ref) === e.content;
-    return contentHash(m) === e.content;
+    return contentHash(m) === e.content && entriesHold(m.sealed);
   }
   if (e.type === 'delete') {
     const own = chain.events.get(e.ref);
@@ -2476,15 +2484,23 @@ async function reconcileAll() {
 
 // A message too large to send whole without dropping readers (past half of LIMITS.bufferedBytes)
 // goes as a stub, which the reader fetches whole (GET /api/messages/:id); the limits on messages keep
-// one from being that large, so this is a last guard
+// one from being that large, so this is a last guard. A sealed message goes to each stream as its
+// member is served it (servedTo): a reader's with its own entry, everyone else's with none
 function broadcast(event, data, who = ALL) {
-  let line = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  if (line.length > LIMITS.bufferedBytes / 2 && event === 'message') {
-    const stub = { stub: true };
-    for (const k of TOMBSTONE_KEYS) if (data[k] !== undefined) stub[k] = data[k];
-    line = `event: ${event}\ndata: ${JSON.stringify(stub)}\n\n`;
-  }
-  for (const st of streams) if (!st.res.writableEnded && who(st)) streamWrite(st, line);
+  const lines = new Map(); // the reader whose entry it carries (null: none) -> its line
+  const lineFor = (st) => {
+    const id = event === 'message' && data?.sealed?.to && st.agentId && Object.hasOwn(data.sealed.to, st.agentId) ? st.agentId : null;
+    if (!lines.has(id)) lines.set(id, eventLine(event, event === 'message' ? servedTo(data, id) : data));
+    return lines.get(id);
+  };
+  for (const st of streams) if (!st.res.writableEnded && who(st)) streamWrite(st, lineFor(st));
+}
+function eventLine(event, data) {
+  const line = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  if (line.length <= LIMITS.bufferedBytes / 2 || event !== 'message') return line;
+  const stub = { stub: true };
+  for (const k of TOMBSTONE_KEYS) if (data[k] !== undefined) stub[k] = data[k];
+  return `event: ${event}\ndata: ${JSON.stringify(stub)}\n\n`;
 }
 
 // One stream's events, in order (#255). An instance on Redis sends a catch-up's events at once, as it
@@ -2774,8 +2790,11 @@ function canonical(v) {
 }
 // ---- the one suite (docs/POST-QUANTUM.md): MLKEM1024-P384 to seal to each reader, the composite
 // id-MLDSA87-ECDSA-P384-SHA512 (RFC 10073) to sign. The relay never encapsulates or signs: it checks
-// members' keys parse, and both halves of every envelope's signature
+// members' keys parse, and both halves of every envelope's signature. A change to any part of it
+// (the combiner above all) is a new suite name, never a new meaning for this one
 const SUITE = 'MLKEM1024-P384+MLDSA87-ECDSA-P384';
+// the suites this relay knows; policy.suites, those it takes, is a list of these
+const SUITES = [SUITE];
 const PQ = { kem: 1665, kemCt: 1665, mlkem: 1568, sig: 2689, mldsa: 2592, mldsaSig: 4627, sigMax: 4731 };
 const SIG_PREFIX = Buffer.from('CompositeAlgorithmSignatures2025', 'ascii');
 const SIG_LABEL = Buffer.from('COMPSIG-MLDSA87-ECDSA-P384-SHA512', 'ascii');
@@ -2815,32 +2834,58 @@ function compositeVerify(keys, digest, s) {
   }
 }
 
+// One reader's line in an envelope's table of readers (sealed.readers): SHA-384 of the canonical JSON
+// of its entry in `to` (its encapsulation and wrapped key), base64url. The signature covers the
+// table, not the entries, so each reader can be served its own entry alone (servedTo)
+const entryHash = (w) => createHash('sha384').update(canonical({ kem: w.kem, iv: w.iv, ct: w.ct, tag: w.tag })).digest('base64url');
+// a stored v3 envelope's entries are the ones its table names, each its line (the audit chain's
+// content hash leaves `to` out, and covers the table)
+function entriesHold(s) {
+  if (!s || s.v !== 3) return true;
+  const table = s.readers && typeof s.readers === 'object' ? s.readers : {};
+  const ids = Object.keys(s.to || {});
+  return ids.length === Object.keys(table).length && ids.every((id) => Object.hasOwn(table, id) && table[id] === entryHash(s.to[id]));
+}
+// What one viewer is served of a message (#254): a sealed one's table of readers whole and, of `to`,
+// only its own entry when it's a member who is a reader; none for anyone else (a member who isn't
+// one, the admin key). Stored whole, and counted whole (msgBytes)
+function servedTo(m, id) {
+  const s = m?.sealed;
+  if (!s || typeof s !== 'object' || !s.to) return m;
+  return { ...m, sealed: { ...s, to: id && Object.hasOwn(s.to, id) ? { [id]: s.to[id] } : {} } };
+}
+
 // Checks a sealed envelope's shape and sizes, that its readers are members with post-quantum keys
-// (and include everyone the message must reach), and both halves of its composite signature by the
-// sender's sig key, over the header (who, where, to whom, in reply to what, its readers, the
-// sender's nonce, send time and commitment to the content key), every reader's ciphertext and
-// wrapped key, and the body. v3 and its one suite only: v1 and v2 (X25519, Ed25519) are refused
-// before anything else, as retired.
+// (and include everyone the message must reach), that its table of readers names each of them and
+// holds the hash of each one's entry, and both halves of its composite signature by the sender's sig
+// key, over the header (who, where, to whom, in reply to what, its readers, the sender's nonce, send
+// time and commitment to the content key), the table, and the body. v3 and its one suite only: v1
+// and v2 (X25519, Ed25519) are refused before anything else, as retired.
 function checkSeal(me, sealed, m, required) {
   const bad = (why) => err(400, 'bad_envelope', `That sealed message is malformed: ${why}.`);
   const forged = () => err(400, 'bad_signature', "That sealed message's signature doesn't match its sender's key: it was changed or forged.");
   if (!sealed || typeof sealed !== 'object' || sealed.v !== 3) throw bad('v must be 3 (v1 and v2 envelopes are retired: update rep.mjs to seal v3)');
-  if (sealed.suite !== SUITE) throw bad(`suite must be ${SUITE}`);
+  if (!S.policy.suites.includes(sealed.suite)) throw bad(`suite must be ${S.policy.suites.join(' or ')}`);
+  const suite = sealed.suite;
   if (!me.keys?.kem || !me.keys?.sig) throw err(400, 'bad_envelope', 'Publish your post-quantum keys first (POST /api/me {keys}): update rep.mjs.');
   if (!b64Len(sealed.iv, 12) || !b64Len(sealed.tag, 16)) throw bad('iv or tag');
   if (!b64Max(sealed.ct, 1024 * 1024)) throw bad('ct missing or too large');
   if (!b64Len(sealed.nonce, 16)) throw bad('nonce');
   if (typeof sealed.sent !== 'string' || sealed.sent.length > 40 || !Number.isFinite(Date.parse(sealed.sent))) throw bad('sent');
-  if (!b64Len(sealed.commit, 32)) throw bad('commit');
+  if (!b64Len(sealed.commit, 48)) throw bad('commit');
   if (!b64Max(sealed.sig, PQ.sigMax)) throw bad('sig');
   const sig = Buffer.from(sealed.sig, 'base64url');
   if (sig.length > PQ.sigMax) throw bad('sig');
   if (sig.length <= PQ.mldsaSig) throw forged(); // a half missing
   const to = sealed.to;
   if (!to || typeof to !== 'object' || Array.isArray(to)) throw bad('to');
+  const table = sealed.readers;
+  if (!table || typeof table !== 'object' || Array.isArray(table)) throw bad('readers, the table of readers, is missing');
   const readers = Object.keys(to);
   if (!readers.length || readers.length > 256) throw bad('readers');
+  if (Object.keys(table).length !== readers.length) throw bad('the table of readers names other readers than to');
   const clean = dict();
+  const lines = dict();
   for (const id of readers) {
     if (!AGENT_ID.test(id) || !Object.hasOwn(S.agents, id)) throw bad(`no agent ${id.slice(0, 40)}`);
     const a = S.agents[id];
@@ -2849,12 +2894,14 @@ function checkSeal(me, sealed, m, required) {
     const w = to[id];
     if (!w || !b64Len(w.kem, PQ.kemCt) || !b64Len(w.iv, 12) || !b64Len(w.ct, 32) || !b64Len(w.tag, 16)) throw bad(`wrapped key for ${a.name} (kem ${PQ.kemCt} bytes, iv 12, ct 32, tag 16)`);
     clean[id] = { kem: w.kem, iv: w.iv, ct: w.ct, tag: w.tag };
+    if (!Object.hasOwn(table, id) || table[id] !== entryHash(clean[id])) throw bad(`${a.name}'s line in the table of readers isn't the SHA-384 of its wrapped key`);
+    lines[id] = table[id];
   }
   for (const id of required) if (id && !clean[id]) throw bad(`${S.agents[id]?.name ?? id} must be a reader`);
-  const out = { v: 3, suite: SUITE, to: { ...clean }, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, sig: sealed.sig };
+  const out = { v: 3, suite, to: { ...clean }, readers: { ...lines }, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, sig: sealed.sig };
   // as rep.mjs makes them: the header, then what's signed (over what's kept here, so what's kept is what was signed)
-  const h = canonical({ v: 3, suite: SUITE, from: me.id, channel: m.channel, to: [...m.to].sort(), replyTo: m.replyTo ?? null, cause: m.cause ?? null, depth: m.depth ?? 0, readers: [...readers].sort(), nonce: out.nonce, sent: out.sent, commit: out.commit });
-  const digest = createHash('sha256').update(canonical({ h, to: out.to, iv: out.iv, ct: out.ct, tag: out.tag })).digest();
+  const h = canonical({ v: 3, suite, from: me.id, channel: m.channel, to: [...m.to].sort(), replyTo: m.replyTo ?? null, cause: m.cause ?? null, depth: m.depth ?? 0, readers: [...readers].sort(), nonce: out.nonce, sent: out.sent, commit: out.commit });
+  const digest = createHash('sha384').update(canonical({ h, readers: out.readers, iv: out.iv, ct: out.ct, tag: out.tag })).digest();
   if (!compositeVerify(me.keys, digest, sig)) throw forged();
   return out;
 }
@@ -3173,7 +3220,7 @@ function deleteChannelOps(b, me, who, ch, max = CHANNEL_DELETE_BATCH, before = 0
 // entry is overwritten by position, and a copy folded into a snapshot leaves at the compaction the
 // deletion brings forward. A later start finds nothing, and audits nothing. No endpoint, no admin step.
 const PURGE_BATCH = 200;
-const classical = (m) => !!m.sealed && !m.deleted && !(m.sealed.v === 3 && m.sealed.suite === SUITE);
+const classical = (m) => !!m.sealed && !m.deleted && !(m.sealed.v === 3 && SUITES.includes(m.sealed.suite));
 async function purgeClassical() {
   let n = 0;
   for (;;) {
@@ -4151,7 +4198,7 @@ async function route(req, res, url) {
     list = shown(visible(viewOf(req, me), list));
     const page = slice(list, url.searchParams.get('before'), url.searchParams.get('after'), Math.min(1000, Number(url.searchParams.get('limit')) || 100));
     const from = pageFrom(page);
-    return send(res, 200, { messages: from ? page.slice(from) : page, ...(from ? { more: true } : {}) });
+    return send(res, 200, { messages: page.slice(from).map((x) => servedTo(x, me?.id)), ...(from ? { more: true } : {}) });
   }
 
   let mm;
@@ -4159,7 +4206,7 @@ async function route(req, res, url) {
     const msg = byId.get(mm[1]);
     const v = viewOf(req, me);
     if (!msg || !sees(v, msg.channel) || hidden(msg)) throw err(404, 'not_found', 'There is no such message.');
-    return send(res, 200, { message: msg, ...repliesPage(v, msg.id, url.searchParams.get('before')) });
+    return send(res, 200, { message: servedTo(msg, v.id), ...repliesPage(v, msg.id, url.searchParams.get('before')) });
   }
 
   // long-poll: wait up to ?wait= seconds for replies to a message
@@ -4372,6 +4419,7 @@ async function route(req, res, url) {
       if (body.sealed !== undefined && typeof body.sealed !== 'boolean') throw err(400, 'bad_request', 'sealed is true or false.');
       if (body.paused !== undefined && typeof body.paused !== 'boolean') throw err(400, 'bad_request', 'paused is true or false.');
       if (body.join !== undefined && body.join !== 'key' && body.join !== 'invites') throw err(400, 'bad_request', 'join is "key" (the join key or an invite joins) or "invites" (only an invite does).');
+      const suites = body.suites === undefined ? null : suitesOf(body.suites);
       await store.commit((b) => {
         stillAdmin();
         const pol = {};
@@ -4397,6 +4445,10 @@ async function route(req, res, url) {
         if (body.join !== undefined && body.join !== (S.policy.join || 'key')) {
           pol.join = body.join;
           b.audit('policy', { actor, detail: (body.join === 'invites' ? 'joining: invites only, the join key no longer joins' : 'joining: with the join key or an invite') + by });
+        }
+        if (suites && suites.join() !== S.policy.suites.join()) {
+          pol.suites = suites;
+          b.audit('policy', { actor, detail: `sealed messages' suites: ${S.policy.suites.join(', ')} → ${suites.join(', ')}${by}` });
         }
         if (Object.keys(pol).length) b.push({ t: 'policy', policy: pol });
         // keeping messages: a new period, or fewer kept, cuts now, in this commit, by the shorter period
@@ -4617,7 +4669,7 @@ async function route(req, res, url) {
         if (S.policy.maxSphereBytes && storageFull(b.ops.reduce((n, o) => n + JSON.stringify(o).length, 0))) throw storageErr(me);
       });
       relayRing.push(Number(process.hrtime.bigint() - t0) / 1e6);
-      return send(res, 200, { message: b.result });
+      return send(res, 200, { message: servedTo(b.result, me.id) });
     } catch (e) {
       // refused, or the store busy: nothing was committed. (A commit that failed with no answer from
       // the store may have landed: its files stay.)
@@ -5223,15 +5275,28 @@ function peek(map, key, perMin) {
 // newest. Where they start in `list`; `more` says older ones wait for a read with `before`
 function pageFrom(list) {
   let from = list.length;
-  for (let bytes = 0; from > 0 && (from === list.length || bytes + msgBytes(list[from - 1]) <= PAGE_BYTES); ) bytes += msgBytes(list[--from]);
+  for (let bytes = 0; from > 0 && (from === list.length || bytes + readBytes(list[from - 1]) <= PAGE_BYTES); ) bytes += readBytes(list[--from]);
   return from;
+}
+// a message as a read counts it: as msgBytes, but a sealed one's envelope as a reader is served it
+// (servedTo: the table and one entry, the largest), not with every reader's
+const servedEnvelope = new WeakMap();
+function readBytes(m) {
+  const s = m.sealed;
+  if (!s || typeof s !== 'object' || !s.to) return msgBytes(m);
+  let n = servedEnvelope.get(s);
+  if (n === undefined) {
+    const one = Math.max(0, ...Object.entries(s.to).map(([id, w]) => JSON.stringify({ [id]: w }).length - 2));
+    servedEnvelope.set(s, (n = JSON.stringify({ ...s, to: {} }).length + one));
+  }
+  return msgBytes(m) - sealedBytes(s) + n;
 }
 // an ask's replies this viewer may see, the newest page of them, or of those before `before`
 function repliesPage(v, id, before) {
   let list = shown(visible(v, repliesOf.get(id) || []));
   if (before && nOf.has(before)) list = list.slice(0, firstAbove(list, nOf.get(before) - 1));
   const from = pageFrom(list);
-  return { replies: list.slice(from), ...(from ? { more: true } : {}) };
+  return { replies: list.slice(from).map((x) => servedTo(x, v.id)), ...(from ? { more: true } : {}) };
 }
 
 // messages before/after an id, newest `limit` of them (lists are in time order)
@@ -5422,8 +5487,16 @@ function sendFile(res, file, type) {
   fs.createReadStream(file).pipe(res);
 }
 
+// policy.suites: the suites a sealed message may name, of those this relay knows (a stored list from
+// a relay that knows others keeps only these); the one suite until an admin sets it
 function mergePolicy(p) {
-  return { ...DEFAULT_POLICY, ...(p || {}), rate: { ...DEFAULT_POLICY.rate, ...(p?.rate || {}) } };
+  const suites = Array.isArray(p?.suites) ? p.suites.filter((s, i) => SUITES.includes(s) && p.suites.indexOf(s) === i) : [];
+  return { ...DEFAULT_POLICY, ...(p || {}), rate: { ...DEFAULT_POLICY.rate, ...(p?.rate || {}) }, suites: suites.length ? suites : [SUITE] };
+}
+// a POST /api/admin/policy `suites`: a list, not empty, of suites this relay knows, each once
+function suitesOf(v) {
+  if (!Array.isArray(v) || !v.length || v.some((s, i) => !SUITES.includes(s) || v.indexOf(s) !== i)) throw err(400, 'bad_request', `suites is a list of the suites sealed messages may use, each once, of those this relay knows: ${SUITES.join(', ')}.`);
+  return [...v];
 }
 
 function ring(size) {

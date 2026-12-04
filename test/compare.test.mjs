@@ -531,12 +531,12 @@ describe('sphere_compare', () => {
     const ask = ms.filter((m) => m.from === ids.alice).at(-1);
     const reply = ms.find((m) => m.replyTo === ask.id);
     assert.equal(ask.text, '', 'the relay keeps only the envelope');
-    assert.deepEqual(Object.keys(ask.sealed.to).sort(), [ids.alice, ids.sam].sort(), "the ask: for alice and sam only");
-    assert.deepEqual(Object.keys(reply.sealed.to).sort(), [ids.alice, ids.sam].sort(), "sam's answer: for alice and sam only");
+    assert.deepEqual(Object.keys(ask.sealed.readers).sort(), [ids.alice, ids.sam].sort(), "the ask: for alice and sam only");
+    assert.deepEqual(Object.keys(reply.sealed.readers).sort(), [ids.alice, ids.sam].sort(), "sam's answer: for alice and sam only");
     // bob can't read sam's answer: not in the relay's direct conversation, and not in the envelope
     const asBob = await call('GET', `/api/messages/${reply.id}`, { tok: token('bob') });
     assert.ok(asBob.status >= 400 || !JSON.stringify(asBob).includes('sealed review from sam'), JSON.stringify(asBob).slice(0, 300));
-    assert.ok(!Object.hasOwn(reply.sealed.to, ids.bob));
+    assert.ok(!Object.hasOwn(reply.sealed.readers, ids.bob));
     // and bob's own Oby, with its keys, gets nothing of it either
     const bob = mcp(['--profile', 'bob']);
     const tried = await bob.tool('sphere_check', { message_id: ask.id });

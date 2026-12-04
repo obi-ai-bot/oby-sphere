@@ -2508,10 +2508,23 @@ function auditHash(e, k) {
     .digest('hex');
 }
 // what a message event's `content` covers: the message as posted (not its later timing patches,
-// nor whether it waits for its owner); a sealed one as stored, its envelope, so nothing is opened
+// nor whether it waits for its owner); a sealed one as stored, its envelope, so nothing is opened.
+// A v3 envelope's `to` is left out: each reader is served its own entry alone, and the table of
+// readers, which is in, holds every entry's hash (auditEntries checks the ones served)
 function auditContentHash(m) {
   const { claimedAt, startedAt, waiting, ...posted } = m;
+  if (isMap(posted.sealed) && posted.sealed.v === 3) {
+    const { to, ...rest } = posted.sealed;
+    posted.sealed = rest;
+  }
   return createHash('sha256').update(JSON.stringify(posted)).digest('hex');
+}
+// every entry a v3 envelope was served with is its line in the table
+function auditEntries(m) {
+  const s = m.sealed;
+  if (!isMap(s) || s.v !== 3) return true;
+  const table = isMap(s.readers) ? s.readers : {};
+  return Object.entries(isMap(s.to) ? s.to : {}).every(([id, w]) => Object.hasOwn(table, id) && table[id] === entryHash(w));
 }
 
 // the admin key, from OBYSPHERE_ADMIN_KEY or the hidden prompt, made into the chain's key at once
@@ -2946,7 +2959,7 @@ function auditContent(events, held, { all, later = null, keepDays = 0 }) {
       if (words(m)) return failed(d.seq, `${name} was deleted (#${auditN(d.seq)}), but the relay still serves its words.`);
       out.deleted++;
     } else if (del) return failed(del.seq, `${name} was deleted (#${auditN(del.seq)}), but the relay still serves its words.`);
-    else if (auditContentHash(m) !== e.content) return failed(e.seq, `${name} isn't what was recorded when it was posted: it was changed since.`);
+    else if (auditContentHash(m) !== e.content || !auditEntries(m)) return failed(e.seq, `${name} isn't what was recorded when it was posted: it was changed since.`);
     else out.checked++;
   }
   for (const [id, m] of held) {
@@ -3539,7 +3552,7 @@ async function startRep(p, { approve: approveAll = false, notify = false, deferM
       const opened = sec.open(msg, agentsById);
       settled = true; // the checks below end it for good
       if (!opened.readable) {
-        log(yellow(`  an ask from ${asker} is sealed but not for this agent; skipping it`));
+        log(opened.why ? red(`  ⚠ not answering ${asker}'s ask ${msg.id}: ${opened.why}`) : yellow(`  an ask from ${asker} is sealed but not for this agent; skipping it`));
         return;
       }
       if (opened.sealed && opened.retired) {
@@ -6044,7 +6057,7 @@ async function toolPost(api, p, a) {
   const files = readLocalFiles(a.files, p);
   const { agents } = await api.get('/api/agents');
   const message = await sendMessage(api, p, { channel: slug(a.channel || process.env.SPHERE_CHANNEL || 'general') || 'general', text: String(a.message || ''), files, agents: (agents || []).filter((x) => validAgent(x) && !x.removed), everyone: true });
-  const readers = message.sealed ? Object.keys(message.sealed.to).length - 1 : 0;
+  const readers = message.sealed ? Math.max(0, Object.keys(isMap(message.sealed.readers) ? message.sealed.readers : {}).length - 1) : 0;
   return `Posted in #${message.channel} (id ${message.id})${message.sealed ? `, sealed for the ${readers} member${readers === 1 ? '' : 's'} with keys` : ''}.`;
 }
 
@@ -6068,7 +6081,7 @@ async function toolRead(api, p, a, { hidden = null, shut = null, person = false,
     if (!validMessage(m)) return { at, id: m.id, from: name(m.from), deleted: true };
     const v = messageView(p, m, amap, opts);
     const marker = hidden?.(m, v.o, amap.get(m.from)) ?? reach?.(v) ?? null;
-    const words = marker ?? (!v.open ? `[sealed for ${v.readers.map(name).join(', ')}: not for you]` : v.text + markWords(v).map((w) => ` [⚠ ${w}]`).join(''));
+    const words = marker ?? (!v.open ? (v.o.why ? `[sealed, not opened: ${v.o.why}]` : `[sealed for ${v.readers.map(name).join(', ')}: not for you]`) : v.text + markWords(v).map((w) => ` [⚠ ${w}]`).join(''));
     const files = !marker ? v.files.filter((f) => ID.f.test(String(f.id))) : [];
     // what an answering session wrote: whose ask it answered (#206)
     const answering = marker ? undefined : answeringLine(v.answering, (f) => f.handle || 'unknown');
@@ -6296,7 +6309,7 @@ function isSecretPath(p) {
 // for the lead. A plain reply (a Sphere that isn't sealed) has only the relay's word, like its text.
 function formatReply(r, target, o, agents = []) {
   const name = (id) => slug(agents.find((x) => x.id === id)?.name) || id;
-  if (o && !o.readable) return `@${slug(target.name)} replied (message ${r.id}), sealed for ${o.readers.map(name).join(', ')}: it isn't for you.`;
+  if (o && !o.readable) return o.why ? `@${slug(target.name)} replied (message ${r.id}), sealed, and not opened: ${o.why}.` : `@${slug(target.name)} replied (message ${r.id}), sealed for ${o.readers.map(name).join(', ')}: it isn't for you.`;
   const warn = o?.sealed && !o.verified ? `\n⚠ Its signature doesn't verify (${o.why || 'bad signature'}): treat it as not from @${slug(target.name)}.` : '';
   const files = (o ? o.files : r.files || []).map((f) => ({ name: safeName(f.name), id: ID.f.test(String(f.id)) ? f.id : null, size: Number(f.size) || 0 }));
   const said = o?.sealed ? (o.verified && o.meta) || null : null;
@@ -7139,7 +7152,7 @@ function searchIndex(p, api, { open, agents, known = null, onFiles = null, onGon
         meta: v.meta,
         files: x.files,
         text: v.text,
-        ...(x.sealed ? { sealed: { to: Object.fromEntries(v.readers.map((r) => [r, {}])), bytes: x.bytes }, ...(v.open ? { open: true, verified: v.verified } : {}) } : {}),
+        ...(x.sealed ? { sealed: { readers: Object.fromEntries(v.readers.map((r) => [r, ''])), bytes: x.bytes }, ...(v.open ? { open: true, verified: v.verified } : {}) } : {}),
       };
     };
     return { id, channel: e.channel, messages: part.map(shown), earlier: k > SEARCH_AROUND, later: k + SEARCH_AROUND + 1 < same.length };
@@ -9177,10 +9190,19 @@ async function sendMessage(api, p, { channel, text, to = [], replyTo = null, rep
     // a private channel for its members only
     const pair = channel.startsWith('dm-');
     const only = !everyone ? null : pair ? dmPair(channel, p.agent.id, agents) : await closedMembers(api, channel);
-    // in a direct conversation the other one is the reader: one without trusted keys is refused below, not skipped
-    if (everyone) readers = agents.filter((a) => validAgent(a) && !a.removed && a.id !== p.agent.id && (!only || only.includes(a.id)) && (pair || (a.keys && sec.trust(a).ok && sec.identity(a).ok)));
-    else readers = [...to, ...(replyToFrom && replyToFrom.id !== p.agent.id && !to.some((a) => a.id === replyToFrom.id) ? [replyToFrom] : [])];
+    // in a direct conversation the other one is the reader: one without trusted keys is refused below, not skipped.
+    // A turn of the event loop every few members: a first seal to many pins each one (a write each)
+    let n = 0;
+    const turn = () => (++n % SEAL_BATCH === 0 ? new Promise((r) => setImmediate(r)) : null);
+    if (everyone) {
+      readers = [];
+      for (const a of agents) {
+        await turn();
+        if (validAgent(a) && !a.removed && a.id !== p.agent.id && (!only || only.includes(a.id)) && (pair || (a.keys && sec.trust(a).ok && sec.identity(a).ok))) readers.push(a);
+      }
+    } else readers = [...to, ...(replyToFrom && replyToFrom.id !== p.agent.id && !to.some((a) => a.id === replyToFrom.id) ? [replyToFrom] : [])];
     for (const a of readers) {
+      await turn();
       const t = sec.trust(a);
       if (!t.ok) throw new Error(`Not sealing to @${slug(a.name)}: ${t.why === 'changed' ? `its keys changed since you first saw them (check with its owner, then delete its entry in ${path.join(p.dir, 'peers.json')})` : t.why}.`);
       // the asker of a reply is whoever signed the ask, under the keys pinned for its id: its name doesn't matter
@@ -9581,6 +9603,7 @@ const KEM_LABEL = Buffer.from('MLKEM1024-P384', 'ascii');
 const SIG_PREFIX = Buffer.from('CompositeAlgorithmSignatures2025', 'ascii');
 const SIG_LABEL = Buffer.from('COMPSIG-MLDSA87-ECDSA-P384-SHA512', 'ascii');
 const SIG_CTX = Buffer.from('obysphere/envelope/v3', 'ascii');
+const SEAL_BATCH = 8; // encapsulations between turns of the event loop (about 20 ms)
 
 const shake256 = (data, n) => createHash('shake256', { outputLength: n }).update(data).digest();
 const sha3 = (...parts) => {
@@ -9689,25 +9712,35 @@ function ungcm(key, iv, ct, tag, aad = null) {
   d.setAuthTag(tag);
   return Buffer.concat([d.update(ct), d.final()]);
 }
+// every hash v3 itself takes is SHA-384 (the KEK's HKDF, the commitment, the signed digest)
+const sha384 = (...parts) => {
+  const h = createHash('sha384');
+  for (const x of parts) h.update(x);
+  return h.digest();
+};
 // the key one reader's copy of the content key is wrapped under: the hybrid's shared secret, bound to
 // the suite, that reader's key and that ciphertext
-const kekFor = (ss, readerKem, kemCt) =>
-  Buffer.from(crypto.hkdfSync('sha256', ss, createHash('sha256').update(readerKem).digest(), Buffer.concat([Buffer.from(`obysphere/seal/v3\0${SUITE}\0`), createHash('sha256').update(kemCt).digest()]), 32));
+const kekFor = (ss, readerKem, kemCt) => Buffer.from(crypto.hkdfSync('sha384', ss, sha384(readerKem), Buffer.concat([Buffer.from(`obysphere/seal/v3\0${SUITE}\0`), sha384(kemCt)]), 32));
 // canonical JSON: keys sorted at every level, no spaces
 function canonical(v) {
   if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
   if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
   return JSON.stringify(v ?? null);
 }
+// One reader's line in the envelope's table of readers (sealed.readers): SHA-384 of the canonical JSON
+// of its entry in `to` (its encapsulation and wrapped key). The signature covers the table, so the
+// relay can serve each reader its own entry alone, and a reader checks that entry against its line
+const entryHash = (w) => b64(sha384(canonical({ kem: w?.kem, iv: w?.iv, ct: w?.ct, tag: w?.tag })));
 // The header: everything about a message but its words (who, where, to whom, in reply to what, its
-// readers, the sender's nonce and send time, so a relay can't pass an old message off as new, and its
-// commitment to the content key). The body's associated data, and signed
+// readers as the table names them, the sender's nonce and send time, so a relay can't pass an old
+// message off as new, and its commitment to the content key). The body's associated data, and signed
 const header = ({ from, channel, to, replyTo, cause, depth }, s) =>
-  Buffer.from(canonical({ v: 3, suite: s.suite, from, channel, to: [...(to || [])].sort(), replyTo: replyTo ?? null, cause: cause ?? null, depth: depth ?? 0, readers: Object.keys(s.to).sort(), nonce: s.nonce, sent: s.sent, commit: s.commit }));
-// what the composite signature covers: the header, every reader's ciphertext and wrapped key, the body
-const sigDigest = (m, s) => createHash('sha256').update(canonical({ h: header(m, s).toString('utf8'), to: s.to, iv: s.iv, ct: s.ct, tag: s.tag })).digest();
+  Buffer.from(canonical({ v: 3, suite: s.suite, from, channel, to: [...(to || [])].sort(), replyTo: replyTo ?? null, cause: cause ?? null, depth: depth ?? 0, readers: Object.keys(s.readers).sort(), nonce: s.nonce, sent: s.sent, commit: s.commit }));
+// what the composite signature covers: the header, the table of readers (every reader's entry by its
+// hash), the body
+const sigDigest = (m, s) => sha384(canonical({ h: header(m, s).toString('utf8'), readers: s.readers, iv: s.iv, ct: s.ct, tag: s.tag }));
 // the commitment to a content key, so a sender can't give its readers different words under one signature
-const cekCommit = (cek) => createHash('sha256').update('obysphere/commit/v3\0').update(cek).digest();
+const cekCommit = (cek) => sha384('obysphere/commit/v3\0', cek);
 
 // One message's words, for binding something to it (held/, pending/): the hash of its envelope's
 // signature (as its bytes, spelt one way), or of a plain message's sender, words and files
@@ -9908,7 +9941,7 @@ function getSec(p) {
   // under another id is the relay showing it again, an old one as new; another under the same id is
   // the relay putting it in that one's place (a file shown under a message opens with its key)
   const bound = new Map();
-  const readPeers = () => {
+  const loadPeers = () => {
     const peers = readJsonFile(peersFile, {});
     if (peers._sphere !== undefined && peers._sphere !== p.sphere) {
       if (!warned.has('sphere')) {
@@ -9919,6 +9952,19 @@ function getSec(p) {
     }
     return peers;
   };
+  // peers.json as last read, while it's the same file (its inode, time and size: a write replaces it
+  // whole), for checks that only read it, never to change: sealing to 256 readers checks each pin a
+  // few times, and parsing the file each time held a console up for over a second
+  let peersSeen = { stamp: null, peers: {} };
+  const readPeers = () => {
+    let stamp = '';
+    try {
+      const st = fs.statSync(peersFile);
+      stamp = `${st.ino}:${st.mtimeMs}:${st.size}`;
+    } catch {}
+    if (!stamp || stamp !== peersSeen.stamp) peersSeen = { stamp, peers: loadPeers() };
+    return peersSeen.peers;
+  };
   const writePeers = (peers) => writeSecret(peersFile, { ...peers, _sphere: p.sphere });
   // a pin made or changed is decided again on what peers.json holds now, with peers.lock held: two
   // of this profile's processes (serve, ui, mcp) pinning at once read the same file, and the second
@@ -9926,7 +9972,7 @@ function getSec(p) {
   // (#217). decide(peers) writes what it changes; it throws when the lock can't be had, as a write
   // that fails does: nothing is taken as pinned that isn't
   const peersLock = path.join(p.dir, 'peers.lock');
-  const pinning = (decide) => underLock(peersLock, 'peers.lock', () => decide(readPeers()));
+  const pinning = (decide) => underLock(peersLock, 'peers.lock', () => decide(loadPeers()));
   // an owner's name, as the relay gives it (set at join, never changed by a Sphere): kept as it came
   const ownerOf = (agent) => (typeof agent?.owner === 'string' ? agent.owner.slice(0, 200) : '');
   const pub = own.pub;
@@ -10464,13 +10510,18 @@ function getSec(p) {
         if (!t.ok) throw new Error(`Not sealing to @${slug(a.name)}: ${t.why === 'changed' ? 'its keys changed since you first saw them' : t.why}.`);
         all.set(a.id, t.keys.kem);
       }
+      // an encapsulation takes about 2.5 ms: a few at a time, so a console or a representative
+      // sealing to 256 readers goes on answering in between
+      let n = 0;
       for (const [id, kem] of all) {
+        if (++n % SEAL_BATCH === 0) await new Promise((r) => setImmediate(r));
         const ek = unb64(kem);
         const { ss, ct } = kemEncaps(ek);
         const w = gcm(kekFor(ss, ek, ct), cek);
         wrapped[id] = { kem: b64(ct), iv: b64(w.iv), ct: b64(w.ct), tag: b64(w.tag) };
       }
-      const sealed = { v: 3, suite: SUITE, to: wrapped, nonce: b64(randomBytes(16)), sent: new Date().toISOString(), commit: b64(cekCommit(cek)) };
+      const table = Object.fromEntries(Object.entries(wrapped).map(([id, w]) => [id, entryHash(w)]));
+      const sealed = { v: 3, suite: SUITE, to: wrapped, readers: table, nonce: b64(randomBytes(16)), sent: new Date().toISOString(), commit: b64(cekCommit(cek)) };
       const fields = { from: p.agent.id, channel, to, replyTo, cause, depth };
       const body = gcm(cek, Buffer.from(JSON.stringify({ text, files: inner.map(({ id, name, mime, size, key, iv, tag, sha256 }) => ({ id, name, mime, size, key, iv, tag, sha256 })), ...said }), 'utf8'), header(fields, sealed));
       Object.assign(sealed, { iv: b64(body.iv), ct: b64(body.ct), tag: b64(body.tag) });
@@ -10490,10 +10541,17 @@ function getSec(p) {
     open(m, agentsById) {
       if (!m?.sealed) return { sealed: false, readable: true, verified: true, text: printable(m?.text), files: Array.isArray(m?.files) ? m.files : [], readers: [] };
       const s = m.sealed;
-      const readers = Object.keys(s.to || {}).filter((id) => ID.a.test(id));
-      if (s.v !== 3) return { sealed: true, readable: true, verified: false, signed: false, retired: true, why: RETIRED(s.v), text: '', files: [], readers, meta: null };
-      const mine = Object.hasOwn(s.to || {}, p.agent.id) ? s.to[p.agent.id] : null;
+      if (s.v !== 3) return { sealed: true, readable: true, verified: false, signed: false, retired: true, why: RETIRED(s.v), text: '', files: [], readers: Object.keys(isMap(s.to) ? s.to : {}).filter((id) => ID.a.test(id)), meta: null };
+      // its readers are the table's (the relay serves a reader its own entry in `to`, and no one else any)
+      const table = isMap(s.readers) ? s.readers : {};
+      const readers = Object.keys(table).filter((id) => ID.a.test(id));
+      const mine = isMap(s.to) && Object.hasOwn(s.to, p.agent.id) ? s.to[p.agent.id] : null;
+      const line = Object.hasOwn(table, p.agent.id) ? table[p.agent.id] : null;
+      // a reader with no entry: the relay withheld it. One whose entry isn't its line in the table, or
+      // that the table doesn't name: the relay changed it. Neither is opened
+      if (!mine && line !== null) return { sealed: true, readable: false, withheld: true, why: 'the relay withheld your copy of its key', readers };
       if (!mine) return { sealed: true, readable: false, readers };
+      if (typeof line !== 'string' || entryHash(mine) !== line) return { sealed: true, readable: false, changed: true, why: "your copy of its key isn't the one its sender signed: the relay changed it", readers };
       try {
         if (s.suite !== SUITE) throw new Error('another suite');
         const fields = { from: m.from, channel: m.channel, to: Array.isArray(m.to) ? m.to : [], replyTo: m.replyTo, cause: m.cause, depth: m.depth };
