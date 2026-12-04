@@ -116,7 +116,7 @@ test('R5-LOCAL-03: PowerShell is read as far as the guard can, and refused where
   for (const command of allowed) assert.ok(!guardOn(h, 'PowerShell', { command }, path.join(h, 'project')).denied, `the guard refused ${command}`);
 });
 
-test('the new readings are made in time however long the command (the hook lets a call through after 3 s)', { skip: POSIX }, () => {
+test('the new readings are made in time however long the command (within the 15 s the guard hook has, after which the call is refused)', { skip: POSIX }, () => {
   const h = home();
   const big = 256 * 1024;
   const fill = (x) => x.repeat(Math.ceil(big / x.length)).slice(0, big);
@@ -129,6 +129,6 @@ test('the new readings are made in time however long the command (the hook lets 
     ['PowerShell', `Get-Content ${fill('$env:TEMP\\a ')}`],
   ]) {
     const r = guardOn(h, tool, { command }, path.join(h, 'project'));
-    assert.ok(r.ms < 3000, `${r.ms} ms for ${tool} ${command.slice(0, 30)}…`);
+    assert.ok(r.ms < 10000, `${r.ms} ms for ${tool} ${command.slice(0, 30)}…`);
   }
 });
