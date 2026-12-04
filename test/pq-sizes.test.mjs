@@ -7,7 +7,7 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { KEY, ADMIN, relay, call, audit, tempDir, until } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, until, stopAll } from './relay-hardening-helpers.mjs';
 import * as pq from './pq-helpers.mjs';
 
 let T;
@@ -30,7 +30,7 @@ describe("a member's share counts each v3 envelope whole (#255)", () => {
       m.push({ token: j.token, id: j.agent.id, keys });
     }
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   test('nine messages to 64 readers pass a share of 1 MB, and a share cut takes the oldest', async () => {
     const [from] = m;

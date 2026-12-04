@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { KEY, ADMIN, relay, call, audit, tempDir, until, rechain, contentOf } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, until, rechain, contentOf, stopAll } from './relay-hardening-helpers.mjs';
 import { envelope as envelopeV2 } from './sealing-hostile-helpers.mjs';
 import * as pq from './pq-helpers.mjs';
 
@@ -41,7 +41,7 @@ describe("members' keys v2 (#253)", () => {
     need();
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'keys'), ...FAST }, { tmp: T.dir, procs });
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   test('a member joined with keys v2 is listed with its two post-quantum keys, and nothing classical', async () => {
     const m = await join(R.base, ['alice', 'bob']);
@@ -90,7 +90,7 @@ describe('envelope v3, and v2 retired (#254)', () => {
     R = await relay({ SPHERE_DATA: path.join(T.dir, 'v3'), SPHERE_SEALED: '1', ...FAST }, { tmp: T.dir, procs });
     m = await join(R.base, ['alice', 'bob', 'carol']);
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
   const v3 = (over = {}, inner = { text: 'hello in v3', files: [] }) =>
     pq.envelope3({ readers: { [m.alice.id]: m.alice.keys.pub.kem, [m.bob.id]: m.bob.keys.pub.kem }, inner, sig: m.alice.keys.sig, m: fields(m.alice.id, [m.bob.id]), ...over });
 
@@ -171,7 +171,7 @@ for (const kind of ['fs', 'redis']) {
       m = await join(R.base, Array.from({ length: 256 }, (_, i) => `m${String(i).padStart(3, '0')}`));
     });
     after(async () => {
-      [...procs].forEach((p) => p.kill());
+      await stopAll(procs);
       await fake?.close();
     });
 
@@ -233,7 +233,7 @@ describe('a relay purges what was sealed classically when it starts (#256)', () 
     fs.writeFileSync(auditFile, rechain(events, old, contentOf(planted)).map((e) => JSON.stringify(e)).join('\n') + '\n');
     R = await relay({ SPHERE_DATA: data(), ...FAST }, { tmp: T.dir, procs });
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   const onDisk = () => {
     const left = [];

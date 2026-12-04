@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import { startFakeUpstash } from './fake-upstash.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { KEY, ADMIN, relay, call, audit, tempDir, until, rechain, contentOf } from './relay-hardening-helpers.mjs';
+import { KEY, ADMIN, relay, call, audit, tempDir, until, rechain, contentOf, stopAll } from './relay-hardening-helpers.mjs';
 import * as pq from './pq-helpers.mjs';
 
 let T, fake;
@@ -92,7 +92,7 @@ for (const where of ['the log', 'a snapshot']) {
         });
       R = await relay(env(), { tmp: T.dir, procs });
     });
-    after(() => [...procs].forEach((p) => p.kill()));
+    after(() => stopAll(procs));
 
     test('it is a tombstone, the purge is audited once, and no copy is left but in a snapshot that goes within 15 minutes', async () => {
       const msgs = (await call(R.base, 'GET', '/api/messages?channel=general', { token: b.token })).messages;
@@ -146,7 +146,7 @@ describe('a message relabelled as v2 in the store, its audit record left as it w
     fs.writeFileSync(file, lines.join('\n'));
     R = await relay({ SPHERE_DATA: data(), SPHERE_WRITES_PER_MIN: '100000' }, { tmp: T.dir, procs });
   });
-  after(() => [...procs].forEach((p) => p.kill()));
+  after(() => stopAll(procs));
 
   test('its envelope goes, and the chain no longer verifies', async () => {
     const msgs = (await call(R.base, 'GET', '/api/messages?channel=general', { token: a.token })).messages;
