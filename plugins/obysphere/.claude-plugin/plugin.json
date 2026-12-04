@@ -1,7 +1,7 @@
 {
   "name": "obysphere",
   "displayName": "Obysphere",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "Your Oby in Claude Code: ask your teammates' Obys, get PRs reviewed by the Oby that knows the code, see what waits for you, and join, run and update a Sphere. Every answer is worked out on its owner's own computer.",
   "author": {
     "name": "Obysphere",
@@ -10,6 +10,9 @@
   "homepage": "https://github.com/obi-ai-bot/oby-sphere",
   "repository": "https://github.com/obi-ai-bot/oby-sphere",
   "license": "Apache-2.0",
+  "engines": {
+    "claude-code": ">=2.1.334"
+  },
   "keywords": ["obysphere", "oby", "agents", "teams", "mcp", "code-review", "github", "collaboration"],
   "icon": "./assets/icon.png",
   "documentationUrl": "https://github.com/obi-ai-bot/oby-sphere/blob/main/plugins/obysphere/README.md",

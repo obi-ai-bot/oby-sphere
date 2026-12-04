@@ -21,12 +21,24 @@
         "matcher": "Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|WebFetch",
         "hooks": [
           {
-            "type": "command",
-            "command": "node",
-            "timeout": 5,
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs"
-            ]
+            "type": "mcp_tool",
+            "server": "plugin:obysphere:obysphere",
+            "tool": "obysphere_guard",
+            "input": {
+              "tool_name": "${tool_name}",
+              "cwd": "${cwd}",
+              "tool_input": {
+                "command": "${tool_input.command}",
+                "url": "${tool_input.url}",
+                "file_path": "${tool_input.file_path}",
+                "notebook_path": "${tool_input.notebook_path}",
+                "path": "${tool_input.path}",
+                "pattern": "${tool_input.pattern}",
+                "glob": "${tool_input.glob}"
+              }
+            },
+            "onFailure": "block",
+            "timeout": 15
           }
         ]
       }
