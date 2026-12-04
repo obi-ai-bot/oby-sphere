@@ -259,7 +259,7 @@ Reviewed at each release, and on news. Each row says what's watched, what it wou
 | `test/pq-directory.test.mjs` | a representative: pins with the suite, `v` and `succession` kept and not followed; the suite ranking with a fake second suite; keys read only for a hash not pinned or read; a relay listing one key and serving another; fingerprints in `whoami`, `fingerprints`, the console and the first message's note; `audit verify` | passes |
 | `test/pq-rehearsal.test.mjs` | #256 the rehearsal tool, on a synthetic snapshot only | passes |
 | `test/crypto-inventory.test.mjs` | #257 `SECURITY.md`'s table of algorithms against what the code hands `node:crypto`, both ways | passes |
-| `test/pq-docs.test.mjs` | #257 no FIPS 140 claim; #281 the second suite and the watch list | passes |
+| `test/pq-docs.test.mjs` | #257 no FIPS 140 claim, the runbook's commands; #281 the second suite and the watch list | passes |
 
 On Node 22 every pq test fails, saying it needs Node 24.22 or newer. To run them on another Node:
 

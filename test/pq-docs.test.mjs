@@ -1,7 +1,8 @@
 // What the docs say of the post-quantum cut stays true (#257, #281). No doc says the Sphere is FIPS
 // 140-validated, which nothing here is; docs/POST-QUANTUM.md names the second suite, with the same
 // signatures as the code's suite, what it waits for and what switches to it, and keeps a dated watch
-// list. `npm test`.
+// list; the runbook for the cut, docs/CUT-0.8.0.md, names only commands the CLI has, no deployment's
+// address, and says the admin key can't be rotated while the relay refuses any other key. `npm test`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -70,4 +71,36 @@ test('docs/POST-QUANTUM.md keeps a dated watch list', () => {
   }
   const all = rows.map((r) => r[0]).join('\n');
   for (const w of ['P-384', 'ML-KEM-1024', 'FIPS 207', 'GitHub']) assert.ok(all.includes(w), `nothing watches ${w}`);
+});
+
+// the CLI's commands, from obysphere.mjs's usage: each as its literal words ("admin audit verify")
+function cliCommands() {
+  const usage = read('obysphere.mjs');
+  const out = new Set();
+  for (const m of usage.matchAll(/^ {2}obysphere (.+)$/gm)) {
+    const line = m[1].replace(/\s{3,}.*$/, '').replace(/\[[^\]]*\]/g, ' ').replace(/"[^"]*"/g, ' ');
+    const alts = line.split('|').map((a) => a.trim().split(/\s+/).filter((w) => w && !/^[<[-]/.test(w)));
+    const prefix = alts[0].length > 1 ? alts[0].slice(0, 1) : [];
+    alts.forEach((words, i) => words.length && out.add((i && prefix.length && words[0] !== prefix[0] ? [...prefix, ...words] : words).join(' ')));
+  }
+  return out;
+}
+
+test('the runbook for the cut names only commands the CLI has', () => {
+  assert.ok(exists('docs/CUT-0.8.0.md'), 'no docs/CUT-0.8.0.md');
+  const md = read('docs/CUT-0.8.0.md').replace(/<!--[\s\S]*?-->/g, '');
+  const cli = cliCommands();
+  assert.ok(cli.has('token rotate') && cli.has('admin rotate-key') && cli.has('admin audit verify'), [...cli].join(', '));
+  const named = [...md.matchAll(/`obysphere ([^`]+)`/g)].map((m) => m[1].split(/\s+/).filter((w, i, a) => !a.slice(0, i + 1).some((x) => /^[<[-]/.test(x))).join(' '));
+  assert.ok(named.length >= 6, named.join(', '));
+  for (const c of named) assert.ok(cli.has(c), `obysphere ${c} isn't a command (obysphere.mjs's usage)`);
+  for (const c of ['token rotate', 'admin rotate-key', 'admin audit verify', 'admin audit export', 'doctor', 'update']) assert.ok(named.includes(c), `the runbook doesn't say obysphere ${c}`);
+});
+
+test("the runbook names no deployment's address, and says the admin key can't be rotated while the relay refuses another", () => {
+  const md = read('docs/CUT-0.8.0.md');
+  assert.deepEqual(md.match(/https?:\/\/\S+|[\w-]+\.(?:vercel\.app|up\.railway\.app|upstash\.io)\b/gi) || [], []);
+  assert.match(md, /admin key[^.]*can't be rotated/i);
+  assert.match(read('server.mjs'), /That admin key isn't this Sphere's: it doesn't match the stored hash/);
+  for (const step of ['## Before', '## The cut', '## After, the same day']) assert.ok(md.includes(`\n${step}\n`), step);
 });
