@@ -1,6 +1,6 @@
 # Post-quantum sealing and signatures
 
-The design for #251: what a Sphere seals and signs with once X25519 and Ed25519 can't be trusted, and how it gets there. Decided by the owner on 2026-12-03, with no backward compatibility: the only Sphere in use is the team's own. Nothing here is built yet; the failing tests on this branch say what "built" means.
+The design for #251: what a Sphere seals and signs with once X25519 and Ed25519 can't be trusted, and how it gets there. Decided by the owner on 2026-12-03, with no backward compatibility: the only Sphere in use is the team's own. Built for #253–#256 (with #252 alongside); where the build differs from the first design, this note says so.
 
 | Issue | What |
 |---|---|
@@ -45,7 +45,7 @@ Measured on Node 24.23 and 26.14 (OpenSSL 3.5.9): ML-KEM-1024 about 20 µs an op
 
 Node 22 has none of it (#252). Node has had ML-DSA since 24.6, ML-KEM and the stable `crypto.encapsulate` since 24.7 (stable in 24.19), raw seeds since 24.15, ML-KEM JWK since 24.18, and the hybrid KEMs in WebCrypto since 24.22 / 26.10.
 
-Node's own `MLKEM1024-P384` (WebCrypto) prints an `ExperimentalWarning`: it "might change at any time". Two members on different Node versions must agree on every byte, so v3 builds the hybrid from the parts Node calls stable: `crypto.encapsulate` / `decapsulate` for ML-KEM-1024, `createECDH('secp384r1')` for P-384, `createHash('shake256')` and `createHash('sha3-256')`, exactly as the draft's CG framework says:
+Node's own `MLKEM1024-P384` (WebCrypto) prints an `ExperimentalWarning`: it "might change at any time". Two members on different Node versions must agree on every byte, so v3 builds the hybrid from the parts Node calls stable: `crypto.encapsulate` / `decapsulate` for ML-KEM-1024, `createECDH('secp384r1')` for P-384, `createHash('shake256')` and `createHash('sha3-256')`, exactly as the draft's CG framework says. `rep.mjs` takes the ML-KEM-1024 and ML-DSA-87 seeds with `crypto.createPrivateKey({ format: 'raw-seed' })`, synchronously, where the reference uses WebCrypto's `importKey('raw-seed')`: the same keys (`test/pq-interop.test.mjs` checks the draft's vector key from its seed).
 
 ```
 DeriveKeyPair(seed):            x = SHAKE256(seed, 112)
@@ -75,7 +75,7 @@ A member publishes (`POST /api/join {keys}`, `POST /api/me {keys}`) its two keys
 { "kem": "<1,665 B>", "sig": "<2,689 B>" }
 ```
 
-**The relay** (`cleanKeys`) checks each size and parses each key: both ML-KEM-1024 and ML-DSA-87 halves, and both P-384 points. A record without both, or with any other key (`seal`, `sign`), is refused, at a join and later. The keys before a refused record are kept. The store floor goes up.
+**The relay** (`cleanKeys`) checks each size and parses each key: both ML-KEM-1024 and ML-DSA-87 halves, and both P-384 points. A record without both, or with any other key (`seal`, `sign`), is refused, at a join and later. The keys before a refused record are kept. Each key is spelt one way (base64url, no padding), and each P-384 point is uncompressed (`0x04`): OpenSSL would also take the hybrid forms. The store floor goes up to 0.7, and the relay's version with it (`obysphere/0.7`): a relay doesn't run below its own floor.
 
 **A representative's pins** (`peers.json`) hold `kem` and `sig`:
 
@@ -96,8 +96,8 @@ A member publishes (`POST /api/join {keys}`, `POST /api/me {keys}`) its two keys
 - **Body:** `{ text, files, meta? }` under the content key (AES-256-GCM), with the header as associated data: `canonical({ v, suite, from, channel, to (sorted), replyTo, cause, depth, readers (sorted), nonce, sent, commit })`. Files stay as now: each file's own key, IV, tag and SHA-256 inside the body.
 - **Commitment:** `commit = SHA-256("obysphere/commit/v3\0" || content key)`, so a sender can't give readers different words under one signature.
 - **Signature:** the composite, under the context `obysphere/envelope/v3`, over `SHA-256(canonical({ h: <the header>, to, iv, ct, tag }))`: every reader's ciphertext and wrapped key, and the body.
-- **The relay** (`checkSeal`) takes only `v: 3` and only the one `suite`; checks every size (each reader's `kem` 1,665 B, `ct` 32 B, `iv` 12 B, `tag` 16 B; `sig` more than 4,627 B and at most 4,731 B); that every reader is a member with a `kem` key (and everyone the message must reach is a reader); and both halves of `sig` under the sender's `sig` key: a broken or missing half is `bad_signature`. v1 and v2 are refused as `bad_envelope`, naming v3. `sig`, `sig2`, `epk` don't exist in v3.
-- **A representative** sends only v3. It opens v3 as v2 is opened now (the commitment, the signature against the pinned `sig` key, the identity, replay: nonce, `sent`, the seen store) and opens v1 and v2 as retired: no words, no files, as `fix/b2-v1` does for v1.
+- **The relay** (`checkSeal`) takes only `v: 3` and only the one `suite`; checks every size (each reader's `kem` 1,665 B, `ct` 32 B, `iv` 12 B, `tag` 16 B; `sig` more than 4,627 B and at most 4,731 B); that every reader is a member with a `kem` key (and everyone the message must reach is a reader); and both halves of `sig` under the sender's `sig` key: a broken or missing half is `bad_signature`. v1 and v2 are refused as `bad_envelope`, "v must be 3 (v1 and v2 envelopes are retired: update rep.mjs to seal v3)", before the relay asks whether the sender published keys. `sig`, `sig2`, `epk` don't exist in v3.
+- **A representative** sends only v3. It opens v3 as v2 is opened now (the commitment, the signature against the pinned `sig` key, the identity, replay: nonce, `sent`, the seen store) and opens v1 and v2 as retired: no words, no files, as `fix/b2-v1` does for v1. A v3 of another suite opens as unreadable.
 
 Each reader has its own encapsulation, as the hybrid KEM specifies; there's no shared ephemeral key to save 97 bytes a reader.
 
@@ -108,7 +108,7 @@ As v1 was retired (#219): one release, then v3 only.
 1. Batch 2 merges (`fix/b2-v1` leaves one `v === 2` gate in `checkSeal` and `open()`).
 2. #252: the Node floor, CI on 24 and 26.
 3. #253, #254, #255 and #256 together, in one release: keys v2, envelope v3, v2 refused, sizes counted, the purge at start.
-4. The team's Sphere on Vercel is redeployed. Its first start purges every classical envelope. Each member updates `rep.mjs`; until it does, it gets "v must be 3 (update rep.mjs)" and can't post.
+4. The team's Sphere on Vercel is redeployed. Its first start purges every classical envelope. Each member updates `rep.mjs`; until it does, it gets "v must be 3 (v1 and v2 envelopes are retired: update rep.mjs to seal v3)" and can't post.
 
 ## Sizes (#255)
 
@@ -119,8 +119,8 @@ A v3 reader costs about 2,220 characters in the envelope's JSON (a v2 one about 
 No endpoint and no admin step. A relay of this version takes no classical envelope. When it starts, it purges any it still holds from before the cut:
 
 - Each becomes a tombstone: where, when and its place in a thread stay; its envelope and files go.
-- One `purge` event goes in the audit chain, with the count.
-- On the fs store `messages.jsonl` is rewritten, leaving no byte of a purged envelope on disk; on Redis the records go.
+- Each gets a `delete` event carrying the hash of the message as stored, as a member's own deletion's does: one changed in the store since its own event (relabelled v2 by someone without the admin key) leaves a chain that doesn't verify. Then one `purge` event goes in the audit chain, with the count.
+- On the fs store `messages.jsonl` is rewritten, leaving no byte of a purged envelope on disk; on Redis the records go. A copy folded into a snapshot stays in the snapshot list a compaction replaced for up to 15 minutes, as after any deletion, for instances still reading it.
 - A later start finds nothing and audits nothing.
 
 Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #142 say so.
@@ -132,20 +132,21 @@ Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #
 - **Self-hosting behind a proxy.** #257 documents offering `X25519MLKEM768` (OpenSSL 3.5, Caddy).
 - **The browser console** does no public-key cryptography: a representative opens and verifies, and serves the console what it opened.
 
-## The tests on this branch
-
-New files only; nothing in `rep.mjs` or `server.mjs` changes before batch 2 merges.
+## The tests
 
 | File | Covers | Now |
 |---|---|---|
 | `test/pq-helpers.mjs` | the reference: hybrid KEM, composite, keys v2, envelope v3 | — |
 | `test/fixtures/pq-vectors.mjs` | the draft's and the RFC's vectors | — |
-| `test/pq-vectors.test.mjs` | the reference against the vectors and Node's `MLKEM1024-P384` | passes on Node 24.22+ |
-| `test/pq-runtime.test.mjs` | #252: `engines`, CI, every "Node 22", refusing to run without ML-KEM | fails |
-| `test/pq-relay.test.mjs` | #253 keys at the relay, #254 v3 and v2 refused, #255 256 readers on both stores, #256 the purge at start | fails |
-| `test/pq-rep.test.mjs` | #253 keys v2 and pins (old pins dropped), #254 sending v3, opening v2 as retired, no fallback when a relay hides or swaps a `kem` | fails |
+| `test/pq-vectors.test.mjs` | the reference against the vectors and Node's `MLKEM1024-P384` | passes |
+| `test/pq-runtime.test.mjs` | #252: `engines`, CI, every "Node 22", refusing to run without ML-KEM | with #252 |
+| `test/pq-relay.test.mjs` | #253 keys at the relay, #254 v3 and v2 refused, #255 256 readers on both stores, #256 the purge at start | passes |
+| `test/pq-rep.test.mjs` | #253 keys v2 and pins (old pins dropped), #254 sending v3, opening v2 as retired, no fallback when a relay hides or swaps a `kem` | passes |
+| `test/pq-interop.test.mjs` | `rep.mjs` against the reference: the vector key from its seed, each opens and verifies what the other seals, keys v1 replaced once | passes |
+| `test/pq-sizes.test.mjs` | #255 a member's share counts each envelope whole | passes |
+| `test/pq-purge.test.mjs` | #256 the purge on Redis (in the log, in a snapshot), and a message relabelled v2 in the store leaving a chain that doesn't verify | passes |
 
-On Node 22 every pq test fails, saying it needs Node 24.22 or newer. To run them before #252 lands:
+On Node 22 every pq test fails, saying it needs Node 24.22 or newer. To run them on another Node:
 
 ```bash
 fnm exec --using=26 node --test --test-concurrency=2 test/pq-*.test.mjs
