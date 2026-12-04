@@ -33,10 +33,19 @@ import { SUITE } from './pq-helpers.mjs';
 const SERVER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server.mjs');
 const MB = 1024 * 1024;
 const fmt = (n) => Number(n).toLocaleString('en-US');
+// What it prints is in part the store's (keys' names, kinds of keys and events, what the relay said
+// about it), which whoever wrote the store chose: no character a terminal acts on reaches it (a
+// control or a direction character is written as its \u escape; lines stay lines), and a key's name
+// is quoted
+const UNSAFE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const UNSAFE_IN_JSON = /[\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g; // JSON.stringify escapes the rest
+const escape = (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`;
+const safe = (s) => String(s).replace(UNSAFE, escape);
+const named = (k) => safe(JSON.stringify(String(k)));
 const out = [];
-const say = (s = '') => out.push(s);
+const say = (s = '') => out.push(safe(s));
 function quit(code, why) {
-  if (why) console.error(`purge-rehearsal: ${why}`);
+  if (why) console.error(safe(`purge-rehearsal: ${why}`));
   process.exit(code);
 }
 
@@ -91,7 +100,7 @@ for (const [k, e] of Object.entries(dump.keys)) {
 const mine = [...kv.keys()].filter((k) => k.startsWith(prefix));
 if (!kv.has(prefix + 'log') && !kv.has(prefix + 'snap')) {
   const others = [...new Set([...kv.keys()].filter((k) => /(?:^|:)(?:log|snap)$/.test(k)).map((k) => k.replace(/(?:log|snap)$/, '')))];
-  quit(2, `no Sphere at the prefix ${JSON.stringify(prefix)} in this snapshot (no ${prefix}log or ${prefix}snap)${others.length ? `; prefixes that look like one: ${others.map((p) => JSON.stringify(p)).join(', ')} (--prefix)` : ''}.`);
+  quit(2, `no Sphere at the prefix ${named(prefix)} in this snapshot (no ${named(prefix + 'log')} or ${named(prefix + 'snap')})${others.length ? `; prefixes that look like one: ${others.map(named).join(', ')} (--prefix)` : ''}.`);
 }
 
 // ---- what the copy holds before: the snapshot the pointer names, then the log (or its tail)
@@ -111,12 +120,19 @@ try {
 const entries = [...(ptr?.id ? listOf(prefix + 'snap:' + ptr.id) : []), ...listOf(kv.has(prefix + 'base') ? prefix + 'tail' : prefix + 'log')].map(parse).filter(Boolean);
 const classical = (m) => !!m?.sealed && !m.deleted && !(m.sealed.v === 3 && m.sealed.suite === SUITE);
 const old = new Set();
+const order = new Map(); // every message's place in the log, for a cut by `upto`
 let headBefore = 0;
 for (const op of entries) {
-  if (op.t === 'msg' && op.m?.id) classical(op.m) ? old.add(op.m.id) : old.delete(op.m.id);
-  else if (op.t === 'delete') old.delete(op.id);
-  else if (op.t === 'expire') for (const id of op.ids || []) old.delete(id);
-  else if (op.t === 'audit' && op.e?.seq > headBefore) headBefore = op.e.seq;
+  if (op.t === 'msg' && op.m?.id) {
+    if (!order.has(op.m.id)) order.set(op.m.id, order.size);
+    classical(op.m) ? old.add(op.m.id) : old.delete(op.m.id);
+  } else if (op.t === 'delete') old.delete(op.id);
+  else if (op.t === 'expire') {
+    // a cut: the messages it names, or every one up to and with `upto`, in the log's order
+    for (const id of op.ids || []) old.delete(id);
+    const upto = order.get(op.upto);
+    if (upto !== undefined) for (const id of old) if (order.get(id) <= upto) old.delete(id);
+  } else if (op.t === 'audit' && op.e?.seq > headBefore) headBefore = op.e.seq;
 }
 const floors = (l) => l.filter((v) => /^\d+(\.\d+)*$/.test(v)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0] ?? null;
 const before = { keys: mine.length, classical: old.size, floor: floors(listOf(prefix + 'floor')), events: headBefore };
@@ -230,7 +246,7 @@ if (purges.length === 1 && purges[0].n !== before.classical) problems.push(`the 
 if (relayVerified !== true) problems.push("the relay's check of the audit chain fails");
 if (!here.ok) problems.push(`the audit chain doesn't verify here under this admin key, from event #${here.at}${here.at === 1 ? ': is it this Sphere\'s admin key?' : ''}`);
 if (floorNow !== '0.8.0') problems.push(`the floor is ${floorNow}, not 0.8.0`);
-if (lasting.length) problems.push(`still classical after ${waitS} s: ${lasting.join(', ')}`);
+if (lasting.length) problems.push(`still classical after ${waitS} s: ${lasting.map(named).join(', ')}`);
 const report = {
   snapshot: { file: path.basename(argv[0]), at: dump.at ?? null, prefix, keys: before.keys, notLoaded: skipped, expired: gone },
   before: { classical: before.classical, floor: before.floor, events: before.events },
@@ -242,7 +258,7 @@ const report = {
   left: { lasting, expiring, afterMs: after.ms, restCalls: after.calls },
   problems,
 };
-if (asJson) console.log(JSON.stringify(report, null, 2));
+if (asJson) console.log(JSON.stringify(report, null, 2).replace(UNSAFE_IN_JSON, escape));
 else {
   say(`The purge, rehearsed on a copy of ${report.snapshot.file}${dump.at ? ` (taken ${dump.at})` : ''}, prefix ${prefix}`);
   say(`  before    ${fmt(before.keys)} keys; ${fmt(before.classical)} messages sealed before v3; floor ${before.floor ?? 'none'}; ${fmt(before.events)} audit events${Object.keys(skipped).length ? `; not loaded (not the relay's): ${Object.entries(skipped).map(([t, n]) => `${n} ${t}`).join(', ')}` : ''}`);
@@ -251,7 +267,7 @@ else {
   say(`  floor     ${floorNow}`);
   say(`  chain     ${relayVerified === true ? 'verified by the relay' : "the relay's check fails"}; ${here.ok ? 'verified here under the admin key' : `doesn't verify here, from event #${here.at}`} (${fmt(events.length)} events, head #${report.chain.head?.seq} ${report.chain.head?.hash.slice(0, 12)}…)`);
   say(`  written   ${Object.entries(added).map(([t, n]) => `${t} ×${fmt(n)}`).join(', ') || 'nothing'}`);
-  say(`  left      ${lasting.length ? `still classical after ${waitS} s: ${lasting.join(', ')}` : `nothing classical${expiring.length ? `, but in ${expiring.length === 1 ? 'the snapshot' : `${expiring.length} snapshots`} a compaction replaced, set to go within 15 minutes` : ''}`} (${(after.ms / 1000).toFixed(1)} s, ${fmt(after.calls)} REST calls in all)`);
+  say(`  left      ${lasting.length ? `still classical after ${waitS} s: ${lasting.map(named).join(', ')}` : `nothing classical${expiring.length ? `, but in ${expiring.length === 1 ? 'the snapshot' : `${expiring.length} snapshots`} a compaction replaced, set to go within 15 minutes` : ''}`} (${(after.ms / 1000).toFixed(1)} s, ${fmt(after.calls)} REST calls in all)`);
   say();
   say(problems.length ? `Look at:\n${problems.map((p) => `  - ${p}`).join('\n')}` : 'All as it should be.');
   say('The copy was held in memory only, and is gone.');

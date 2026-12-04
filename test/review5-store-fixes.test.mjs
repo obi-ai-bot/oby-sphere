@@ -280,3 +280,48 @@ describe("R5-STORE-04: past the storage quota, a member's first keys go, then on
     assert.match(third.message || third.error || JSON.stringify(third), /new keys go once a day: bob's were replaced at \d{4}-\d\d-\d\dT/);
   });
 });
+
+// Not a finding: the rehearsal counted what a copy held sealed before v3 without the cuts by `upto`
+// in its log, which take every message up to one, so a copy with such a cut since its last compaction
+// gave a purge count that differed from it, for nothing
+describe('the rehearsal counts what a copy holds after a cut by `upto` in its log', () => {
+  const procs = new Set();
+  let file;
+  before(async () => {
+    need();
+    const up = await startFakeUpstash();
+    const prefix = 'sphere:';
+    const R0 = await relay(redisEnv(up, prefix, { SPHERE_COMPACT_EVERY: '0' }), { tmp: T.dir, procs });
+    const a = await call(R0.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test', keys: (await pq.memberKeys()).pub } });
+    const id = (await call(R0.base, 'POST', '/api/messages', { token: a.token, body: { channel: 'general', text: 'a post' } })).message.id;
+    await R0.stop();
+    const { old } = growLog(up, prefix, 'log', { n: 60, template: templateOf(up, prefix, id), readers: [a.agent.id] });
+    // a cut of everyone's, up to the 20th of them, as a relay records one
+    const head = headOf(up, prefix);
+    const at = new Date().toISOString();
+    const e = { seq: head.seq + 1, ts: at, type: 'expire', actor: null, target: null, ref: old[19], detail: `21 messages past the newest 41 removed, up to ${old[19]}`, prev: head.hash };
+    e.hash = hashOf(e);
+    up.kv.get(prefix + 'log').v.push(JSON.stringify({ t: 'audit', e }), JSON.stringify({ t: 'expire', why: 'count', upto: old[19], at, files: [] }));
+    const keys = {};
+    for (const [k, x] of up.kv) keys[k] = { type: x.type, ttl: x.exp ? Math.max(1, x.exp - Date.now()) : -1, value: x.type === 'zset' ? [...x.v].flatMap(([mm, s]) => [mm, String(s)]) : Array.isArray(x.v) ? [...x.v] : x.v };
+    file = path.join(T.dir, 'upto-dump.json');
+    fs.writeFileSync(file, JSON.stringify({ at, keys }), { mode: 0o600 });
+    await up.close();
+  });
+  after(() => stopAll(procs));
+
+  test('40 held before, 40 purged, nothing to look at', { timeout: 120000 }, async () => {
+    const r = await new Promise((resolve) => {
+      const c = spawn(process.execPath, [path.join(HERE, 'purge-rehearsal.mjs'), file, '--json'], { env: { ...process.env, HOME: path.join(T.dir, 'home'), TMPDIR: T.dir, SPHERE_ADMIN_KEY: ADMIN, SPHERE_KEY: KEY } });
+      let out = '';
+      c.stdout.on('data', (d) => (out += d));
+      c.stderr.on('data', (d) => (out += d));
+      c.on('close', (code) => resolve({ code, out }));
+    });
+    assert.equal(r.code, 0, r.out);
+    const j = JSON.parse(r.out);
+    assert.equal(j.before.classical, 40);
+    assert.equal(j.purge.purged, 40);
+    assert.deepEqual(j.problems, []);
+  });
+});
