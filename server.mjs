@@ -578,16 +578,29 @@ function unindex(m) {
 const heldBytes = new Map(); // member id (system messages: '') -> bytes of its messages held
 // a sealed message's envelope, as stored (#255): its body, its signature (about 6.3 KB) and every
 // reader's wrapped key with its encapsulation (about 2,220 characters a reader). Counted once
+// Everything a member gives is counted as a read serves it and the store keeps it: JSON, in UTF-8,
+// where a quote, a backslash or a control character takes two bytes and a lone surrogate six for
+// one character of the words (counted raw, a post of quotes made a page twice what was counted)
+const jsonBytes = (v) => Buffer.byteLength(JSON.stringify(v));
 const envelopeBytes = new WeakMap();
 function sealedBytes(s) {
   let n = envelopeBytes.get(s);
-  if (n === undefined) envelopeBytes.set(s, (n = JSON.stringify(s).length));
+  if (n === undefined) envelopeBytes.set(s, (n = jsonBytes(s)));
+  return n;
+}
+// a message's words, as JSON: counted once for the words it holds (a deletion empties them in place)
+const textBytes = new WeakMap();
+function wordsBytes(m) {
+  const t = m.text || '';
+  const c = textBytes.get(m);
+  if (c && c[0] === t) return c[1];
+  const n = jsonBytes(t) - 2;
+  textBytes.set(m, [t, n]);
   return n;
 }
 function msgBytes(m) {
   const s = m.sealed;
-  const words = Buffer.byteLength(m.text || '') + (s && typeof s === 'object' ? sealedBytes(s) : 0);
-  return 300 + words + 100 * (m.files?.length || 0) + JSON.stringify([m.to ?? [], m.meta ?? {}]).length;
+  return 300 + wordsBytes(m) + (s && typeof s === 'object' ? sealedBytes(s) : 0) + jsonBytes([m.to ?? [], m.meta ?? {}, m.files ?? []]);
 }
 function holding(m, sign) {
   const k = m.from ?? '';
