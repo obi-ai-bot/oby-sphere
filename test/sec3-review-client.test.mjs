@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { consoleAuth } from './console-auth-helpers.mjs';
-import { sealedSphere, envelope as sealedEnvelope, waitFor, freePort, stop, ROOT } from './sealing-hostile-helpers.mjs';
+import { sealedSphere, envelope3 as sealedEnvelope, waitFor, freePort, stop, ROOT } from './sealing-hostile-helpers.mjs';
 
 const b64 = (b) => Buffer.from(b).toString('base64url');
 // macOS: every file on the data volume has a second full path, under /System/Volumes/Data, which
@@ -151,11 +151,10 @@ describe("sec3 round 2, client fixes: on members' machines", () => {
     // carol's own sealed post, signed with her keys, for alice: it names bob's file, with a key of
     // hers that opens bytes of hers
     const hers = sealFile('CAROL-SWAP-R2');
-    const keys = s.keysOf('carol');
     const agents = (await s.call('GET', '/api/agents', { tok })).agents;
-    const readers = Object.fromEntries([ids.alice, ids.carol].map((id) => [id, agents.find((a) => a.id === id).keys.seal]));
+    const readers = Object.fromEntries([ids.alice, ids.carol].map((id) => [id, agents.find((a) => a.id === id).keys.kem]));
     const inner = { text: 'R2-RENAMED a note', files: [{ id: fid, name: 'plan-r2.txt', mime: 'text/plain', size: hers.bytes.length, ...hers.key }] };
-    const sealed = sealedEnvelope({ readers, inner, sign: { d: keys.sign.d, x: keys.sign.x }, m: { from: ids.carol, channel: 'general', to: [] }, v: 2 });
+    const sealed = await sealedEnvelope({ readers, inner, sig: await s.sigOf('carol'), m: { from: ids.carol, channel: 'general', to: [] } });
 
     // alice's console reads the channel, as her page does: bob's file opens under his message
     const ui = await consoleOf('alice');

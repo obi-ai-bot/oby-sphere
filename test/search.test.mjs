@@ -35,6 +35,7 @@ import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { World, freePort, sleep, until } from './browser-helpers.mjs';
+import * as pq from './pq-helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PAGE = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
@@ -165,40 +166,14 @@ describe('what a search matches (the page and rep.mjs, the same functions)', () 
   });
 });
 
-// ---------------------------------------------------------------- a sealed envelope, by hand (API.md), signed with the sender's keys.json
+// ---------------------------------------------------------------- a sealed envelope (v3), as a representative seals it (test/pq-helpers.mjs), signed with the sender's keys.json
 
-const b64 = (b) => Buffer.from(b).toString('base64url');
-function canonical(v) {
-  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
-  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
-  return JSON.stringify(v ?? null);
+async function seal({ keys, from, channel, to = [], readers, text }) {
+  const sig = await pq.sigKeys(pq.unb64(keys.sig.seed), pq.unb64(keys.sig.ec));
+  return pq.envelope3({ readers: Object.fromEntries(readers.map((r) => [r.id, r.kem])), inner: { text, files: [] }, sig, m: { from, channel, to, replyTo: null, cause: null, depth: 0 } });
 }
-function gcm(key, data) {
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const ct = Buffer.concat([c.update(data), c.final()]);
-  return { iv, ct, tag: c.getAuthTag() };
-}
-function seal({ keys, from, channel, to = [], readers, text }) {
-  const cek = crypto.randomBytes(32);
-  const body = gcm(cek, Buffer.from(JSON.stringify({ text, files: [] })));
-  const eph = crypto.generateKeyPairSync('x25519');
-  const epk = Buffer.from(eph.publicKey.export({ format: 'jwk' }).x, 'base64url');
-  const wrapped = {};
-  for (const r of readers) {
-    const pub = crypto.createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: r.keys.seal }, format: 'jwk' });
-    const kek = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({ privateKey: eph.privateKey, publicKey: pub }), Buffer.concat([epk, Buffer.from(r.keys.seal, 'base64url')]), 'obysphere/seal/v1', 32));
-    const w = gcm(kek, cek);
-    wrapped[r.id] = { iv: b64(w.iv), ct: b64(w.ct), tag: b64(w.tag) };
-  }
-  const sealed = { v: 2, epk: b64(epk), iv: b64(body.iv), ct: b64(body.ct), tag: b64(body.tag), to: wrapped, sig: '', nonce: b64(crypto.randomBytes(16)), sent: new Date().toISOString(), commit: b64(crypto.createHash('sha256').update('obysphere/commit/v2\0').update(cek).digest()), sig2: '' };
-  const fields = { from, channel, to: [...to].sort(), replyTo: null, cause: null, depth: 0, epk: sealed.epk, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, readers: Object.keys(wrapped).sort() };
-  const priv = crypto.createPrivateKey({ key: { kty: 'OKP', crv: 'Ed25519', d: keys.sign.d, x: keys.sign.x }, format: 'jwk' });
-  const sign = (signed) => b64(crypto.sign(null, crypto.createHash('sha256').update(canonical(signed)).digest(), priv));
-  sealed.sig = sign({ v: 1, ...fields });
-  sealed.sig2 = sign({ v: 2, ...fields, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit });
-  return sealed;
-}
+// a member's kem key, as it publishes it, from its keys.json
+const kemOf = async (keys) => pq.b64((await pq.kemKeys(pq.unb64(keys.kem.seed))).pub);
 
 // ---------------------------------------------------------------- the proxy: every request kept, and the relay's words altered on demand
 
@@ -360,7 +335,7 @@ describe("your Oby's index, in your console: a sealed Sphere with alice, bob and
     return j;
   };
   const post = (who, body) => relayCall('POST', '/api/messages', { tok: at[who].token, body }).then((j) => j.message);
-  const sealedPost = (who, { channel, readers, text }) => post(who, { channel, text: '', to: [], sealed: seal({ keys: at[who].keys, from: at[who].id, channel, readers: readers.map((n) => ({ id: at[n].id, keys: { seal: at[n].keys.seal.x } })), text }) });
+  const sealedPost = async (who, { channel, readers, text }) => post(who, { channel, text: '', to: [], sealed: await seal({ keys: at[who].keys, from: at[who].id, channel, readers: await Promise.all(readers.map(async (n) => ({ id: at[n].id, kem: await kemOf(at[n].keys) }))), text }) });
   const loadAgent = (name) => {
     const prof = JSON.parse(fs.readFileSync(path.join(world.home, name, 'profile.json'), 'utf8'));
     at[name] = { id: prof.agent.id, token: prof.token, keys: JSON.parse(fs.readFileSync(path.join(world.home, name, 'keys.json'), 'utf8')) };
@@ -431,9 +406,10 @@ describe("your Oby's index, in your console: a sealed Sphere with alice, bob and
     await many(150, (i) => sealedPost(i % 2 ? 'sam' : 'bob', { channel: 'general', readers: ['bob', 'sam', 'alice'], text: `Sealed filler ${i}.` }));
     id.lastFiller = (await relayCall('GET', '/api/messages?limit=1', { tok: at.bob.token })).messages[0].id;
 
-    // what a malicious relay says: one of bob's messages with a field its signature covers changed;
+    // what a malicious relay says: one of bob's messages with half its signature broken (the words
+    // still open: v3 binds the header to them, so a changed field would make them unreadable instead);
     // and #139's tombstone of a message (no words, no files, `deleted`)
-    proxy.rewrite.set(id.forged, (m) => ({ ...m, depth: 1 }));
+    proxy.rewrite.set(id.forged, (m) => ({ ...m, sealed: { ...m.sealed, sig: pq.breakHalf(m.sealed.sig, 'ecdsa') } }));
     proxy.rewrite.set(id.tombstone, tombstoneOf);
 
     // alice's console; a page loads (the history is read now), and its live stream stays open
