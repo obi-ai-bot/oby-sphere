@@ -1,8 +1,9 @@
 // Post-quantum sealing as #253 and #254 specify it (docs/POST-QUANTUM.md), written once here so the
 // tests can make what a v3 representative sends and check what a relay or a representative does
 // with it. Built only from Node's stable primitives: ML-KEM-1024 (crypto.encapsulate/decapsulate),
-// ECDH P-384, ML-DSA-87, ECDSA P-384, SHAKE256, SHA3-256, HKDF-SHA256, AES-256-GCM. Needs Node 24.22
-// or newer, or 26.10 or newer (#252); `pqReady()` says whether this one has them.
+// ECDH P-384, ML-DSA-87, ECDSA P-384, SHAKE256, SHA3-256, SHA-384, HKDF-SHA384, AES-256-GCM. Needs Node 24.22
+// or newer, or 26.10 or newer (#252); `pqReady()` says whether this one has them. Every hash v3
+// itself takes is SHA-384 (HKDF-SHA384, the commitment, the signed digest).
 //
 //   hybrid KEM  MLKEM1024-P384 (draft-irtf-cfrg-concrete-hybrid-kems, CG framework): a 32-byte seed,
 //               a 1,665-byte key, a 1,665-byte ciphertext, a 32-byte shared secret
@@ -157,19 +158,20 @@ const ungcm = (key, iv, ct, tag, aad) => {
   d.setAuthTag(tag);
   return Buffer.concat([d.update(ct), d.final()]);
 };
+// SHA-384 everywhere v3 hashes (docs/POST-QUANTUM.md): the KEK's HKDF, the commitment, the signed digest
+const sha384 = (...parts) => {
+  const h = crypto.createHash('sha384');
+  for (const p of parts) h.update(p);
+  return h.digest();
+};
 // the key one reader's copy of the content key is wrapped under: the hybrid's shared secret, bound
 // to the suite, that reader's key and that ciphertext
-const kek = (ss, readerKem, kemCt) =>
-  Buffer.from(crypto.hkdfSync('sha256', ss, crypto.createHash('sha256').update(readerKem).digest(), Buffer.concat([Buffer.from(`obysphere/seal/v3\0${SUITE}\0`), crypto.createHash('sha256').update(kemCt).digest()]), 32));
-export const cekCommit = (cek) => crypto.createHash('sha256').update('obysphere/commit/v3\0').update(cek).digest();
+export const kek = (ss, readerKem, kemCt) => Buffer.from(crypto.hkdfSync('sha384', ss, sha384(readerKem), Buffer.concat([Buffer.from(`obysphere/seal/v3\0${SUITE}\0`), sha384(kemCt)]), 32));
+export const cekCommit = (cek) => sha384('obysphere/commit/v3\0', cek);
 // the header: everything about the message but its words, as the body's associated data
 export const header = (m, s) => Buffer.from(canonical({ v: 3, suite: s.suite, from: m.from, channel: m.channel, to: [...(m.to || [])].sort(), replyTo: m.replyTo ?? null, cause: m.cause ?? null, depth: m.depth ?? 0, readers: Object.keys(s.to).sort(), nonce: s.nonce, sent: s.sent, commit: s.commit }));
 // what the composite signature covers: the header, every reader's ciphertext and wrapped key, the body
-export const sigDigest3 = (m, s) =>
-  crypto
-    .createHash('sha256')
-    .update(canonical({ h: header(m, s).toString('utf8'), to: s.to, iv: s.iv, ct: s.ct, tag: s.tag }))
-    .digest();
+export const sigDigest3 = (m, s) => sha384(canonical({ h: header(m, s).toString('utf8'), to: s.to, iv: s.iv, ct: s.ct, tag: s.tag }));
 export const SIG_CTX = Buffer.from('obysphere/envelope/v3');
 
 // readers: { agentId: its kem key (base64url) }; inner: { text, files, meta? }; sigKeys: the sender's

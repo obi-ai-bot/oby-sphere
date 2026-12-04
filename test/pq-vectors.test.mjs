@@ -65,6 +65,24 @@ test('a composite signature binds its context: an envelope signature is no other
   assert.equal(pq.compositeVerify(k.pub, Buffer.from('digest'), s, Buffer.from('obysphere/other/v1')), false);
 });
 
+test("envelope v3 hashes with SHA-384: the key-encryption key (HKDF-SHA384) and the 48-byte commitment match the vector", () => {
+  need();
+  const kek = pq.kek(hex(V.kem.shared_secret), hex(V.kem.encapsulation_key), hex(V.kem.ciphertext));
+  assert.equal(kek.toString('hex'), V.envelope.kek);
+  const commit = pq.cekCommit(hex(V.envelope.cek));
+  assert.equal(commit.length, 48);
+  assert.equal(commit.toString('hex'), V.envelope.commit);
+});
+
+test("a v3 envelope's signed digest is SHA-384", async () => {
+  need();
+  const a = await pq.memberKeys();
+  const m = { from: 'a_alice', channel: 'general', to: [], replyTo: null, cause: null, depth: 0 };
+  const s = await pq.envelope3({ readers: { a_alice: a.pub.kem }, inner: { text: 'digest', files: [] }, sig: a.sig, m });
+  assert.equal(pq.sigDigest3(m, s).length, 48);
+  assert.equal(pq.unb64(s.commit).length, 48);
+});
+
 test('an envelope v3 opens for each reader, and its sizes are what #255 budgets', async () => {
   need();
   const a = await pq.memberKeys();

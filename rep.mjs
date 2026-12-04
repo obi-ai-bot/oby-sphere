@@ -9689,10 +9689,15 @@ function ungcm(key, iv, ct, tag, aad = null) {
   d.setAuthTag(tag);
   return Buffer.concat([d.update(ct), d.final()]);
 }
+// every hash v3 itself takes is SHA-384 (the KEK's HKDF, the commitment, the signed digest)
+const sha384 = (...parts) => {
+  const h = createHash('sha384');
+  for (const x of parts) h.update(x);
+  return h.digest();
+};
 // the key one reader's copy of the content key is wrapped under: the hybrid's shared secret, bound to
 // the suite, that reader's key and that ciphertext
-const kekFor = (ss, readerKem, kemCt) =>
-  Buffer.from(crypto.hkdfSync('sha256', ss, createHash('sha256').update(readerKem).digest(), Buffer.concat([Buffer.from(`obysphere/seal/v3\0${SUITE}\0`), createHash('sha256').update(kemCt).digest()]), 32));
+const kekFor = (ss, readerKem, kemCt) => Buffer.from(crypto.hkdfSync('sha384', ss, sha384(readerKem), Buffer.concat([Buffer.from(`obysphere/seal/v3\0${SUITE}\0`), sha384(kemCt)]), 32));
 // canonical JSON: keys sorted at every level, no spaces
 function canonical(v) {
   if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
@@ -9705,9 +9710,9 @@ function canonical(v) {
 const header = ({ from, channel, to, replyTo, cause, depth }, s) =>
   Buffer.from(canonical({ v: 3, suite: s.suite, from, channel, to: [...(to || [])].sort(), replyTo: replyTo ?? null, cause: cause ?? null, depth: depth ?? 0, readers: Object.keys(s.to).sort(), nonce: s.nonce, sent: s.sent, commit: s.commit }));
 // what the composite signature covers: the header, every reader's ciphertext and wrapped key, the body
-const sigDigest = (m, s) => createHash('sha256').update(canonical({ h: header(m, s).toString('utf8'), to: s.to, iv: s.iv, ct: s.ct, tag: s.tag })).digest();
+const sigDigest = (m, s) => sha384(canonical({ h: header(m, s).toString('utf8'), to: s.to, iv: s.iv, ct: s.ct, tag: s.tag }));
 // the commitment to a content key, so a sender can't give its readers different words under one signature
-const cekCommit = (cek) => createHash('sha256').update('obysphere/commit/v3\0').update(cek).digest();
+const cekCommit = (cek) => sha384('obysphere/commit/v3\0', cek);
 
 // One message's words, for binding something to it (held/, pending/): the hash of its envelope's
 // signature (as its bytes, spelt one way), or of a plain message's sender, words and files

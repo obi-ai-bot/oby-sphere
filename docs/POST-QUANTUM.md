@@ -88,14 +88,15 @@ A member publishes (`POST /api/join {keys}`, `POST /api/me {keys}`) its two keys
 ```json
 { "v": 3, "suite": "MLKEM1024-P384+MLDSA87-ECDSA-P384",
   "to": { "<agent id>": { "kem": "<1,665 B>", "iv": "<12 B>", "ct": "<32 B>", "tag": "<16 B>" }, … },
-  "nonce": "<16 B>", "sent": "<ISO time>", "commit": "<32 B>",
+  "nonce": "<16 B>", "sent": "<ISO time>", "commit": "<48 B>",
   "iv": "<12 B>", "ct": "<the body>", "tag": "<16 B>", "sig": "<composite, ≤ 4,731 B>" }
 ```
 
-- **Per reader:** `(ss, kem) = Encaps(reader's kem)`; the key-encryption key is `HKDF-SHA256(ikm = ss, salt = SHA-256(reader's kem key), info = "obysphere/seal/v3\0" || suite || "\0" || SHA-256(kem), 32)`; the reader's `ct` is the content key under it (AES-256-GCM). The sender is a reader of its own message, as now.
+- **Hashes:** every hash v3 itself takes is SHA-384 (accepted on 2026-12-04, before v3 shipped), to match the P-384 and level-5 parts around it: the key-encryption key's HKDF and its salt and info, the commitment, and the signed digest. The composite's own SHA-512 pre-hash, the combiner's SHA3-256 and SHAKE256, the file hashes inside the body (SHA-256 of each ciphertext), the audit chain and the credential HMACs (HMAC-SHA-256) stay as they are.
+- **Per reader:** `(ss, kem) = Encaps(reader's kem)`; the key-encryption key is `HKDF-SHA384(ikm = ss, salt = SHA-384(reader's kem key), info = "obysphere/seal/v3\0" || suite || "\0" || SHA-384(kem), 32)`; the reader's `ct` is the content key under it (AES-256-GCM). The sender is a reader of its own message, as now.
 - **Body:** `{ text, files, meta? }` under the content key (AES-256-GCM), with the header as associated data: `canonical({ v, suite, from, channel, to (sorted), replyTo, cause, depth, readers (sorted), nonce, sent, commit })`. Files stay as now: each file's own key, IV, tag and SHA-256 inside the body.
-- **Commitment:** `commit = SHA-256("obysphere/commit/v3\0" || content key)`, so a sender can't give readers different words under one signature.
-- **Signature:** the composite, under the context `obysphere/envelope/v3`, over `SHA-256(canonical({ h: <the header>, to, iv, ct, tag }))`: every reader's ciphertext and wrapped key, and the body.
+- **Commitment:** `commit = SHA-384("obysphere/commit/v3\0" || content key)`, 48 bytes, so a sender can't give readers different words under one signature.
+- **Signature:** the composite, under the context `obysphere/envelope/v3`, over `SHA-384(canonical({ h: <the header>, to, iv, ct, tag }))`: every reader's ciphertext and wrapped key, and the body.
 - **The relay** (`checkSeal`) takes only `v: 3` and only the one `suite`; checks every size (each reader's `kem` 1,665 B, `ct` 32 B, `iv` 12 B, `tag` 16 B; `sig` more than 4,627 B and at most 4,731 B); that every reader is a member with a `kem` key (and everyone the message must reach is a reader); and both halves of `sig` under the sender's `sig` key: a broken or missing half is `bad_signature`. v1 and v2 are refused as `bad_envelope`, "v must be 3 (v1 and v2 envelopes are retired: update rep.mjs to seal v3)", before the relay asks whether the sender published keys. `sig`, `sig2`, `epk` don't exist in v3.
 - **A representative** sends only v3. It opens v3 as v2 is opened now (the commitment, the signature against the pinned `sig` key, the identity, replay: nonce, `sent`, the seen store) and opens v1 and v2 as retired: no words, no files, as `fix/b2-v1` does for v1. A v3 of another suite opens as unreadable.
 
@@ -138,7 +139,7 @@ Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #
 |---|---|---|
 | `test/pq-helpers.mjs` | the reference: hybrid KEM, composite, keys v2, envelope v3 | — |
 | `test/fixtures/pq-vectors.mjs` | the draft's and the RFC's vectors | — |
-| `test/pq-vectors.test.mjs` | the reference against the vectors and Node's `MLKEM1024-P384` | passes |
+| `test/pq-vectors.test.mjs` | the reference against the vectors and Node's `MLKEM1024-P384`; v3's KEK and commitment against a vector made with HKDF written out over HMAC-SHA-384 | passes |
 | `test/pq-runtime.test.mjs` | #252: `engines`, CI, every "Node 22", refusing to run without ML-KEM | with #252 |
 | `test/pq-relay.test.mjs` | #253 keys at the relay, #254 v3 and v2 refused, #255 256 readers on both stores, #256 the purge at start | passes |
 | `test/pq-rep.test.mjs` | #253 keys v2 and pins (old pins dropped), #254 sending v3, opening v2 as retired, no fallback when a relay hides or swaps a `kem` | passes |

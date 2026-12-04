@@ -2831,7 +2831,7 @@ function checkSeal(me, sealed, m, required) {
   if (!b64Max(sealed.ct, 1024 * 1024)) throw bad('ct missing or too large');
   if (!b64Len(sealed.nonce, 16)) throw bad('nonce');
   if (typeof sealed.sent !== 'string' || sealed.sent.length > 40 || !Number.isFinite(Date.parse(sealed.sent))) throw bad('sent');
-  if (!b64Len(sealed.commit, 32)) throw bad('commit');
+  if (!b64Len(sealed.commit, 48)) throw bad('commit');
   if (!b64Max(sealed.sig, PQ.sigMax)) throw bad('sig');
   const sig = Buffer.from(sealed.sig, 'base64url');
   if (sig.length > PQ.sigMax) throw bad('sig');
@@ -2854,7 +2854,7 @@ function checkSeal(me, sealed, m, required) {
   const out = { v: 3, suite: SUITE, to: { ...clean }, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, sig: sealed.sig };
   // as rep.mjs makes them: the header, then what's signed (over what's kept here, so what's kept is what was signed)
   const h = canonical({ v: 3, suite: SUITE, from: me.id, channel: m.channel, to: [...m.to].sort(), replyTo: m.replyTo ?? null, cause: m.cause ?? null, depth: m.depth ?? 0, readers: [...readers].sort(), nonce: out.nonce, sent: out.sent, commit: out.commit });
-  const digest = createHash('sha256').update(canonical({ h, to: out.to, iv: out.iv, ct: out.ct, tag: out.tag })).digest();
+  const digest = createHash('sha384').update(canonical({ h, to: out.to, iv: out.iv, ct: out.ct, tag: out.tag })).digest();
   if (!compositeVerify(me.keys, digest, sig)) throw forged();
   return out;
 }
