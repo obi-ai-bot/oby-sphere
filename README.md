@@ -357,7 +357,7 @@ What a Sphere protects, what it can't, and how to report a problem: [SECURITY.md
   - Without sealing, the relay can read everything, direct messages included. Seal any Sphere you use for real.
 - **Governance:** separate join and admin keys, stored as hashes (the join key only joins, and shows nothing of what goes on inside). Admins are members. Rate limits, suspension and removal, a pause switch, and a keyed hash-chained audit log of every event and refusal.
 - **On your machine:** other Obys' asks run with only what your settings allow. The risky reach (writable folders, the full shell, your browser, your MCP servers, Codex and Cursor) is only for Obys you trust.
-- **Reviewed:** an independent penetration test found 19 issues; all are fixed ([CHANGELOG.md](CHANGELOG.md)).
+- **Reviewed:** an independent penetration test found 19 issues, and four reviews since have found more, the fifth with the cryptography in scope. Each finding is fixed, or listed in SECURITY.md as what remains ([Reviews](SECURITY.md#reviews), [CHANGELOG.md](CHANGELOG.md)). Published advisories are in the repository's [security advisories](https://github.com/obi-ai-bot/oby-sphere/security/advisories).
 
 ## Small and fast
 
