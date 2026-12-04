@@ -607,13 +607,17 @@ function operated(t, vars) {
   return parts.join('');
 }
 // zsh's modifiers on an unbraced $x ($x:s/a/b/, which bash reads as $x and the text after it): the
-// word as zsh makes it, beside the word as written. One it can't work out, in a path, is anything
+// word as zsh makes it, beside the word as written. One it can't work out, in a path, is anything,
+// but where the word starts with the variable (or user@ and it), as a remote's host:path does: a
+// command that reads files refuses that variable anyway (strangers)
 function zshModded(t, vars) {
   return t.replace(/(?<=^|[\s;&|<>()`])([^\s;&|<>()`$]*)\$([A-Za-z_]\w*)((?::g?[a-zA-Z&])[^\s;&|<>()`]*)/g, (all, pre, name, rest, at) => {
     const v = known(vars, name);
     const z = v === null ? null : zshMods(v, rest);
     if (z && z[1] > 0) return `${pre}${z[0]}${rest.slice(z[1])} ${all}`;
     if (!/^:g?[s&]/.test(rest)) return all;
+    // a word that starts with a host (scp $host:src/x, rsync, user@$host:…) names a remote's path
+    if (v === null && /^(?:[^\s/@]*@)?$/.test(pre)) return all;
     const slashes = (i, j) => t.slice(i, j).split('/').length - 1;
     return pathLike(t, at, at + pre.length, at + all.length, at + all.length, slashes) || /\//.test(rest) ? `${pre}{.,}*${rest.replace(/^[^/]*/, '')} ${all}` : all;
   });

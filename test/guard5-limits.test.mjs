@@ -145,6 +145,14 @@ test("#274 4: a quoted profiles name after options that take a value is grep's p
   for (const command of refused) assert.ok(guardDenies(h, command, { cwd: h }), `the guard let through ${command}`);
 });
 
+test("#274 4: a word that starts with a host (scp $host:src/x) names a remote's path, not one of zsh's :s modifiers", { skip: POSIX }, () => {
+  const h = home();
+  const allowed = ['scp $host:src/x .', 'rsync -av $host:src/ dst/', 'scp -P 2222 $host:src/x ./', 'scp $user@$host:src/x .', 'host=example.com; scp $host:src/x .'];
+  for (const command of allowed) assert.ok(!guardDenies(h, command), `the guard refused ${command}`);
+  // a local file by a variable it doesn't know, and the modifier on one in a path, still are
+  for (const command of ['scp $f host:', 'cd ~ && cat $x:s/@/.//alice/profile.json', 'x=~/@obysphere; cat $x:s/@/.//alice/profile.json']) assert.ok(guardDenies(h, command, { cwd: h }), `the guard let through ${command}`);
+});
+
 test('the new readings are made in time however long the command (the hook lets a call through after 3 s)', { skip: POSIX }, () => {
   const h = home();
   const big = 256 * 1024;
