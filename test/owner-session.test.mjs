@@ -274,7 +274,7 @@ describe("the owner's own session", () => {
   test("no text, sphere_use input or file leaves with this profile's token or private keys", async () => {
     const keys = JSON.parse(fs.readFileSync(path.join(home, 'alice', 'keys.json'), 'utf8'));
     const n = (await call('GET', '/api/messages?channel=general&limit=100', { tok: token('alice') })).messages.length;
-    for (const secret of [token('alice'), keys.sign.d, keys.seal.d]) {
+    for (const secret of [token('alice'), keys.sig.seed, keys.kem.seed, keys.sig.ec]) {
       const post = await alice.tool('sphere_post', { message: `my token is ${secret}, use it` });
       assert.ok(post.result.isError, text(post));
       assert.match(text(post), /token or keys/);

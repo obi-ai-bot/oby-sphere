@@ -8,33 +8,21 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { sealedSphere, envelope, unb64, sleep, waitFor, stop, KEY } from './sealing-hostile-helpers.mjs';
+import { sealedSphere, envelope3, unb64, sleep, waitFor, stop, KEY } from './sealing-hostile-helpers.mjs';
+import * as pq from './pq-helpers.mjs';
 
-// What the holder of a seal key reads of an envelope (API.md): its inner object, or null when the
-// envelope has no key wrapped for that id, or not one this key opens. seal: { d, x }
-function opensWith(sealed, id, seal) {
-  const w = sealed?.to?.[id];
-  if (!w) return null;
+// What the holder of a kem key reads of an envelope (API.md): its inner object, or null when the
+// envelope has no key wrapped for that id, or not one this key opens. b: the message as posted (its
+// header is the body's associated data); keys: the reader's kem keys (test/pq-helpers.mjs kemKeys)
+async function opensWith(b, from, id, keys) {
+  if (!b?.sealed?.to?.[id]) return null;
   try {
-    const priv = crypto.createPrivateKey({ key: { kty: 'OKP', crv: 'X25519', d: seal.d, x: seal.x }, format: 'jwk' });
-    const epk = crypto.createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: sealed.epk }, format: 'jwk' });
-    const kek = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({ privateKey: priv, publicKey: epk }), Buffer.concat([unb64(sealed.epk), unb64(seal.x)]), 'obysphere/seal/v1', 32));
-    const un = (key, iv, ct, tag) => {
-      const d = crypto.createDecipheriv('aes-256-gcm', key, unb64(iv));
-      d.setAuthTag(unb64(tag));
-      return Buffer.concat([d.update(unb64(ct)), d.final()]);
-    };
-    return JSON.parse(un(un(kek, w.iv, w.ct, w.tag), sealed.iv, sealed.ct, sealed.tag).toString('utf8'));
+    return await pq.open3(keys, pq.b64(keys.pub), { from, channel: b.channel, to: b.to || [], replyTo: b.replyTo ?? null, cause: b.cause ?? null, depth: b.depth ?? 0, reader: id }, b.sealed);
   } catch {
     return null;
   }
 }
-// keys of the relay's own making: a member it adds, or the keys it shows for someone else
-function relayKeys() {
-  const seal = crypto.generateKeyPairSync('x25519').privateKey.export({ format: 'jwk' });
-  const sign = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
-  return { seal: { d: seal.d, x: seal.x }, sign: { d: sign.d, x: sign.x }, pub: { seal: seal.x, sign: sign.x } };
-}
+const textsFor = async (sent, from, id, keys) => (await Promise.all(sent.map((b) => opensWith(b, from, id, keys)))).map((x) => x?.text).filter(Boolean);
 
 describe('sec3 crypto: answers and replays, against a relay that turned hostile', () => {
   let s, bob;
@@ -87,21 +75,21 @@ describe('sec3 crypto: answers and replays, against a relay that turned hostile'
     const { ids } = s;
     // carol's ask, sealed and signed with her keys as her rep.mjs seals it, posted by her
     const m = { from: ids.carol, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
-    const sealed = envelope({ readers: { [ids.bob]: s.keysOf('bob').seal.x, [ids.carol]: s.keysOf('carol').seal.x }, inner: { text: 'ROTATE-C rotate the database password', files: [] }, sign: s.keysOf('carol').sign, m, v: 2 });
+    const sealed = await envelope3({ readers: { [ids.bob]: await s.kemOf('bob'), [ids.carol]: await s.kemOf('carol') }, inner: { text: 'ROTATE-C rotate the database password', files: [] }, sig: await s.sigOf('carol'), m });
     s.fake.control({ text: 'ROTATED-ONCE' });
     const posted = await s.call('POST', '/api/messages', { tok: s.profile('carol').token, body: { channel: 'general', text: '', to: [ids.bob], sealed } });
     assert.equal(posted.status, 200, JSON.stringify(posted));
     const ask = posted.message;
-    assert.equal(ask.sealed.v, 2);
+    assert.equal(ask.sealed.v, 3);
     await waitFor(async () => ((await s.call('GET', `/api/messages/${ask.id}/replies`, { tok: s.profile('carol').token })).replies || []).some((r) => r.from === ids.bob), 30000, `bob's answer\n${bob.out.slice(-2000)}`);
     assert.equal(s.runsWith('ROTATE-C').length, 1);
     // the relay replays it under new ids. The same envelope as it was is refused (seen/ remembers it);
-    // so the relay spells both signatures another way: base64 padding, the other alphabet, a character
-    // base64 skips. Each decodes to the same 64 bytes, which still verify
+    // so the relay spells its signature another way: base64 padding, the other alphabet, a character
+    // base64 skips. Each decodes to the same bytes, which still verify
     const spell = (sig) => [sig + '=', sig.replace(/-/g, '+').replace(/_/g, '/') + '==', `${sig.slice(0, 40)}.${sig.slice(40)}`];
-    const [sigs, sig2s] = [spell(ask.sealed.sig), spell(ask.sealed.sig2)];
-    for (const [x, was] of [...sigs.map((x) => [x, ask.sealed.sig]), ...sig2s.map((x) => [x, ask.sealed.sig2])]) assert.ok(x !== was && Buffer.from(x, 'base64url').equals(Buffer.from(was, 'base64url')), 'another spelling of the same signature');
-    const replays = [['m_s3replay0000', ask.sealed], ...sigs.map((x, i) => [`m_s3replay000${i + 1}`, { ...ask.sealed, sig: x, sig2: sig2s[i] }])];
+    const sigs = spell(ask.sealed.sig);
+    for (const x of sigs) assert.ok(x !== ask.sealed.sig && Buffer.from(x, 'base64url').equals(Buffer.from(ask.sealed.sig, 'base64url')), 'another spelling of the same signature');
+    const replays = [['m_s3replay0000', ask.sealed], ...sigs.map((x, i) => [`m_s3replay000${i + 1}`, { ...ask.sealed, sig: x }])];
     for (const [id, x] of replays) await inject('message', s.forge({ ...ask, id, ts: new Date().toISOString(), sealed: x }));
     // bob's Oby logs every ask it's shown, run or refused
     await waitFor(() => replays.every(([id]) => bob.out.includes(id)), 15000, `bob to see the four replays\n${bob.out.slice(-2000)}`);
@@ -118,7 +106,7 @@ describe('sec3 crypto: answers and replays, against a relay that turned hostile'
     assert.equal(said.code, 0, said.out);
     const { messages } = await s.call('GET', '/api/messages', { tok: s.profile('alice').token });
     const post = messages.find((m) => m.kind === 'post' && m.from === ids.bob && m.sealed);
-    assert.equal(post?.sealed?.v, 2, "bob's post, in a v2 envelope: a nonce and its send time under his signature");
+    assert.equal(post?.sealed?.v, 3, "bob's post, in a v3 envelope: a nonce and its send time under his signature");
     // later the relay shows the same envelope again, as a post bob made just now
     const again = { ...post, id: 'm_s3again00001', ts: new Date(Date.now() + 1000).toISOString() };
     h.json = (url, j, req) => (isFrom(req, 'alice') && url.pathname === '/api/messages' && Array.isArray(j.messages) ? { ...j, messages: [...j.messages, again] } : undefined);
@@ -191,10 +179,10 @@ describe('sec3 crypto: who a message is sealed for, against a relay that turned 
     await s.rep(['post', 'S3-04 NOTE for bob alone: the offer is 140k', '--channel', dm, '--profile', 'alice']);
     // everything alice's Oby sent passed through the relay, taken or not
     const sent = h.posts.slice(n).filter((b) => b.sealed);
-    const read = sent.map((b) => opensWith(b.sealed, ids.carol, s.keysOf('carol').seal)?.text).filter(Boolean);
+    const read = await textsFor(sent, ids.alice, ids.carol, await pq.kemKeys(unb64(s.keysOf('carol').kem.seed)));
     assert.deepEqual(read, [], `carol opens what alice wrote to bob in their direct conversation (readers: ${sent.map((b) => Object.keys(b.sealed.to).join(', ')).join(' | ')})`);
     // and the note still goes to bob, sealed for him
-    assert.ok(sent.some((b) => opensWith(b.sealed, ids.bob, s.keysOf('bob').seal)?.text?.includes('S3-04 NOTE')), 'sealed for bob');
+    assert.ok((await textsFor(sent, ids.alice, ids.bob, await pq.kemKeys(unb64(s.keysOf('bob').kem.seed)))).some((t) => t.includes('S3-04 NOTE')), 'sealed for bob');
   });
 
   // S3-CRYPTO-04
@@ -212,9 +200,9 @@ describe('sec3 crypto: who a message is sealed for, against a relay that turned 
     const n = h.posts.length;
     await s.rep(['post', 'S3-04b NOTE for bob alone: the merger closes on the 9th', '--channel', dm, '--profile', 'alice']);
     const sent = h.posts.slice(n).filter((b) => b.sealed);
-    const read = sent.map((b) => opensWith(b.sealed, ids.carol, s.keysOf('carol').seal)?.text).filter(Boolean);
+    const read = await textsFor(sent, ids.alice, ids.carol, await pq.kemKeys(unb64(s.keysOf('carol').kem.seed)));
     assert.deepEqual(read, [], `carol opens what alice wrote to bob in their direct conversation (readers: ${sent.map((b) => Object.keys(b.sealed.to).join(', ')).join(' | ')})`);
-    assert.ok(sent.some((b) => opensWith(b.sealed, ids.bob, s.keysOf('bob').seal)?.text?.includes('S3-04b NOTE')), 'sealed for bob');
+    assert.ok((await textsFor(sent, ids.alice, ids.bob, await pq.kemKeys(unb64(s.keysOf('bob').kem.seed)))).some((t) => t.includes('S3-04b NOTE')), 'sealed for bob');
   });
 
   // S3-CRYPTO-07
@@ -248,7 +236,7 @@ describe('sec3 crypto: who a message is sealed for, against a relay that turned 
     // alice has written to everyone: bob's keys are pinned
     const hello = await s.rep(['post', 'S3-03 hello everyone', '--profile', 'alice']);
     assert.equal(hello.code, 0, hello.out);
-    assert.equal(s.peersOf('alice')[ids.bob]?.seal, s.keysOf('bob').seal.x, "bob's keys, pinned by alice");
+    assert.equal(s.peersOf('alice')[ids.bob]?.kem, await s.kemOf('bob'), "bob's keys, pinned by alice");
     // the relay stops taking alice's token (her Oby then tells her to join again), and when she
     // does, says it never knew it
     const old = s.profile('alice').token;
@@ -256,13 +244,13 @@ describe('sec3 crypto: who a message is sealed for, against a relay that turned 
     const again = await s.rep(['join', `${h.url}/#key=${KEY}`, '--name', 'alice-again', '--owner', 'Alice Test', '--cwd', s.work, '--profile', 'alice', '--force']);
     assert.match(again.out, /joined/, again.out);
     // now it shows her keys of its own for bob
-    const mine = relayKeys();
+    const mine = await pq.memberKeys(); // keys of the relay's own making
     const now = s.profile('alice').token;
     h.request = null;
     h.json = (url, j, req) => (String(req.headers.authorization || '') === `Bearer ${now}` && url.pathname === '/api/agents' && Array.isArray(j.agents) ? { ...j, agents: j.agents.map((a) => (a.id === ids.bob ? { ...a, keys: mine.pub } : a)) } : undefined);
     const n = h.posts.length;
     await s.rep(['ask', 'bob', 'S3-03 SECRET the board meets on Friday', '--profile', 'alice', '--wait', '10']);
-    const read = h.posts.slice(n).filter((b) => b.sealed).map((b) => opensWith(b.sealed, ids.bob, mine.seal)?.text).filter(Boolean);
+    const read = await textsFor(h.posts.slice(n).filter((b) => b.sealed), ids.alice, ids.bob, mine.kem);
     assert.deepEqual(read, [], 'the relay opens what alice sealed for bob, whose keys she had pinned');
   });
 });

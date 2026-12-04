@@ -99,7 +99,7 @@ const KEY_MIN = 22; // characters in a join or admin key: about 128 bits when ra
 const ZERO = '0'.repeat(64);
 const CLAIM_MS = 15 * 60e3; // a claim holds this long (a representative gives up on an ask after 10 min)
 const STATUS_MS = 20 * 60e3; // "working" older than this is stale
-const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, polls: 1024, held: 3584, kept: 1024, connectionsPerIp: 64 };
+const LIMITS = { streamsPerAgent: 8, streamsPerIp: 32, viewerStreams: 256, streamOpensPerMin: Number(process.env.SPHERE_STREAM_OPENS_PER_MIN) || 30, bufferedBytes: 1 << 20, heldBytes: 4 << 20, authFailsPerMin: 30, authAuditsPerMin: 30, readsPerMin: 600, readsPerMinPerIp: 3000, readsInFlight: 8, stallMs: 20000, repliesPerAsk: 10, pollsPerReader: 16, polls: 1024, held: 3584, kept: 1024, connectionsPerIp: 64 };
 // held: streams and waiting long-polls together, at most, of the 4,096 connections the relay takes
 // (maxConnections), so the rest are always there for everything else, an admin's calls included.
 // polls: long-polls waiting, all readers together. kept: of `held`, one for each member that may
@@ -572,9 +572,17 @@ function unindex(m) {
 // held (heldBytes): a member's share is policy.maxAgentBytes (apart from its files), past which a
 // cut takes its own oldest (see cutOps).
 const heldBytes = new Map(); // member id (system messages: '') -> bytes of its messages held
+// a sealed message's envelope, as stored (#255): its body, its signature (about 6.3 KB) and every
+// reader's wrapped key with its encapsulation (about 2,220 characters a reader). Counted once
+const envelopeBytes = new WeakMap();
+function sealedBytes(s) {
+  let n = envelopeBytes.get(s);
+  if (n === undefined) envelopeBytes.set(s, (n = JSON.stringify(s).length));
+  return n;
+}
 function msgBytes(m) {
   const s = m.sealed;
-  const words = Buffer.byteLength(m.text || '') + (s ? String(s.ct || '').length + 120 * Object.keys(s.to || {}).length : 0);
+  const words = Buffer.byteLength(m.text || '') + (s && typeof s === 'object' ? sealedBytes(s) : 0);
   return 300 + words + 100 * (m.files?.length || 0) + JSON.stringify([m.to ?? [], m.meta ?? {}]).length;
 }
 function holding(m, sign) {
@@ -806,14 +814,18 @@ function keyedFields(f) {
   return out;
 }
 // At start, until the chain holds a `wrap` event (init calls it until it does): the bare hashes of
-// members and invites keyed, WRAP_BATCH records a commit (one Redis request each), then the Sphere's
-// own record and that event. Two instances starting at once append at the same position: one wins,
-// and the other, reading the log again, keys only what's still bare, or finds the event. The Sphere's
-// record goes last, so a start cut short (on the file store, which saves as each operation applies,
-// even part way through a commit) leaves its join key bare, and the next start keys what's still bare.
-// A Sphere's record holding a keyed hash already was wrapped: only the event is missing (a crash
-// before it was written, or someone took it out, which breaks the chain), and nothing bare is keyed then
-const WRAP_BATCH = 200; // a member's record is 2 KB at most: 400 KB a request, under Upstash's 1 MB on its free plan
+// members and invites keyed, WRAP_BATCH records or WRAP_BYTES a commit (one Redis request each),
+// whichever comes first, then the Sphere's own record and that event. Two instances starting at once
+// append at the same position: one wins, and the other, reading the log again, keys only what's still
+// bare, or finds the event. The Sphere's record goes last, so a start cut short (on the file store,
+// which saves as each operation applies, even part way through a commit) leaves its join key bare, and
+// the next start keys what's still bare. A Sphere's record holding a keyed hash already was wrapped:
+// only the event is missing (a crash before it was written, or someone took it out, which breaks the
+// chain), and nothing bare is keyed then.
+// A member's record is about 9 KB with keys v2 and a full profile (one written before 0.7, which is what
+// a wrap keys, about 2 KB at most): a commit stays under Upstash's 1 MB a request on its free plan
+const WRAP_BATCH = 200;
+const WRAP_BYTES = 400 * 1024;
 function wrapCredentials(b) {
   if (S.wrapped) return;
   const s = S.sphere;
@@ -821,9 +833,15 @@ function wrapCredentials(b) {
   if (!done) {
     const agents = Object.values(S.agents).filter((a) => bareHash(a.tokenHash));
     const invites = Object.values(S.invites).filter((i) => bareHash(i.secretHash));
-    for (const a of agents.slice(0, WRAP_BATCH)) b.push({ t: 'agent', a: { ...a, tokenHash: wrapHash(a.tokenHash) } });
-    for (const i of invites.slice(0, Math.max(0, WRAP_BATCH - agents.length))) b.push({ t: 'invite', i: { ...i, secretHash: wrapHash(i.secretHash) } });
-    if (agents.length + invites.length > WRAP_BATCH) return; // the next commit goes on
+    const todo = [...agents.map((a) => () => ({ t: 'agent', a: { ...a, tokenHash: wrapHash(a.tokenHash) } })), ...invites.map((i) => () => ({ t: 'invite', i: { ...i, secretHash: wrapHash(i.secretHash) } }))];
+    let n = 0;
+    for (let bytes = 0; n < todo.length && n < WRAP_BATCH; n++) {
+      const op = todo[n]();
+      bytes += JSON.stringify(op).length;
+      if (n && bytes > WRAP_BYTES) break;
+      b.push(op);
+    }
+    if (n < todo.length) return; // the next commit goes on
     const w = (h) => (bareHash(h) ? wrapHash(h) : h);
     b.push({ t: 'wrap', sphere: { keyHash: w(s.keyHash), ...(s.envKeyHash ? { envKeyHash: w(s.envKeyHash) } : {}), ...(s.envKeyHashes ? { envKeyHashes: s.envKeyHashes.map(w) } : {}), ...(s.retiredKeyHashes ? { retiredKeyHashes: s.retiredKeyHashes.map(w) } : {}) } });
   }
@@ -846,15 +864,18 @@ function wrapCredentials(b) {
 // at its first start, before it writes anything else; nothing lowers a floor. Relays of 0.6.1 and
 // before don't read it: nothing in the store stops them, so an older deployment on the same store is
 // removed or kept from running (docs/DEPLOY.md, "Older relays on the same store").
-//   fs     <data>/floor.json, {"floor": "0.7.0"}: a file no older relay reads, rewrites or removes
+//   fs     <data>/floor.json, {"floor": "0.8.0"}: a file no older relay reads, rewrites or removes
 //   redis  <prefix>floor, a list of the floors relays raised it to: the floor is the highest, so a
 //          raise is one RPUSH that can't lower it
 // 0.7.0: credential hashes are keyed (see "credentials"); a relay before it compares a bare SHA-256
-// with them, refuses every member, and writes hashes this one refuses
-const STORE_FLOOR = '0.7.0';
+// with them, refuses every member, and writes hashes this one refuses.
+// 0.8.0: members' keys v2 and envelope v3 (#253, #254), which a relay of 0.7 takes for no keys and
+// refuses, and the purge of what was sealed before v3 (#256), which a relay of 0.7 would undo by
+// taking v2 envelopes again
+const STORE_FLOOR = '0.8.0';
 // this relay's version, for the floor: its API's (VERSION, major.minor), or STORE_FLOOR when a
-// release between two of those raised the floor
-const RELAY_VERSION = [VERSION.slice(VERSION.indexOf('/') + 1), STORE_FLOOR].reduce((a, b) => (versionCmp(a, b) < 0 ? b : a));
+// release between two of those raised the floor (or it's the same version, spelt in full)
+const RELAY_VERSION = [VERSION.slice(VERSION.indexOf('/') + 1), STORE_FLOOR].reduce((a, b) => (versionCmp(a, b) <= 0 ? b : a));
 const VERSION_RE = /^\d{1,3}(?:\.\d{1,3}){0,3}$/;
 function versionCmp(a, b) {
   const x = a.split('.').map(Number);
@@ -995,7 +1016,8 @@ function fsStore() {
         return appendLog({ f: op.f });
       case 'delete': // deleting messages: the words leave the disk within seconds, its files at once
         appendLog({ d: op.id, at: op.at, by: op.by, files: op.files || [], ...(op.channel ? { channel: true } : {}) });
-        compactSoon();
+        if (op.purge) cutDue = true; // purging at start: the log is rewritten once, at the commit's end
+        else compactSoon();
         return removeFiles(op.files);
       case 'expire': // a cut: the messages and files it removed leave the disk at once, the messages
         // with one rewrite at the end of its commit (a fair cut is one operation for each member it takes from)
@@ -1721,9 +1743,12 @@ function redisStore() {
       seq = Array.isArray(r) ? r[1] : undefined;
     }
     if (!(n >= 0)) return false;
-    // it appended at the position this instance had read up to, so the log is what this instance
-    // holds now, and the counter its write left is the one to compare with; news is likely soon
-    if (seq !== undefined && seq !== null) knownSeq = String(seq);
+    // it appended at the position this instance had read up to, so the log's entries are what this
+    // instance holds now, and the counter its write left is the one to compare with; news is likely
+    // soon. Unless something else moved the counter since this instance read it (one write moves it
+    // by one): a compaction elsewhere moves the base, not the position, and the next look reads the
+    // log whole, so this instance counts what the store holds after it (notePointer)
+    if (seq !== undefined && seq !== null) knownSeq = knownSeq !== null && Number(seq) === Number(knownSeq) + 1 ? String(seq) : null;
     if (!b.ops.every(refusal)) quietSince = Date.now();
     for (const [p, e] of over) sized(p, e.length);
     for (let i = 0; i < b.ops.length; i++) {
@@ -2417,10 +2442,9 @@ async function reconcileAll() {
   for (const id of Object.keys(S.agents)) await reconcile(id);
 }
 
-// a reader that doesn't read (more than ~1 MB waiting) is dropped, not buffered without end. A
-// message too large to send whole without dropping readers (past half that) goes as a stub, which
-// the reader fetches whole (GET /api/messages/:id); the limits on messages keep one from being that
-// large, so this is a last guard
+// A message too large to send whole without dropping readers (past half of LIMITS.bufferedBytes)
+// goes as a stub, which the reader fetches whole (GET /api/messages/:id); the limits on messages keep
+// one from being that large, so this is a last guard
 function broadcast(event, data, who = ALL) {
   let line = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   if (line.length > LIMITS.bufferedBytes / 2 && event === 'message') {
@@ -2428,18 +2452,57 @@ function broadcast(event, data, who = ALL) {
     for (const k of TOMBSTONE_KEYS) if (data[k] !== undefined) stub[k] = data[k];
     line = `event: ${event}\ndata: ${JSON.stringify(stub)}\n\n`;
   }
-  for (const st of streams) {
-    if (st.res.writableEnded || !who(st)) continue;
-    st.res.write(line);
-    if (st.res.writableLength > LIMITS.bufferedBytes) {
-      streams.delete(st);
-      st.res.destroy();
-    }
-  }
+  for (const st of streams) if (!st.res.writableEnded && who(st)) streamWrite(st, line);
 }
 
-function endStream(st) {
+// One stream's events, in order (#255). An instance on Redis sends a catch-up's events at once, as it
+// applies them (up to 200 log entries a read, a member's record about 9 KB with keys v2): more than a
+// stream may have waiting. Past a quarter of LIMITS.bufferedBytes waiting, a stream holds what comes
+// next (st.held) and writes it as its reader takes the rest ('drain'), so that stream waits, not the
+// relay or the others. A reader that takes nothing for LIMITS.stallMs, or falls LIMITS.heldBytes
+// behind, is dropped, not buffered without end; and one with more than LIMITS.bufferedBytes waiting
+// still is, as before
+function streamWrite(st, line) {
+  if (st.held) {
+    st.held.push(line);
+    st.heldBytes += line.length;
+    if (st.heldBytes > LIMITS.heldBytes) dropStream(st);
+    return;
+  }
+  st.res.write(line);
+  if (st.res.writableLength > LIMITS.bufferedBytes) return dropStream(st);
+  if (st.res.writableLength > LIMITS.bufferedBytes / 4) {
+    st.held = [];
+    st.heldBytes = 0;
+    waitDrain(st);
+  }
+}
+function waitDrain(st) {
+  clearTimeout(st.stall);
+  st.stall = setTimeout(() => dropStream(st), LIMITS.stallMs).unref();
+  st.res.once('drain', () => {
+    if (!streams.has(st) || st.res.writableEnded) return clearTimeout(st.stall);
+    while (st.held.length && st.res.writableLength <= LIMITS.bufferedBytes / 4) {
+      const line = st.held.shift();
+      st.heldBytes -= line.length;
+      st.res.write(line);
+    }
+    if (st.held.length) return waitDrain(st);
+    clearTimeout(st.stall);
+    st.held = null;
+  });
+}
+function dropStream(st) {
+  clearTimeout(st.stall);
   streams.delete(st);
+  st.res.destroy();
+}
+
+// ended on purpose: what it holds goes first
+function endStream(st) {
+  clearTimeout(st.stall);
+  streams.delete(st);
+  for (const line of st.held || []) st.res.write(line);
   st.res.end();
 }
 
@@ -2454,7 +2517,7 @@ function involved(m, id) {
 
 setInterval(() => {
   const line = `: ping ${Date.now()}\n\n`;
-  for (const st of streams) if (!st.res.writableEnded) st.res.write(line);
+  for (const st of streams) if (!st.res.writableEnded) streamWrite(st, line);
 }, 20000).unref();
 
 // claims, and failed-key records, don't outlive their use
@@ -2677,36 +2740,70 @@ function canonical(v) {
   if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
   return JSON.stringify(v ?? null);
 }
-// members' sign keys, as checking a seal needs them: kept while in use, at most 4,096 (the oldest
-// kept goes first), so keys a member publishes and drops don't pile up
+// ---- the one suite (docs/POST-QUANTUM.md): MLKEM1024-P384 to seal to each reader, the composite
+// id-MLDSA87-ECDSA-P384-SHA512 (RFC 10073) to sign. The relay never encapsulates or signs: it checks
+// members' keys parse, and both halves of every envelope's signature
+const SUITE = 'MLKEM1024-P384+MLDSA87-ECDSA-P384';
+const PQ = { kem: 1665, kemCt: 1665, mlkem: 1568, sig: 2689, mldsa: 2592, mldsaSig: 4627, sigMax: 4731 };
+const SIG_PREFIX = Buffer.from('CompositeAlgorithmSignatures2025', 'ascii');
+const SIG_LABEL = Buffer.from('COMPSIG-MLDSA87-ECDSA-P384-SHA512', 'ascii');
+const SIG_CTX = Buffer.from('obysphere/envelope/v3', 'ascii');
+// an uncompressed P-384 point (97 bytes), on the curve, as a key; throws when it isn't one
+const p384Point = (b) => {
+  if (b.length !== 97 || b[0] !== 4) throw new Error('not an uncompressed P-384 point');
+  return crypto.createPublicKey({ key: b, format: 'raw-public', asymmetricKeyType: 'ec', namedCurve: 'P-384' });
+};
+// a composite sig key's halves, as Node takes them (a point not on the curve throws)
+function sigHalves(sig) {
+  const s = Buffer.from(sig, 'base64url');
+  return { ml: crypto.createPublicKey({ key: s.subarray(0, PQ.mldsa), format: 'raw-public', asymmetricKeyType: 'ml-dsa-87' }), ec: p384Point(s.subarray(PQ.mldsa)) };
+}
+// members' sig keys, as checking a seal needs them: kept while in use (by the key's hash), at most
+// 4,096 (the oldest kept goes first), so keys a member publishes and drops don't pile up
 const signKeys = new Map();
-function edKey(x) {
-  let k = signKeys.get(x);
+function sigKey(sig) {
+  const id = createHash('sha256').update(sig).digest('hex');
+  let k = signKeys.get(id);
   if (!k) {
-    k = crypto.createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x }, format: 'jwk' });
+    k = sigHalves(sig);
     if (signKeys.size >= 4096) signKeys.delete(signKeys.keys().next().value);
-    signKeys.set(x, k);
+    signKeys.set(id, k);
   }
   return k;
 }
+// true only when both halves of the composite signature `s` check under the member's keys
+function compositeVerify(keys, digest, s) {
+  try {
+    if (s.length <= PQ.mldsaSig || s.length > PQ.sigMax) return false;
+    const k = sigKey(keys.sig);
+    const mp = Buffer.concat([SIG_PREFIX, SIG_LABEL, Buffer.from([SIG_CTX.length]), SIG_CTX, createHash('sha512').update(digest).digest()]);
+    return crypto.verify(null, mp, { key: k.ml, context: SIG_LABEL }, s.subarray(0, PQ.mldsaSig)) && crypto.verify('sha384', mp, { key: k.ec, dsaEncoding: 'der' }, s.subarray(PQ.mldsaSig));
+  } catch {
+    return false;
+  }
+}
 
-// Checks a sealed envelope's shape and sizes, that its readers exist (and include
-// everyone the message must reach), and its signature by the sender's sign key. v2 only: v1's
-// fields and signature (`sig`), and the sender's nonce, send time and commitment to the content
-// key, under a second signature (`sig2`). A v1 envelope (no nonce, no time) is refused: no
-// representative sends one any more, or opens one.
+// Checks a sealed envelope's shape and sizes, that its readers are members with post-quantum keys
+// (and include everyone the message must reach), and both halves of its composite signature by the
+// sender's sig key, over the header (who, where, to whom, in reply to what, its readers, the
+// sender's nonce, send time and commitment to the content key), every reader's ciphertext and
+// wrapped key, and the body. v3 and its one suite only: v1 and v2 (X25519, Ed25519) are refused
+// before anything else, as retired.
 function checkSeal(me, sealed, m, required) {
   const bad = (why) => err(400, 'bad_envelope', `That sealed message is malformed: ${why}.`);
-  if (!sealed || typeof sealed !== 'object' || sealed.v !== 2) throw bad('v must be 2 (v1 envelopes are retired: update rep.mjs)');
-  if (!me.keys?.sign) throw err(400, 'bad_envelope', 'Publish your keys first (POST /api/me {keys}): update rep.mjs.');
-  if (!b64Len(sealed.epk, 32)) throw bad('epk');
+  const forged = () => err(400, 'bad_signature', "That sealed message's signature doesn't match its sender's key: it was changed or forged.");
+  if (!sealed || typeof sealed !== 'object' || sealed.v !== 3) throw bad('v must be 3 (v1 and v2 envelopes are retired: update rep.mjs to seal v3)');
+  if (sealed.suite !== SUITE) throw bad(`suite must be ${SUITE}`);
+  if (!me.keys?.kem || !me.keys?.sig) throw err(400, 'bad_envelope', 'Publish your post-quantum keys first (POST /api/me {keys}): update rep.mjs.');
   if (!b64Len(sealed.iv, 12) || !b64Len(sealed.tag, 16)) throw bad('iv or tag');
   if (!b64Max(sealed.ct, 1024 * 1024)) throw bad('ct missing or too large');
-  if (!b64Len(sealed.sig, 64)) throw bad('sig');
   if (!b64Len(sealed.nonce, 16)) throw bad('nonce');
   if (typeof sealed.sent !== 'string' || sealed.sent.length > 40 || !Number.isFinite(Date.parse(sealed.sent))) throw bad('sent');
   if (!b64Len(sealed.commit, 32)) throw bad('commit');
-  if (!b64Len(sealed.sig2, 64)) throw bad('sig2');
+  if (!b64Max(sealed.sig, PQ.sigMax)) throw bad('sig');
+  const sig = Buffer.from(sealed.sig, 'base64url');
+  if (sig.length > PQ.sigMax) throw bad('sig');
+  if (sig.length <= PQ.mldsaSig) throw forged(); // a half missing
   const to = sealed.to;
   if (!to || typeof to !== 'object' || Array.isArray(to)) throw bad('to');
   const readers = Object.keys(to);
@@ -2716,35 +2813,18 @@ function checkSeal(me, sealed, m, required) {
     if (!AGENT_ID.test(id) || !Object.hasOwn(S.agents, id)) throw bad(`no agent ${id.slice(0, 40)}`);
     const a = S.agents[id];
     if (a.removed) throw bad(`no agent ${id}`);
-    if (!a.keys?.seal) throw bad(`${a.name} has no published keys`);
+    if (!a.keys?.kem) throw bad(`${a.name} has no post-quantum keys published`);
     const w = to[id];
-    if (!w || !b64Len(w.iv, 12) || !b64Len(w.ct, 32) || !b64Len(w.tag, 16)) throw bad(`wrapped key for ${a.name}`);
-    clean[id] = { iv: w.iv, ct: w.ct, tag: w.tag };
+    if (!w || !b64Len(w.kem, PQ.kemCt) || !b64Len(w.iv, 12) || !b64Len(w.ct, 32) || !b64Len(w.tag, 16)) throw bad(`wrapped key for ${a.name} (kem ${PQ.kemCt} bytes, iv 12, ct 32, tag 16)`);
+    clean[id] = { kem: w.kem, iv: w.iv, ct: w.ct, tag: w.tag };
   }
   for (const id of required) if (id && !clean[id]) throw bad(`${S.agents[id]?.name ?? id} must be a reader`);
-  const fields = {
-    from: me.id,
-    channel: m.channel,
-    to: [...m.to].sort(),
-    replyTo: m.replyTo ?? null,
-    cause: m.cause ?? null,
-    depth: m.depth,
-    epk: sealed.epk,
-    iv: sealed.iv,
-    ct: sealed.ct,
-    tag: sealed.tag,
-    readers: [...readers].sort(),
-  };
-  const signs = (v, sig) => {
-    const signed = v === 2 ? { v, ...fields, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit } : { v, ...fields };
-    try {
-      return crypto.verify(null, createHash('sha256').update(canonical(signed)).digest(), edKey(me.keys.sign), Buffer.from(sig, 'base64url'));
-    } catch {
-      return false;
-    }
-  };
-  if (!signs(1, sealed.sig) || !signs(2, sealed.sig2)) throw err(400, 'bad_signature', "That sealed message's signature doesn't match its sender's key: it was changed or forged.");
-  return { v: 2, epk: sealed.epk, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, to: { ...clean }, sig: sealed.sig, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit, sig2: sealed.sig2 };
+  const out = { v: 3, suite: SUITE, to: { ...clean }, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, sig: sealed.sig };
+  // as rep.mjs makes them: the header, then what's signed (over what's kept here, so what's kept is what was signed)
+  const h = canonical({ v: 3, suite: SUITE, from: me.id, channel: m.channel, to: [...m.to].sort(), replyTo: m.replyTo ?? null, cause: m.cause ?? null, depth: m.depth ?? 0, readers: [...readers].sort(), nonce: out.nonce, sent: out.sent, commit: out.commit });
+  const digest = createHash('sha256').update(canonical({ h, to: out.to, iv: out.iv, ct: out.ct, tag: out.tag })).digest();
+  if (!compositeVerify(me.keys, digest, sig)) throw forged();
+  return out;
 }
 
 // ================================================================ messages
@@ -3047,6 +3127,45 @@ function deleteChannelOps(b, me, who, ch, max = CHANNEL_DELETE_BATCH, before = 0
   const people = ch.members.filter((id) => S.agents[id] && !S.agents[id].removed).length;
   b.audit('channel', { actor: who.id, detail: `#${ch.name} deleted (${ch.kind}, ${people} member${people === 1 ? '' : 's'}): ${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} in it ${n === 1 ? 'is a tombstone' : 'are tombstones'} now${ch.kind === 'private' ? ', and its name comes back only as a private channel' : ''}${who.by}` });
   return { n: batch.length, gone: true };
+}
+
+// ===== purging what was sealed classically (#256)
+//
+// A relay of this version takes no classical envelope (v1, v2: X25519 and Ed25519), and at its start
+// purges any it still holds from before the cut, as deletions: each message becomes its tombstone
+// (where, when and its place in a thread stay; its envelope and files go, from memory and from
+// storage, as for a member's own deletion), with a `delete` event carrying the hash of the message
+// as stored, as that deletion's does: the chain verifies for a message as it was posted, and doesn't
+// for one changed in the store since. One `purge` event says how many. The file store's log is
+// rewritten at the end of each commit, so no byte of a purged envelope is left in it; on Redis each
+// entry is overwritten by position, and a copy folded into a snapshot leaves at the compaction the
+// deletion brings forward. A later start finds nothing, and audits nothing. No endpoint, no admin step.
+const PURGE_BATCH = 200;
+const classical = (m) => !!m.sealed && !m.deleted && !(m.sealed.v === 3 && m.sealed.suite === SUITE);
+async function purgeClassical() {
+  let n = 0;
+  for (;;) {
+    const b = await store.commit((b) => {
+      const at = now();
+      indexChain();
+      for (const m of messages.filter(classical).slice(0, PURGE_BATCH)) {
+        const files = Object.values(S.files).filter((f) => !f.deleted && f.messageId === m.id).map((f) => f.id);
+        // the message as stored, as a member's own deletion says it: one changed in the store since
+        // its event (relabelled v2 by someone without the admin key) leaves a chain that doesn't
+        // verify, rather than one that hides the change. A message with no event of its own (from
+        // before the audit chain) has nothing to answer for
+        const own = chain.events.get(m.id);
+        if (own) b.audit('delete', { actor: null, target: m.from ?? null, ref: m.id, content: contentHash(m), detail: `purged: a message sealed before v3 · #${m.channel}${files.length ? ` · ${files.length} file${files.length > 1 ? 's' : ''}` : ''}` });
+        b.push({ t: 'delete', id: m.id, by: null, at, files, purge: true });
+      }
+    });
+    const done = b.ops.filter((o) => o.t === 'delete').length;
+    n += done;
+    if (done < PURGE_BATCH) break;
+  }
+  if (!n) return 0;
+  await store.commit((b) => b.audit('purge', { actor: 'operator', detail: `${n} message${n > 1 ? 's' : ''} sealed before v3 (X25519, Ed25519) purged at start: tombstones now, their envelopes and files gone` }));
+  return n;
 }
 
 // ===== keeping messages for a set time (#139)
@@ -3880,7 +3999,8 @@ async function route(req, res, url) {
       lastSeen: now(),
       tokenHash: credHash(tok),
     };
-    const keys = cleanKeys(body.keys);
+    const keys = body.keys === undefined || body.keys === null ? null : cleanKeys(body.keys);
+    if (body.keys !== undefined && body.keys !== null && !keys) throw err(400, 'bad_request', KEYS_RULE);
     if (keys) agent.keys = keys;
     if (body.bot === true) agent.bot = true; // an Oby with no person behind it
     await store.commit((b) => {
@@ -4127,7 +4247,7 @@ async function route(req, res, url) {
       // a serverless function has a time limit: end cleanly before it, the client reconnects
       const t = setTimeout(() => {
         st.planned = true;
-        res.end();
+        endStream(st);
       }, CFG.streamMaxMs);
       res.on('close', () => clearTimeout(t));
     }
@@ -4664,7 +4784,7 @@ async function route(req, res, url) {
     if (!(await store.rate('me', me.id, S.policy.rate.mePerMin))) throw err(429, 'rate_limited', 'Too many profile changes. Try again in a moment.');
     const body = await readJson(req, 16 * 1024);
     const keys = body.keys !== undefined ? cleanKeys(body.keys) : undefined;
-    if (body.keys !== undefined && !keys) throw err(400, 'bad_request', 'keys are {seal, sign}: raw 32-byte public keys, base64url.');
+    if (body.keys !== undefined && !keys) throw err(400, 'bad_request', KEYS_RULE);
     // who an agent represents, and what it says it knows, are fixed at join
     const cur = S.agents[me.id];
     if (body.owner !== undefined && cleanLine(body.owner, 60) !== cur.owner) throw err(400, 'bad_request', 'owner is set at join and does not change: join again under a new handle.');
@@ -4694,7 +4814,7 @@ async function route(req, res, url) {
       // past the Sphere's storage quota, a profile change is refused (on Redis each is the whole record
       // again, up to 16 KB); new keys sent alone still go: without its first keys a member can't take
       // part in a sealed Sphere, and one whose keys leaked must still be able to replace them
-      const rekey = !!keys && (keys.seal !== a.keys?.seal || keys.sign !== a.keys?.sign);
+      const rekey = !!keys && (keys.kem !== a.keys?.kem || keys.sig !== a.keys?.sig);
       if (!(rekey && Object.keys(body).every((k) => k === 'keys')) && storageFull(JSON.stringify(a).length)) throw storageErr(me);
       if (rekey) {
         b.audit('keys', { actor: me.id, detail: a.keys ? `${a.name} published new keys: peers that pinned the old ones will warn` : `${a.name} published its keys` });
@@ -4826,16 +4946,25 @@ function linkOrigin(req) {
   return /^(?:[a-z0-9_-]+\.)*[a-z0-9_-]+(?::\d{1,5})?$|^\[[0-9a-f:.]+\](?::\d{1,5})?$/i.test(host) ? `${isHttps(req) ? 'https' : 'http'}://${host}` : '';
 }
 
+// A member's keys (#253): exactly { kem, sig }, its MLKEM1024-P384 key and its composite key, each
+// of its size, spelt one way, and parsed whole (both ML halves, both P-384 points). Anything else
+// (a classical `seal` or `sign` key beside them, or instead) is null: refused
+const KEYS_RULE = `keys are {kem, sig}: an MLKEM1024-P384 key (${PQ.kem} bytes) and an ML-DSA-87 + ECDSA P-384 composite key (${PQ.sig} bytes), base64url. Keys from before v3 (seal, sign) are no longer taken: update rep.mjs.`;
 function cleanKeys(k) {
-  if (!k || typeof k !== 'object') return null;
-  if (!b64Len(k.seal, 32) || !b64Len(k.sign, 32)) return null;
+  if (!k || typeof k !== 'object' || Array.isArray(k)) return null;
+  if (Object.keys(k).some((x) => x !== 'kem' && x !== 'sig')) return null;
+  if (!b64Len(k.kem, PQ.kem) || !b64Len(k.sig, PQ.sig)) return null;
+  if (Buffer.from(k.kem, 'base64url').toString('base64url') !== k.kem || Buffer.from(k.sig, 'base64url').toString('base64url') !== k.sig) return null;
   try {
-    crypto.createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: k.sign }, format: 'jwk' }); // checked, not kept (see edKey)
-    crypto.createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: k.seal }, format: 'jwk' });
+    // checked, not kept (see sigKey)
+    const e = Buffer.from(k.kem, 'base64url');
+    crypto.createPublicKey({ key: e.subarray(0, PQ.mlkem), format: 'raw-public', asymmetricKeyType: 'ml-kem-1024' });
+    p384Point(e.subarray(PQ.mlkem));
+    sigHalves(k.sig);
   } catch {
     return null;
   }
-  return { seal: k.seal, sign: k.sign };
+  return { kem: k.kem, sig: k.sig };
 }
 
 // ================================================================ what the console reads
@@ -5486,6 +5615,8 @@ async function init() {
     markCompaction(b); // compaction: say once, in the log, that a relay that compacts is here
   });
   await maybeCut(); // keeping messages: past retainMessages (a log from before cuts were recorded), or expired
+  const purged = await purgeClassical(); // what was sealed before v3 (#256)
+  if (purged) console.log(`  purged ${purged} message${purged > 1 ? 's' : ''} sealed before v3 (X25519, Ed25519): tombstones now`);
   startInfo = info;
   // localhost only where the relay holds both loopbacks (listen() below); else the address it holds
   const host = CFG.host.toLowerCase().replace(/^\[|\]$/g, '');

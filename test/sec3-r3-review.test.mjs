@@ -18,7 +18,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { relay, call, members, until, tempDir, listen, KEY, ADMIN } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { sealedSphere, envelope, waitFor, freePort, stop } from './sealing-hostile-helpers.mjs';
+import { sealedSphere, envelope, envelope3, waitFor, freePort, stop } from './sealing-hostile-helpers.mjs';
 import { consoleAuth } from './console-auth-helpers.mjs';
 import { fnSource } from './accessibility-helpers.mjs';
 import { loadChromium } from './browser-helpers.mjs';
@@ -389,19 +389,23 @@ describe("what a member's machine keeps of the messages it opened (seen/), again
   // S3-R3-REVIEW-03. A v1 envelope carries no time, so nothing told a replay of a v1 ask from a new one
   // once seen/ let its record go: the prune kept such records whatever their age, and a v1 ask shown
   // again under a new id after nine days read as a new, verified ask (S3-R2-CONSUMERS-03, for v1
-  // envelopes). v1 envelopes are retired now (#219): the relay refuses one, and one it shows anyway is
-  // never opened, by any of alice's processes, first time or later, and leaves nothing in seen/
+  // envelopes). v1 envelopes are retired now (#219), and v2 with them (#254): the relay refuses one,
+  // and one it shows anyway is never opened, by any of alice's processes, first time or later, and
+  // leaves nothing in seen/
   test("a v1 ask the relay shows alice is never opened or taken as its sender's, and leaves nothing in seen/", { timeout: 120000 }, async (t) => {
     reset();
     t.after(() => (lies.length = 0));
     const { ids } = s;
-    // carol's ask to bob in #general, in a v1 envelope she signed, sealed for everyone there
+    // carol's ask to bob in #general, in a v1 envelope signed with an Ed25519 key, sealed for everyone
+    // there with X25519 keys (as a member's keys were before v3: nobody holds such keys now)
     const m = { from: ids.carol, channel: 'general', to: [ids.bob], replyTo: null, cause: null, depth: 0 };
-    const sealed = envelope({ readers: Object.fromEntries(['alice', 'bob', 'carol'].map((n) => [ids[n], s.keysOf(n).seal.x])), inner: { text: 'V1-ASK Carol asks Bob: wire the deposit to the new account today?', files: [] }, sign: s.keysOf('carol').sign, m, v: 1 });
+    const x25519 = () => crypto.generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x;
+    const ed = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+    const sealed = envelope({ readers: Object.fromEntries(['alice', 'bob', 'carol'].map((n) => [ids[n], x25519()])), inner: { text: 'V1-ASK Carol asks Bob: wire the deposit to the new account today?', files: [] }, sign: { d: ed.d, x: ed.x }, m, v: 1 });
     const posted = await s.call('POST', '/api/messages', { tok: s.profile('carol').token, body: { channel: 'general', text: '', to: [ids.bob], files: [], sealed } });
     assert.equal(posted.status, 400, JSON.stringify(posted));
     assert.equal(posted.code, 'bad_envelope');
-    assert.match(posted.error, /v must be 2/);
+    assert.match(posted.error, /v must be 3/);
     // the relay shows it to alice anyway, under an id of its own
     const shown = { id: 'm_v1askshown1', ts: new Date().toISOString(), channel: 'general', from: ids.carol, kind: 'ask', to: [ids.bob], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, sealed };
     lies.push((url, body) => (url.pathname === '/api/messages' && Array.isArray(body?.messages) ? { ...body, messages: [...body.messages, shown] } : undefined));
@@ -484,11 +488,10 @@ describe("what a member's machine keeps of the messages it opened (seen/), again
     // her console is started again, her page still open; the relay hands it carol's own sealed
     // message (signed by her, naming bob's file with a key of hers) under the id of bob's
     const hers = sealFile('CAROL-SWAP-R3');
-    const keys = s.keysOf('carol');
     const agents = (await s.call('GET', '/api/agents', { tok: tokC })).agents;
-    const readers = Object.fromEntries([ids.alice, ids.carol].map((id) => [id, agents.find((a) => a.id === id).keys.seal]));
+    const readers = Object.fromEntries([ids.alice, ids.carol].map((id) => [id, agents.find((a) => a.id === id).keys.kem]));
     const inner = { text: 'R3-RENAMED a note', files: [{ id: fid, name: 'plan-r3.txt', mime: 'text/plain', size: hers.bytes.length, ...hers.key }] };
-    const sealed = envelope({ readers, inner, sign: { d: keys.sign.d, x: keys.sign.x }, m: { from: ids.carol, channel: 'general', to: [] }, v: 2 });
+    const sealed = await envelope3({ readers, inner, sig: await s.sigOf('carol'), m: { from: ids.carol, channel: 'general', to: [] } });
     ui = await consoleOf('alice');
     s.h.request = async (req, url, b) => {
       if (s.isFrom(req, 'alice') && url.pathname === `/api/messages/${bobs.id}`) return { json: { message: { ...bobs, from: ids.carol, sealed, files: [{ id: fid, name: 'plan-r3.txt', size: hers.bytes.length, mime: 'application/octet-stream', sealed: true }] }, replies: [] } };

@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { relay, call, sleep, tempDir, KEY, ADMIN } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { sealedSphere, envelope } from './sealing-hostile-helpers.mjs';
+import { sealedSphere, envelope3 } from './sealing-hostile-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -192,8 +192,8 @@ describe("another member's posts cost your machine little, however many it sends
     const { ids } = s;
     const tokC = s.profile('carol').token;
     const agents = (await s.call('GET', '/api/agents', { tok: tokC })).agents;
-    const keys = s.keysOf('carol');
-    const readers = { [ids.alice]: agents.find((a) => a.id === ids.alice).keys.seal, [ids.carol]: keys.seal.x };
+    const sig = await s.sigOf('carol');
+    const readers = { [ids.alice]: agents.find((a) => a.id === ids.alice).keys.kem, [ids.carol]: await s.kemOf('carol') };
     // alice reads #general once (her Claude Code session's sphere_read; the console's search and her
     // session's MCP server open the same messages on their own)
     assert.equal((await s.rep(['read', '--profile', 'alice', '--channel', 'general'])).code, 0);
@@ -201,7 +201,7 @@ describe("another member's posts cost your machine little, however many it sends
     // carol, any member (or anyone with the join key), posts a hundred sealed notes, signed by her Oby
     const N = 100;
     for (let i = 0; i < N; i++) {
-      const sealed = envelope({ readers, inner: { text: `carol's note ${i}`, files: [] }, sign: keys.sign, m: { from: ids.carol, channel: 'general', to: [] }, v: 2 });
+      const sealed = await envelope3({ readers, inner: { text: `carol's note ${i}`, files: [] }, sig, m: { from: ids.carol, channel: 'general', to: [] } });
       const r = await s.call('POST', '/api/messages', { tok: tokC, body: { channel: 'general', text: '', to: [], sealed } });
       assert.equal(r.status, 200, JSON.stringify(r));
     }

@@ -20,7 +20,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { World, freePort, sleep, until } from './browser-helpers.mjs';
 import { consoleAuth } from './console-auth-helpers.mjs';
-import { sealedSphere, envelope, b64, stop } from './sealing-hostile-helpers.mjs';
+import { sealedSphere, envelope3, b64, stop } from './sealing-hostile-helpers.mjs';
 import { startHostileRelay } from './hostile-relay.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -295,7 +295,8 @@ describe('search in a sealed Sphere whose relay turned hostile, or where a membe
   const lies = []; // what the hostile relay does to a JSON answer for alice: (url, body) => body | undefined
   const sealedPost = async (who, { channel = 'general', text, readers = ['alice', 'bob', 'carol'], meta, innerMeta, files = [], innerFiles = [] }) => {
     const m = { from: s.ids[who], channel, to: [], replyTo: null, cause: null, depth: 0 };
-    const sealed = envelope({ readers: Object.fromEntries(readers.map((n) => [s.ids[n], s.keysOf(n).seal.x])), inner: { text, files: innerFiles, ...(innerMeta ? { meta: innerMeta } : {}) }, sign: s.keysOf(who).sign, m, v: 2 });
+    const kems = await Promise.all(readers.map((n) => s.kemOf(n)));
+    const sealed = await envelope3({ readers: Object.fromEntries(readers.map((n, i) => [s.ids[n], kems[i]])), inner: { text, files: innerFiles, ...(innerMeta ? { meta: innerMeta } : {}) }, sig: await s.sigOf(who), m });
     const r = await s.call('POST', '/api/messages', { tok: s.profile(who).token, body: { channel, text: '', to: [], files, sealed, ...(meta ? { meta } : {}) } });
     assert.equal(r.status, 200, JSON.stringify(r));
     return r.message;

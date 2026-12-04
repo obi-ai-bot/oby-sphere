@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { startFakeUpstash } from './fake-upstash.mjs';
 import { consoleAuth } from './console-auth-helpers.mjs';
+import * as pq from './pq-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -96,7 +97,7 @@ for (const kind of ['fs', 'redis']) {
       }
       const { agents } = await call('GET', '/api/agents', { admin: ADMIN });
       assert.equal(agents.length, 3);
-      for (const a of agents) assert.ok(a.keys?.seal && a.keys?.sign, `${a.name} has keys`);
+      for (const a of agents) assert.deepEqual(Object.keys(a.keys || {}).sort(), ['kem', 'sig'], `${a.name} has its post-quantum keys, and nothing else`);
       assert.equal(fs.statSync(path.join(home, 'alice', 'keys.json')).mode & 0o777, 0o600);
       const info = await call('GET', '/api/info', { key: KEY });
       assert.equal(info.sphere.policy.sealed, true);
@@ -114,8 +115,10 @@ for (const kind of ['fs', 'redis']) {
       const { messages } = await call('GET', '/api/messages', { tok: token('carol') });
       const ask = messages.find((m) => m.kind === 'ask');
       assert.equal(ask.text, '');
-      assert.equal(ask.sealed.v, 2); // with its nonce, send time and commitment, under sig2
-      for (const f of ['nonce', 'sent', 'commit', 'sig2']) assert.ok(ask.sealed[f], f);
+      assert.equal(ask.sealed.v, 3); // with its suite, nonce, send time and commitment, under its composite signature
+      assert.equal(ask.sealed.suite, pq.SUITE);
+      for (const f of ['nonce', 'sent', 'commit', 'sig']) assert.ok(ask.sealed[f], f);
+      for (const r of Object.values(ask.sealed.to)) assert.equal(pq.unb64(r.kem).length, pq.SIZES.kemCt, "each reader's own encapsulation");
       assert.deepEqual(Object.keys(ask.sealed.to).length, 2);
       assert.deepEqual(ask.files.map((x) => [x.name, x.mime]), [['sealed', 'application/octet-stream']]);
       const othersFile = Buffer.from(await (await fetch(`${base}/api/files/${ask.files[0].id}`, { headers: { authorization: `Bearer ${token('carol')}` } })).arrayBuffer()).toString('latin1');
@@ -203,8 +206,7 @@ for (const kind of ['fs', 'redis']) {
       await rep(['post', 'carol, before', '--profile', 'carol']);
       assert.match(await rep(['read', '--profile', 'alice']), /carol, before/); // alice pins carol's keys
       // carol's keys change on the Sphere (as a relay or an impostor could make them)
-      const k = (t) => crypto.generateKeyPairSync(t).publicKey.export({ format: 'jwk' }).x;
-      assert.equal((await call('POST', '/api/me', { tok: token('carol'), body: { keys: { seal: k('x25519'), sign: k('ed25519') } } })).status, 200);
+      assert.equal((await call('POST', '/api/me', { tok: token('carol'), body: { keys: (await pq.memberKeys()).pub } })).status, 200);
       const out = await rep(['ask', 'carol', 'still you?', '--profile', 'alice', '--wait', '10']);
       assert.match(out, /keys changed since you first saw them/);
       const au = await call('GET', '/api/audit?limit=1000', { admin: ADMIN });

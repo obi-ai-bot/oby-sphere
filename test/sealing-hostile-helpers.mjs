@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { makeFakeRuntimes } from './fake-runtimes.mjs';
 import { startHostileRelay } from './hostile-relay.mjs';
+import * as pq from './pq-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.join(HERE, '..');
@@ -66,16 +67,15 @@ export const canonical = (v) => {
   if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
   return JSON.stringify(v ?? null);
 };
-// a v2 envelope stripped to v1, as a hostile relay can (its first signature is v1's), or as an older
-// rep.mjs sent one to a relay from before v2
-export const asV1 = (s) => ({ v: 1, epk: s.epk, iv: s.iv, ct: s.ct, tag: s.tag, to: s.to, sig: s.sig });
-// a member's keys alone, without the envelope versions a rep.mjs of before #219's step 3 listed
-// with them (keys.envelopes); and a relay's JSON answer with every member so (agents, agent, me).
-// To such a rep.mjs, that member is an older Oby, whose v1 envelopes it opened
-export const keysOnly = (a) => (a && typeof a === 'object' && a.keys ? { ...a, keys: { seal: a.keys.seal, sign: a.keys.sign } } : a);
-export const withoutEnvelopes = (j) => (!j || typeof j !== 'object' ? j : { ...j, ...(Array.isArray(j.agents) ? { agents: j.agents.map(keysOnly) } : {}), ...(j.agent ? { agent: keysOnly(j.agent) } : {}), ...(j.me ? { me: keysOnly(j.me) } : {}) });
-// readers: { agentId: its seal key (x) }; inner: { text, files, meta? }; sign: { d, x } (the sender's
-// Ed25519 key) or nothing (a signature that can't verify); v: 2, or 1 (retired: never opened)
+// a v3 envelope relabelled v2 by a hostile relay, to have it opened as a retired one: it isn't, from anyone
+export const asV2 = (s) => ({ ...s, v: 2 });
+// An envelope v3 (docs/POST-QUANTUM.md), made by the reference in test/pq-helpers.mjs as a
+// representative seals: readers: { agentId: its kem key }; inner: { text, files, meta? }; sig: the
+// sender's composite key (s.sigOf(name)), or null (a signature that can't verify); m: { from,
+// channel, to, replyTo, cause, depth }
+export const envelope3 = ({ m, ...o }) => pq.envelope3({ ...o, m: { to: [], replyTo: null, cause: null, depth: 0, ...m } });
+// A retired envelope, v2 or v1, as a relay from before v3 kept them: only to show they're refused.
+// readers: { agentId: an X25519 key (x) }; sign: { d, x } (an Ed25519 key) or nothing
 export function envelope({ readers, inner, sign = null, m, v = 2, sent = new Date().toISOString(), nonce = b64(crypto.randomBytes(16)) }) {
   const cek = crypto.randomBytes(32);
   const body = gcm(cek, Buffer.from(JSON.stringify(inner), 'utf8'));
@@ -158,6 +158,10 @@ export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', '
     });
   const profile = (n) => JSON.parse(fs.readFileSync(path.join(home, n, 'profile.json'), 'utf8'));
   const keysOf = (n) => JSON.parse(fs.readFileSync(path.join(home, n, 'keys.json'), 'utf8'));
+  // n's keys v2 as the reference holds them, from its keys.json seeds: its kem key (as it publishes
+  // it) and its composite signing key
+  const kemOf = async (n) => pq.b64((await pq.kemKeys(unb64(keysOf(n).kem.seed))).pub);
+  const sigOf = (n) => pq.sigKeys(unb64(keysOf(n).sig.seed), unb64(keysOf(n).sig.ec));
   const peersOf = (n) => JSON.parse(fs.readFileSync(path.join(home, n, 'peers.json'), 'utf8'));
   const tokenOf = (req) => String(req.headers.authorization || '').replace(/^Bearer /, '');
   const isFrom = (req, n) => tokenOf(req) === profile(n).token;
@@ -185,13 +189,6 @@ export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', '
       }),
       { mode: 0o600 },
     );
-  // n's keys published alone: to a rep.mjs of before #219's step 3, n's Oby is an older one, whose v1
-  // envelopes it opened (one of this version publishes nothing else)
-  const olderOby = async (n) => {
-    const k = keysOf(n);
-    const r = await call('POST', '/api/me', { tok: profile(n).token, body: { keys: { seal: k.seal.x, sign: k.sign.x } } });
-    if (r.status !== 200) throw new Error(JSON.stringify(r));
-  };
   const withFakeBins = (n) => fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profile(n), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
   const serve = async (n) => {
     const s = { out: '' };
@@ -262,5 +259,5 @@ export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', '
     await h.close();
     if (!process.env.SPHERE_TEST_KEEP) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
-  return { tmp, home, homeDir, work, cfg, notifyLog, fake, base, h, env, rep, profile, keysOf, peersOf, isFrom, call, ids, settingsFor, olderOby, withFakeBins, serve, mcpTool, runsWith, forge, forged, forgedReplies, serveForged, reset, close, procs };
+  return { tmp, home, homeDir, work, cfg, notifyLog, fake, base, h, env, rep, profile, keysOf, kemOf, sigOf, peersOf, isFrom, call, ids, settingsFor, withFakeBins, serve, mcpTool, runsWith, forge, forged, forgedReplies, serveForged, reset, close, procs };
 }

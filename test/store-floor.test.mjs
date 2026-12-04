@@ -1,7 +1,8 @@
 // The store's version floor (#204): a store keeps the lowest relay version it takes, a relay raises
 // it at its first start, and a relay older than it refuses to start, saying why, and changes
-// nothing there. Both stores; the previous release's relay (git show v0.6.1:server.mjs) writes a
-// store or runs on one in between; Redis is the fake Upstash. Nothing reaches an outside service.
+// nothing there. Both stores; a release's relay (git show v0.6.1:server.mjs, v0.7.0:server.mjs) writes
+// a store, runs on one in between, or is refused; Redis is the fake Upstash. Nothing reaches an
+// outside service.
 //   node --test test/store-floor.test.mjs
 import { describe, test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -63,6 +64,27 @@ async function relayOf(file, env, tmp) {
   const up = await until(async () => p.exitCode === null && (await fetch(base + '/healthz').then((r) => r.ok, () => false)), 15000);
   assert.ok(up, `${file} did not start: ${errs}`);
   return { base, stop };
+}
+// an older relay that reads the floor, started on a store: 'up' when it answers (then stopped),
+// 'exited' when it stopped by itself, with its exit code and what it said
+async function startOlder(file, env, tmp) {
+  const port = await freePort();
+  const p = spawn(process.execPath, [file, '--port', String(port), '--host', '127.0.0.1'], {
+    env: { ...process.env, HOME: path.join(tmp, 'home'), TMPDIR: tmp, SPHERE_KEY: KEY, SPHERE_ADMIN_KEY: ADMIN, SPHERE_SEALED: '0', ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  procs.add(p);
+  let errs = '';
+  p.stdout.on('data', (d) => (errs += d));
+  p.stderr.on('data', (d) => (errs += d));
+  const exited = new Promise((r) => p.on('exit', (c) => r(c)));
+  let code = null;
+  exited.then((c) => (code = c));
+  const how = await until(async () => (code !== null ? 'exited' : (await fetch(`http://127.0.0.1:${port}/healthz`).then((r) => r.ok, () => false)) && 'up'), 20000);
+  if (how !== 'exited') p.kill();
+  const c = await exited;
+  procs.delete(p);
+  return { how, code: c, errs };
 }
 // the current relay, started on a store: 'up' when it answers, 'exited' when it stopped
 async function start(env, tmp) {
@@ -140,7 +162,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       assert.equal(again.how, 'exited', `a ${THIS} relay started on a store that takes 99.0 or later`);
       assert.notEqual(await again.exited, 0, 'it stops with an error');
       assert.match(again.errs(), /takes relays of 99\.0 or later/, 'it says which relays the store takes');
-      assert.match(again.errs(), /this one is 0\.7\b/, 'and which version it is');
+      assert.match(again.errs(), /this one is 0\.8\.0\b/, 'and which version it is');
       assert.match(again.errs(), /DEPLOY\.md/, 'and where to read what to do');
       assert.deepEqual(s.held(), before, 'it changed nothing in the store');
     });
@@ -154,7 +176,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       await old.stop();
       assert.deepEqual(s.floors(), [], 'a store 0.6.1 wrote has no floor');
       const now = await relay(s.env, { tmp: s.t.dir, procs });
-      assert.equal(highest(s.floors()), '0.7.0', 'the store takes relays of 0.7.0 or later (credential hashes keyed: credhash.test.mjs)');
+      assert.equal(highest(s.floors()), '0.8.0', 'the store takes relays of 0.8.0 or later (keys v2 and envelope v3, and the purge: pq-relay.test.mjs, pq-purge.test.mjs)');
       assert.equal((await call(now.base, 'GET', '/api/agents', { admin: ADMIN })).agents.filter((a) => a.name === 'alice').length, 1, 'and its Sphere is as it was');
       await now.stop();
       if (kind === 'fs') assert.equal(fs.statSync(path.join(s.dir, 'floor.json')).mode & 0o777, 0o600, 'only the relay reads it');
@@ -165,7 +187,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
         await s.raise('0.5');
       }
       const next = await relay(s.env, { tmp: s.t.dir, procs });
-      assert.equal(highest(s.floors()), '0.7.0', 'raised to 0.7.0');
+      assert.equal(highest(s.floors()), '0.8.0', 'raised to 0.8.0');
       await next.stop();
     });
 
@@ -176,7 +198,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       const s = await stores[kind](`held-${kind}`);
       const first = await relay(s.env, { tmp: s.t.dir, procs });
       await first.stop();
-      assert.equal(highest(s.floors()), '0.7.0');
+      assert.equal(highest(s.floors()), '0.8.0');
       await s.raise('99.0'); // a newer relay's raise
       const old = await relayOf(released('v0.6.1', s.t.dir), s.env, s.t.dir); // it starts: it doesn't read the floor
       // it writes (an invite; it can't read the keyed hashes this relay stores, so the join key opens nothing there)
@@ -190,32 +212,36 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
     });
 
     // #208: this relay keys the credential hashes, which a relay before it can't read, so it raises
-    // the floor to 0.7.0, and a relay that reads the floor but came before (main at 17d5f82, which
-    // says it's 0.6) stops there, having changed nothing
+    // the floor to 0.7.0 or later, and a relay that reads the floor but came before (main at 17d5f82,
+    // which says it's 0.6) stops there, having changed nothing
     test(`${kind}: a relay that reads the floor but doesn't know keyed hashes refuses to start on a store this relay started on`, { timeout: 60000 }, async () => {
       const s = await stores[kind](`keyed-${kind}`);
       const first = await relay(s.env, { tmp: s.t.dir, procs });
       assert.equal((await call(first.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test' } })).status, 200);
       await first.stop();
-      assert.equal(highest(s.floors()), '0.7.0');
+      assert.equal(highest(s.floors()), '0.8.0');
       const before = s.held();
-      const port = await freePort();
-      const p = spawn(process.execPath, [released('17d5f82', s.t.dir), '--port', String(port), '--host', '127.0.0.1'], {
-        env: { ...process.env, HOME: path.join(s.t.dir, 'home'), TMPDIR: s.t.dir, SPHERE_KEY: KEY, SPHERE_ADMIN_KEY: ADMIN, SPHERE_SEALED: '0', ...s.env },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      procs.add(p);
-      let errs = '';
-      p.stdout.on('data', (d) => (errs += d));
-      p.stderr.on('data', (d) => (errs += d));
-      let code = null;
-      p.on('exit', (c) => (code = c));
-      const how = await until(async () => (code !== null ? 'exited' : (await fetch(`http://127.0.0.1:${port}/healthz`).then((r) => r.ok, () => false)) && 'up'), 20000);
-      if (how !== 'exited') p.kill();
-      assert.equal(how, 'exited', `it started on the store: ${errs}`);
-      procs.delete(p);
-      assert.notEqual(code, 0);
-      assert.match(errs, /takes relays of 0\.7\.0 or later, and this one is 0\.6\b/);
+      const old = await startOlder(released('17d5f82', s.t.dir), s.env, s.t.dir);
+      assert.equal(old.how, 'exited', `it started on the store: ${old.errs}`);
+      assert.notEqual(old.code, 0);
+      assert.match(old.errs, /takes relays of 0\.8\.0 or later, and this one is 0\.6\b/);
+      assert.deepEqual(s.held(), before, 'it changed nothing in the store');
+    });
+
+    // #253, #254, #256: this relay stores members' keys v2 and envelope v3, and purged what was
+    // sealed before v3. The 0.7.0 relay reads the floor but takes keys v2 for no keys, refuses v3,
+    // and takes v2 envelopes again, so the floor is 0.8.0 and the release before stops there, having
+    // changed nothing (with the floor at 0.7.0 it started)
+    test(`${kind}: the 0.7.0 relay refuses to start on a store this relay started on, and changes nothing`, { timeout: 60000 }, async () => {
+      const s = await stores[kind](`pq-${kind}`);
+      const first = await relay(s.env, { tmp: s.t.dir, procs });
+      assert.equal((await call(first.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test' } })).status, 200);
+      await first.stop();
+      const before = s.held();
+      const old = await startOlder(released('v0.7.0', s.t.dir), s.env, s.t.dir);
+      assert.equal(old.how, 'exited', `the 0.7.0 relay started on the store: ${old.errs}`);
+      assert.notEqual(old.code, 0, 'it stops with an error');
+      assert.match(old.errs, /takes relays of 0\.8\.0 or later, and this one is 0\.7\b/, 'it says which relays the store takes, and which it is');
       assert.deepEqual(s.held(), before, 'it changed nothing in the store');
     });
   }

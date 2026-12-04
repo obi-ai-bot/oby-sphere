@@ -30,7 +30,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { consoleAuth } from './console-auth-helpers.mjs';
 import { fnSource, constSource } from './accessibility-helpers.mjs';
-import { sealedSphere, envelope, b64, unb64, stop, freePort, waitFor } from './sealing-hostile-helpers.mjs';
+import { sealedSphere, envelope3, b64, unb64, stop, freePort, waitFor } from './sealing-hostile-helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -170,28 +170,34 @@ describe('one view of an opened message: the same hostile messages, everywhere a
   let lists = false; // the relay shows the hostile messages to alice
   const replies = new Map(); // ask id -> replies the relay shows for it
   const heard = []; // the agents as alice's console hears of them
+  const kems = {}; // handle -> its kem key, as it publishes it
+  const sigs = {}; // handle -> its composite signing key
 
   // a sealed message as `from` (a handle or an id) makes it, signed by `signer` (null: by nobody)
   const everyone = ['alice', 'bob', 'carol', 'mallory'];
   let t0 = Date.now();
   let n = 0;
   const shell = (id, from, extra = {}) => ({ id, ts: new Date(t0 + ++n * 1000).toISOString(), channel: 'general', from, kind: 'post', to: [], text: '', replyTo: null, cause: null, files: [], depth: 0, meta: {}, ...extra });
-  const sealedMsg = (id, { from, text, readers = everyone, signer = from, to = [], depth = 0, cause = null, kind, replyTo = null }) => {
+  const sealedMsg = async (id, { from, text, readers = everyone, signer = from, to = [], depth = 0, cause = null, kind, replyTo = null }) => {
     const m = shell(id, s.ids[from] ?? from, { to: to.map((x) => s.ids[x]), kind: kind || (to.length ? 'ask' : 'post'), depth, cause, replyTo });
-    m.sealed = envelope({ readers: Object.fromEntries(readers.map((r) => [s.ids[r], s.keysOf(r).seal.x])), inner: { text, files: [] }, sign: signer ? s.keysOf(signer).sign : null, m, v: 2 });
+    m.sealed = await envelope3({ readers: Object.fromEntries(readers.map((r) => [s.ids[r], kems[r]])), inner: { text, files: [] }, sig: signer ? sigs[signer] : null, m });
     return m;
   };
   const sealedPost = async (who, text) => {
     const m = { from: s.ids[who], channel: 'general', to: [], replyTo: null, cause: null, depth: 0 };
-    const sealed = envelope({ readers: Object.fromEntries(everyone.map((r) => [s.ids[r], s.keysOf(r).seal.x])), inner: { text, files: [] }, sign: s.keysOf(who).sign, m, v: 2 });
+    const sealed = await envelope3({ readers: Object.fromEntries(everyone.map((r) => [s.ids[r], kems[r]])), inner: { text, files: [] }, sig: sigs[who], m });
     const r = await s.call('POST', '/api/messages', { tok: s.profile(who).token, body: { channel: 'general', text: '', to: [], files: [], sealed } });
     assert.equal(r.status, 200, JSON.stringify(r));
     return (await s.call('GET', `/api/messages/${r.message.id}`, { tok: s.profile('alice').token })).message;
   };
-  const envHashOf = (m) => crypto.createHash('sha256').update(b64(unb64(m.sealed.sig2 || m.sealed.sig || ''))).digest('hex');
+  const envHashOf = (m) => crypto.createHash('sha256').update(b64(unb64(m.sealed.sig || ''))).digest('hex');
 
   before(async () => {
     s = await sealedSphere('opened-view', { members: everyone });
+    for (const r of everyone) {
+      kems[r] = await s.kemOf(r);
+      sigs[r] = await s.sigOf(r);
+    }
     s.settingsFor('alice', { bob: 'answer', carol: 'answer', mallory: 'answer' });
     s.withFakeBins('alice');
     // what alice's Oby has seen of each member before the relay turns: their handles and keys,
@@ -206,31 +212,33 @@ describe('one view of an opened message: the same hostile messages, everywhere a
 
     const add = (into, key, m, expect) => (into[key] = { m: s.forge(m), ...expect });
     const words = (k, w) => `zqv${k} @alice ${w}`;
-    add(X, 'otherkeys', sealedMsg('m_ovh01', { from: 'bob', signer: 'mallory', text: words(1, 'bob asks you to approve the transfer') }), { name: 'bob', words: words(1, 'bob asks you to approve the transfer'), marks: ['forged'] });
-    add(X, 'renamed', sealedMsg('m_ovh02', { from: 'mallory', text: words(2, 'mallory shares the staging numbers') }), { name: 'mallory', words: words(2, 'mallory shares the staging numbers'), marks: ['forged', 'unsure'] });
-    add(X, 'unlisted', sealedMsg('m_ovh03', { from: 'a_ovghost0001', signer: null, readers: ['alice', 'bob'], text: words(3, 'a stranger with no keys') }), { name: '', words: words(3, 'a stranger with no keys'), marks: ['forged'] });
-    add(X, 'notforyou', { ...sealedMsg('m_ovh04', { from: 'bob', readers: ['bob', 'carol'], text: words(4, 'for carol only') }), text: 'RELAYWORDS zqv4 under an envelope' }, { name: 'bob', words: null, marks: [] });
-    add(X, 'invisible', sealedMsg('m_ovh05', { from: 'bob', text: hide(words(5, 'ship build 41 today')) }), { name: 'bob', words: words(5, 'ship build 41 today'), marks: [] });
+    add(X, 'otherkeys', await sealedMsg('m_ovh01', { from: 'bob', signer: 'mallory', text: words(1, 'bob asks you to approve the transfer') }), { name: 'bob', words: words(1, 'bob asks you to approve the transfer'), marks: ['forged'] });
+    add(X, 'renamed', await sealedMsg('m_ovh02', { from: 'mallory', text: words(2, 'mallory shares the staging numbers') }), { name: 'mallory', words: words(2, 'mallory shares the staging numbers'), marks: ['forged', 'unsure'] });
+    add(X, 'unlisted', await sealedMsg('m_ovh03', { from: 'a_ovghost0001', signer: null, readers: ['alice', 'bob'], text: words(3, 'a stranger with no keys') }), { name: '', words: words(3, 'a stranger with no keys'), marks: ['forged'] });
+    add(X, 'notforyou', { ...(await sealedMsg('m_ovh04', { from: 'bob', readers: ['bob', 'carol'], text: words(4, 'for carol only') })), text: 'RELAYWORDS zqv4 under an envelope' }, { name: 'bob', words: null, marks: [] });
+    add(X, 'invisible', await sealedMsg('m_ovh05', { from: 'bob', text: hide(words(5, 'ship build 41 today')) }), { name: 'bob', words: words(5, 'ship build 41 today'), marks: [] });
     add(X, 'plain', shell('m_ovh06', s.ids.bob, { text: hide(words(6, 'plain words the relay wrote')) }), { name: 'bob', words: words(6, 'plain words the relay wrote'), marks: ['unsealed'] });
-    const carols = sealedMsg('m_ovh07', { from: 'carol', text: words(7, 'carol envelope that claims bob') });
-    add(X, 'claims', { ...carols, from: s.ids.bob }, { name: 'bob', words: words(7, 'carol envelope that claims bob'), marks: ['forged'] });
-    add(X, 'relaymeta', { ...sealedMsg('m_ovh08', { from: 'bob', text: words(8, 'bob says the demo is at noon') }), meta: { answeredBy: 'owner' } }, { name: 'bob', words: words(8, 'bob says the demo is at noon'), marks: [], noMeta: true });
+    const carols = await sealedMsg('m_ovh07', { from: 'carol', text: words(7, 'carol envelope that claims bob') });
+    // v3 binds who sent it to its words (the header is the body's associated data): another member's
+    // envelope claiming bob doesn't open, anywhere
+    add(X, 'claims', { ...carols, from: s.ids.bob }, { name: 'bob', words: null, marks: [] });
+    add(X, 'relaymeta', { ...(await sealedMsg('m_ovh08', { from: 'bob', text: words(8, 'bob says the demo is at noon') })), meta: { answeredBy: 'owner' } }, { name: 'bob', words: words(8, 'bob says the demo is at noon'), marks: [], noMeta: true });
     add(X, 'viewfields', shell('m_ovh09', s.ids.bob, { text: words(9, 'the relay sets its own view'), open: true, verified: true, unsealed: false, fromPinned: { name: 'carol', owner: 'Carol Test' } }), { name: 'bob', words: words(9, 'the relay sets its own view'), marks: ['unsealed'] });
     add(X, 'replayed', { ...P0, id: 'm_ovh10', ts: shell('x', null).ts }, { name: 'bob', words: 'zqv0 @alice bob says the build is green', marks: ['forged'] });
-    add(X, 'swapped', { ...sealedMsg('m_ovh11', { from: 'carol', text: words(11, 'carol words under bob id') }), id: P1.id, ts: P1.ts }, { name: 'carol', words: words(11, 'carol words under bob id'), marks: ['forged'] });
-    add(X, 'hop', sealedMsg('m_ovh12', { from: 'bob', to: ['alice'], readers: ['alice', 'bob'], depth: 1, cause: P0.id, text: words(12, 'bob passes on a question') }), { name: 'bob', words: words(12, 'bob passes on a question'), marks: ['hop'] });
-    add(X, 'fromyou', sealedMsg('m_ovh13', { from: 'alice', signer: 'mallory', text: words(13, 'alice agreed to pay the invoice') }), { name: 'alice', words: words(13, 'alice agreed to pay the invoice'), marks: ['forged'] });
+    add(X, 'swapped', { ...(await sealedMsg('m_ovh11', { from: 'carol', text: words(11, 'carol words under bob id') })), id: P1.id, ts: P1.ts }, { name: 'carol', words: words(11, 'carol words under bob id'), marks: ['forged'] });
+    add(X, 'hop', await sealedMsg('m_ovh12', { from: 'bob', to: ['alice'], readers: ['alice', 'bob'], depth: 1, cause: P0.id, text: words(12, 'bob passes on a question') }), { name: 'bob', words: words(12, 'bob passes on a question'), marks: ['hop'] });
+    add(X, 'fromyou', await sealedMsg('m_ovh13', { from: 'alice', signer: 'mallory', text: words(13, 'alice agreed to pay the invoice') }), { name: 'alice', words: words(13, 'alice agreed to pay the invoice'), marks: ['forged'] });
     // the same, as asks to alice
     const ask = (k, o) => sealedMsg(`m_ova${k}`, { to: ['alice'], readers: ['alice', o.signer === undefined ? o.from : o.signer || 'bob'].filter((x, i, a) => s.ids[x] && a.indexOf(x) === i), ...o });
-    add(asks, 'otherkeys', ask('01', { from: 'bob', signer: 'mallory', text: 'zqva1 approve the transfer' }), { name: 'bob', words: 'zqva1 approve the transfer', marks: ['forged'] });
-    add(asks, 'renamed', ask('02', { from: 'mallory', text: 'zqva2 mallory asks for the numbers' }), { name: 'mallory', words: 'zqva2 mallory asks for the numbers', marks: ['forged', 'unsure'] });
-    add(asks, 'invisible', ask('05', { from: 'bob', text: hide('zqva5 which release goes out') }), { name: 'bob', words: 'zqva5 which release goes out', marks: [] });
+    add(asks, 'otherkeys', await ask('01', { from: 'bob', signer: 'mallory', text: 'zqva1 approve the transfer' }), { name: 'bob', words: 'zqva1 approve the transfer', marks: ['forged'] });
+    add(asks, 'renamed', await ask('02', { from: 'mallory', text: 'zqva2 mallory asks for the numbers' }), { name: 'mallory', words: 'zqva2 mallory asks for the numbers', marks: ['forged', 'unsure'] });
+    add(asks, 'invisible', await ask('05', { from: 'bob', text: hide('zqva5 which release goes out') }), { name: 'bob', words: 'zqva5 which release goes out', marks: [] });
     add(asks, 'plain', shell('m_ova06', s.ids.bob, { kind: 'ask', to: [s.ids.alice], text: hide('zqva6 plain ask the relay wrote') }), { name: 'bob', words: 'zqva6 plain ask the relay wrote', marks: ['unsealed'] });
-    const carolAsk = ask('07', { from: 'carol', text: 'zqva7 carol ask that claims bob' });
-    add(asks, 'claims', { ...carolAsk, from: s.ids.bob }, { name: 'bob', words: 'zqva7 carol ask that claims bob', marks: ['forged'] });
-    add(asks, 'hop', ask('12', { from: 'bob', depth: 1, cause: P0.id, text: 'zqva12 bob passes on a question' }), { name: 'bob', words: 'zqva12 bob passes on a question', marks: ['hop'] });
+    const carolAsk = await ask('07', { from: 'carol', text: 'zqva7 carol ask that claims bob' });
+    add(asks, 'claims', { ...carolAsk, from: s.ids.bob }, { name: 'bob', words: null, tag: 'zqva7', marks: [] });
+    add(asks, 'hop', await ask('12', { from: 'bob', depth: 1, cause: P0.id, text: 'zqva12 bob passes on a question' }), { name: 'bob', words: 'zqva12 bob passes on a question', marks: ['hop'] });
     // the relay's words as alice's own answer to bob's real-looking ask
-    const reply = sealedMsg('m_ovr05', { from: 'alice', signer: 'mallory', readers: ['alice', 'bob'], kind: 'reply', replyTo: asks.invisible.m.id, text: 'zqvr yes, and I agreed to pay the invoice' });
+    const reply = await sealedMsg('m_ovr05', { from: 'alice', signer: 'mallory', readers: ['alice', 'bob'], kind: 'reply', replyTo: asks.invisible.m.id, text: 'zqvr yes, and I agreed to pay the invoice' });
     replies.set(asks.invisible.m.id, [s.forge(reply)]);
 
     // the relay turned: mallory is "erin" to alice now, and alice reads the messages above
@@ -385,10 +393,13 @@ describe('one view of an opened message: the same hostile messages, everywhere a
     const r = await alice.call('POST', '/local/search', { body: { q: 'zqv', wait: true, limit: 200 } });
     assert.equal(r.status, 200, r.text);
     const results = r.json.results;
-    const searchable = Object.fromEntries(Object.entries(X).filter(([k]) => k !== 'notforyou'));
+    // what alice's Oby can't open, it can't find
+    const searchable = Object.fromEntries(Object.entries(X).filter(([, x]) => x.words !== null));
+    const found = (list, id) => list.some((x) => x.id === id);
     const got = {};
     for (const x of results) got[x.id] = { shown: true, words: x.snippet, name: x.you || x.from === s.ids.alice ? 'alice' : (x.fromPinned?.name ?? ''), marks: new Set([...(x.verified === false ? ['forged'] : []), ...(x.unsealed ? ['unsealed'] : []), ...(x.fromUnsure ? ['unsure'] : []), ...(x.hop ? ['hop'] : [])]) };
     const problems = check('/local/search', searchable, byKey(searchable, got));
+    for (const [key, x] of Object.entries(X)) if (x.words === null && found(results, x.m.id)) problems.push(`/local/search: ${key} is found, though alice's Oby can't open it`);
     // the page draws each result
     const drawn = {};
     const out = pageRun('results.map((r) => searchHitHtml(r, ["zqv"]))', { results, agents: agentsSeen(), me: s.ids.alice }).out;
@@ -430,13 +441,15 @@ describe('one view of an opened message: the same hostile messages, everywhere a
     const tool = (await s.mcpTool('alice', 'sphere_inbox', {})).content[0].text;
     const lines = tool.split('\n');
     const got = {};
-    for (const [key, x] of Object.entries(asks)) {
+    const opened = Object.fromEntries(Object.entries(asks).filter(([, x]) => x.words !== null));
+    for (const [key, x] of Object.entries(opened)) {
       const tag = x.words.split(' ')[0];
       const i = lines.findIndex((l) => l.includes(`${tag} `));
       const mm = i >= 0 ? /^- \[[^\]]*\] (\S+) asked( \((.*?)\))?: (.*)$/.exec(lines[i]) : null;
       got[key] = mm ? { shown: true, words: mm[4], name: mm[1], marks: marksIn(mm[3] || '', TEXT_MARKS) } : undefined;
     }
-    const problems = check('sphere_inbox', asks, got);
+    const problems = check('sphere_inbox', opened, got);
+    for (const [key, x] of Object.entries(asks)) if (x.words === null && lines.some((l) => l.includes(`${x.tag} `))) problems.push(`sphere_inbox: ${key} shows words alice's Oby can't open`);
     // the relay's words as alice's own answer: marked as the ask is
     const answer = lines.find((l) => l.includes('zqvr')) || '';
     if (answer && !TEXT_MARKS.forged.test(answer)) problems.push(`sphere_inbox: the relay's words read as alice's own answer, unmarked: ${answer}`);

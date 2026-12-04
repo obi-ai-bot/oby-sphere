@@ -16,6 +16,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { startFakeUpstash } from './fake-upstash.mjs';
 import { consoleAuth } from './console-auth-helpers.mjs';
+import * as pq from './pq-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -415,38 +416,11 @@ describe('channels on the Redis store', () => {
 
 // ---------------------------------------------------------------- sealed: through representatives and the owner's console
 
-// a sealed envelope built by hand, as API.md describes it, signed with the sender's keys.json
-const b64 = (b) => Buffer.from(b).toString('base64url');
-function canonical(v) {
-  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
-  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
-  return JSON.stringify(v ?? null);
-}
-function gcm(key, data) {
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const ct = Buffer.concat([c.update(data), c.final()]);
-  return { iv, ct, tag: c.getAuthTag() };
-}
-function sealByHand({ keys, from, channel, to = [], readers, text }) {
-  const cek = crypto.randomBytes(32);
-  const body = gcm(cek, Buffer.from(JSON.stringify({ text, files: [] })));
-  const eph = crypto.generateKeyPairSync('x25519');
-  const epk = Buffer.from(eph.publicKey.export({ format: 'jwk' }).x, 'base64url');
-  const wrapped = {};
-  for (const r of readers) {
-    const pub = crypto.createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: r.keys.seal }, format: 'jwk' });
-    const kek = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({ privateKey: eph.privateKey, publicKey: pub }), Buffer.concat([epk, Buffer.from(r.keys.seal, 'base64url')]), 'obysphere/seal/v1', 32));
-    const w = gcm(kek, cek);
-    wrapped[r.id] = { iv: b64(w.iv), ct: b64(w.ct), tag: b64(w.tag) };
-  }
-  const sealed = { v: 2, epk: b64(epk), iv: b64(body.iv), ct: b64(body.ct), tag: b64(body.tag), to: wrapped, sig: '', nonce: b64(crypto.randomBytes(16)), sent: new Date().toISOString(), commit: b64(crypto.createHash('sha256').update('obysphere/commit/v2\0').update(cek).digest()), sig2: '' };
-  const fields = { from, channel, to: [...to].sort(), replyTo: null, cause: null, depth: 0, epk: sealed.epk, iv: sealed.iv, ct: sealed.ct, tag: sealed.tag, readers: Object.keys(wrapped).sort() };
-  const priv = crypto.createPrivateKey({ key: { kty: 'OKP', crv: 'Ed25519', d: keys.sign.d, x: keys.sign.x }, format: 'jwk' });
-  const sign = (signed) => b64(crypto.sign(null, crypto.createHash('sha256').update(canonical(signed)).digest(), priv));
-  sealed.sig = sign({ v: 1, ...fields });
-  sealed.sig2 = sign({ v: 2, ...fields, nonce: sealed.nonce, sent: sealed.sent, commit: sealed.commit });
-  return sealed;
+// a sealed envelope (v3) built by hand, as a representative seals it (test/pq-helpers.mjs), signed
+// with the sender's keys.json; readers as the relay lists them (their kem keys)
+async function sealByHand({ keys, from, channel, to = [], readers, text }) {
+  const sig = await pq.sigKeys(pq.unb64(keys.sig.seed), pq.unb64(keys.sig.ec));
+  return pq.envelope3({ readers: Object.fromEntries(readers.map((r) => [r.id, r.keys.kem])), inner: { text, files: [] }, sig, m: { from, channel, to, replyTo: null, cause: null, depth: 0 } });
 }
 
 describe('sealed private channels and direct messages', () => {
@@ -511,9 +485,9 @@ describe('sealed private channels and direct messages', () => {
   test('the relay refuses a reader outside a private channel', async () => {
     const byName = (n) => agents.find((a) => a.name === n);
     const mk = (names) => sealByHand({ keys: keysOf('alice'), from: idOf('alice'), channel: 'core', readers: names.map(byName), text: 'by hand' });
-    const ok = await call('POST', '/api/messages', { tok: tok('alice'), body: { channel: 'core', text: '', sealed: mk(['alice', 'bob']) } });
+    const ok = await call('POST', '/api/messages', { tok: tok('alice'), body: { channel: 'core', text: '', sealed: await mk(['alice', 'bob']) } });
     assert.equal(ok.status, 200, JSON.stringify(ok));
-    const bad = await call('POST', '/api/messages', { tok: tok('alice'), body: { channel: 'core', text: '', sealed: mk(['alice', 'bob', 'carol']) } });
+    const bad = await call('POST', '/api/messages', { tok: tok('alice'), body: { channel: 'core', text: '', sealed: await mk(['alice', 'bob', 'carol']) } });
     assert.equal(bad.status, 400);
     assert.equal(bad.code, 'bad_envelope');
     assert.match(bad.error, /carol isn't in #core/);
@@ -563,8 +537,7 @@ describe('sealed private channels and direct messages', () => {
     const dm = (await call('POST', '/api/dm', { tok: tok('alice'), body: { with: 'carol' } })).channel.name;
     assert.match(await rep(['post', 'before the change', '--channel', dm, '--profile', 'alice']), /sealed for the 1 member/);
     // carol's keys change on the relay (a new machine, or a relay lying): alice pinned the old ones
-    const pub = (kind) => crypto.generateKeyPairSync(kind).publicKey.export({ format: 'jwk' }).x;
-    assert.equal((await call('POST', '/api/me', { tok: tok('carol'), body: { keys: { seal: pub('x25519'), sign: pub('ed25519') } } })).status, 200);
+    assert.equal((await call('POST', '/api/me', { tok: tok('carol'), body: { keys: (await pq.memberKeys()).pub } })).status, 200);
     const count = async () => (await call('GET', `/api/messages?channel=${dm}&limit=1000`, { admin: ADMIN })).messages.filter((m) => m.kind === 'post').length;
     const before = await count();
     assert.match(await rep(['post', 'after the change', '--channel', dm, '--profile', 'alice']), /Not sealing to @carol: its keys changed/);
