@@ -21,27 +21,37 @@
 // What it matches is what the call would reach, not how it's spelled: an address as the web reads
 // it (dot segments, %-escapes, 127.1 and the other forms of this machine), a path with its `..`
 // resolved (in a command, from each folder it changes into too, and as the disk takes each one,
-// after a link as well), its links followed (in a command by a bare name or a glob too, and one to
-// a file not made yet) and, on macOS and Windows, in any letter case, a profiles folder by what
-// it is as well (its device and inode, told by the same code as rep.mjs's: the inside section), so
+// after a link as well), its links followed (in a command by a bare name or a glob too, a link at
+// any depth under a **, and one to a file not made yet) and, on macOS and Windows, in any letter
+// case, a profiles folder by what it is as well (its device and inode, told by the same code as
+// rep.mjs's: the inside section), so
 // any other path to it names it (macOS's /System/Volumes/Data/…, /.vol/…, a bind mount, a link's
 // target written so), in a command too, and a command with its quotes, escapes and the variables
 // it sets taken out, globs and braces that could name a profiles folder included: $'…' decoded as
 // bash and zsh decode it, zsh's own glob syntax ((a|b), qualifiers such as (D), EXTENDED_GLOB's
 // forms) and bash's extglob read as wide as a shell takes them, a brace sequence of characters
 // ({-..0}) as the characters it makes, a glob's leading * or ? taken to match dot folders where
-// the command sets an option that makes it (dotglob, GLOBIGNORE, FIGNORE, GLOB_DOTS), a parameter
+// the command sets an option that makes it (dotglob, GLOBIGNORE, FIGNORE, GLOB_DOTS), and the dot
+// folders that are there where it doesn't (the person's startup files may set one), a parameter
 // operator (${x/a/b}, ${x#a}, zsh's :s) worked out on a variable the command set and refused in a
-// path where it can't be, and a profiles folder's name in quotes read as a path unless it's a
-// search's pattern (grep ".obysphere").
+// path where it can't be, a profiles folder's name in quotes read as a path unless it's a
+// search's pattern (grep ".obysphere") or an option's value, by the search's options (grep -A 3
+// '.obysphere'), and a variable the command hasn't set by then (one a hook's environment file
+// exports) refused in a word of a command that reads or changes files, after a redirection, or in
+// a command that runs code it's given, unless the shell sets it or the guard knows its value (HOME,
+// PWD, TMPDIR, CLAUDE_PROJECT_DIR). Glob's pattern and Grep's globs are read as ripgrep
+// reads them for Claude Code (dot folders too, a glob without a / at any depth), against the
+// files in each profiles folder.
 //
 // The reason it gives tells Claude to ask you. It's a guard, not the lock: your console asks for
 // you as well. It can't follow what's assembled while a command runs (a name built by a program or
-// another language, a script file, base64 piped to a shell, a variable set by an earlier command,
-// xargs), a glob option set outside the command (in the shell's startup files), a search of the whole home folder that names none of a profile's
-// files, nor a console on a port outside 4840-4899 reached without its secret's header. It's
-// small and quick, and on an error of its own it lets the call through, so it never stops a
-// session. It reads only the variables it names, and runs nothing.
+// another language, a script file, base64 piped to a shell, a variable read takes from a pipe,
+// one a program it doesn't list reads (git diff --no-index), or a hook's environment file
+// changing one it knows), a search of the whole home folder that names none of a profile's files
+// (Grep with no glob, grep -r: ripgrep and grep read dot folders too), nor a console on a port
+// outside 4840-4899 reached without its secret's header. It's small and quick, and on an error of
+// its own it lets the call through, so it never stops a session. It reads only the variables it
+// names, and runs nothing.
 //
 // No dependencies.
 
@@ -382,10 +392,14 @@ function keepQuoted(cmd) {
   return out + hideQuoted(cmd.slice(from));
 }
 
+// the variables a Bash call's shell starts with that hold a folder, as the guard has them: Claude
+// Code gives a hook its own environment, which each new shell it starts for a call takes too
+const STARTS = Object.entries({ TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP, CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR }).filter(([, v]) => typeof v === 'string' && v);
 // a command line with its quotes and escapes taken out, and the variables it sets (or HOME,
-// OBYSPHERE_HOME) put in: what the shell would run
-function flatten(cmd) {
-  const vars = new Map([['HOME', HOME], ['USERPROFILE', HOME], ['OBYSPHERE_HOME', PROFILES || path.join(HOME, '.obysphere')]]);
+// OBYSPHERE_HOME, the session's folder as PWD and OLDPWD, as zsh starts with them, the others
+// above) put in: what the shell would run
+function flatten(cmd, cwd = process.cwd()) {
+  const vars = new Map([['HOME', HOME], ['USERPROFILE', HOME], ['OBYSPHERE_HOME', PROFILES || path.join(HOME, '.obysphere')], ['PWD', cwd], ['OLDPWD', cwd], ...STARTS]);
   for (const m of cmd.matchAll(/(?:^|[\s;&|(])(?:(?:export|local|readonly|declare|typeset)\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)=('[^']*'|"(?:[^"\\]|\\.)*"|[^\s;&|)]*)/g))
     vars.set(m[1], m[2].replace(/^(['"])([\s\S]*)\1$/, '$2'));
   const plain = (s) => s.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (all, a, b) => (vars.has(a || b) ? vars.get(a || b) : all));
@@ -598,13 +612,17 @@ function operated(t, vars) {
   return parts.join('');
 }
 // zsh's modifiers on an unbraced $x ($x:s/a/b/, which bash reads as $x and the text after it): the
-// word as zsh makes it, beside the word as written. One it can't work out, in a path, is anything
+// word as zsh makes it, beside the word as written. One it can't work out, in a path, is anything,
+// but where the word starts with the variable (or user@ and it), as a remote's host:path does: a
+// command that reads files refuses that variable anyway (strangers)
 function zshModded(t, vars) {
   return t.replace(/(?<=^|[\s;&|<>()`])([^\s;&|<>()`$]*)\$([A-Za-z_]\w*)((?::g?[a-zA-Z&])[^\s;&|<>()`]*)/g, (all, pre, name, rest, at) => {
     const v = known(vars, name);
     const z = v === null ? null : zshMods(v, rest);
     if (z && z[1] > 0) return `${pre}${z[0]}${rest.slice(z[1])} ${all}`;
     if (!/^:g?[s&]/.test(rest)) return all;
+    // a word that starts with a host (scp $host:src/x, rsync, user@$host:…) names a remote's path
+    if (v === null && /^(?:[^\s/@]*@)?$/.test(pre)) return all;
     const slashes = (i, j) => t.slice(i, j).split('/').length - 1;
     return pathLike(t, at, at + pre.length, at + all.length, at + all.length, slashes) || /\//.test(rest) ? `${pre}{.,}*${rest.replace(/^[^/]*/, '')} ${all}` : all;
   });
@@ -884,20 +902,76 @@ const isLink = (p) => !!lstatOf(p)?.isSymbolicLink();
 // a glob in a command as the shell expands it on the disk, from the session's folder, its `..`
 // kept: into `out`, each path it names that goes through a link (a link it names, as `cat *` names
 // one in the session's folder, or one before a `..`; with dots, a dot name a leading `*` or `?`
-// matched as well). false when it reads more than it can in time, or when, with dots, a `**` (any
-// depth of folders, dot folders too) starts from a folder that holds a profiles folder or is in one
+// matched as well). dots: true where the command sets an option that lets them match dot names,
+// 'assumed' where it may be set outside the command (the person's startup files), and then a path
+// is named through a dot name only when it's there, as a glob names only what's there. false when
+// it reads more than it can in time, or when, with dots, a `**` (any depth of folders, dot folders
+// too) starts from a folder that holds a profiles folder or is in one, or meets a link (at any
+// depth) into a profiles folder or to a folder that holds one
 function expand(cwd, w, out, dots = false) {
-  let at = [[w.startsWith('/') ? '' : slash(cwd).replace(/\/+$/, ''), false]];
+  let at = [[w.startsWith('/') ? '' : slash(cwd).replace(/\/+$/, ''), false, false]];
   let read = 0;
-  const segs = w.split('/').filter((seg) => seg && seg !== '.');
+  let links = 0;
+  // a `**` (zsh's; bash's with globstar; one with more in its segment, as zsh's GLOB_STAR_SHORT
+  // reads **.json) from a folder: the folders under it at any depth, each [path, through a link],
+  // walked through folders as they are, as the shell walks them, and through links to folders
+  // as well for zsh's ***. Each link met is judged by what it leads to, as the shell may name
+  // anything through it; null when one leads into a profiles folder or to a folder that holds
+  // one, or when it reads more than it can in time
+  const deep = (from, follow) => {
+    const dirs = [[from, false]];
+    const seen = new Set([idAt(from || '/')]);
+    for (let k = 0; k < dirs.length; k++) {
+      const [d, via] = dirs[k];
+      if (d.length > 4096) continue;
+      let names = [];
+      try {
+        names = fs.readdirSync(d || '/', { withFileTypes: true });
+      } catch {}
+      if ((read += names.length) > 65536 || dirs.length > 65536) return null;
+      for (const e of names) {
+        if (e.name[0] === '.' && !dots) continue;
+        const p = `${d}/${e.name}`;
+        if (e.isSymbolicLink()) {
+          if (++links > 4096 || closed(p) || above(p)) return null;
+          const id = follow && statOf(p)?.isDirectory() ? idAt(p) : null;
+          if (id && !seen.has(id)) dirs.push([p, true]), seen.add(id);
+        } else if (e.isDirectory()) dirs.push([p, via]);
+      }
+    }
+    return dirs;
+  };
+  // **/** names what ** does
+  const segs = w.split('/').filter((seg, k, all) => seg && seg !== '.' && !(/^\*{2,3}$/.test(seg) && seg === all[k - 1]));
+  if (segs.filter((seg) => seg.includes('**')).length > 8) return false; // more than it reads in time
   for (const [i, seg] of segs.entries()) {
     const re = globRe(seg);
     const next = [];
-    for (const [d, linked] of at) {
+    for (const [d, linked, dotted] of at) {
       if (d.length > 4096) continue; // no path that long is on the disk, nor does the shell expand one
       if (dots && seg.includes('**') && (above(d || '/') || closed(d || '/'))) return false;
+      if (seg.includes('**')) {
+        const dirs = deep(d, seg.includes('***'));
+        if (!dirs) return false;
+        // ** alone: the folders it reaches, for what follows; with more in its segment, the names
+        // there it matches
+        if (/^\*{2,3}$/.test(seg)) {
+          if (i < segs.length - 1) for (const [x, via] of dirs) next.push([x, linked || via, dotted]);
+          continue;
+        }
+        const one = globRe(seg.replace(/\*{2,3}/g, '*'));
+        for (const [x, via] of dirs) {
+          let names = [];
+          try {
+            names = fs.readdirSync(x || '/', { withFileTypes: true });
+          } catch {}
+          if ((read += names.length) > 65536) return false;
+          for (const e of names) if (one.test(e.name) && (dots || e.name[0] !== '.')) next.push([`${x}/${e.name}`, linked || via || e.isSymbolicLink(), dotted]);
+        }
+        continue;
+      }
       if (!re) {
-        next.push([`${d}/${seg}`, linked || isLink(`${d}/${seg}`)]);
+        next.push([`${d}/${seg}`, linked || isLink(`${d}/${seg}`), dotted]);
         continue;
       }
       let names = [];
@@ -912,13 +986,16 @@ function expand(cwd, w, out, dots = false) {
         if (!re.test(e.name) || (dot && !dots)) continue;
         const p = `${d}/${e.name}`;
         if (i < segs.length - 1 && !(e.isDirectory() || (e.isSymbolicLink() && statOf(p)?.isDirectory()))) continue;
-        next.push([p, linked || dot || e.isSymbolicLink()]);
+        next.push([p, linked || dot || e.isSymbolicLink(), dotted || dot]);
       }
     }
     if (next.length > 65536) return false;
-    at = next;
+    // each path once (the first way it's reached through a link, or a dot name, kept)
+    const once = new Map();
+    for (const x of next) if (!once.has(x[0]) || (x[1] && !once.get(x[0])[1])) once.set(x[0], x);
+    at = [...once.values()];
   }
-  for (const [p, linked] of at) if (linked) out.add(p);
+  for (const [p, linked, dotted] of at) if (linked && (dots !== 'assumed' || !dotted || there(p))) out.add(p);
   return true;
 }
 
@@ -1005,11 +1082,67 @@ function denied(why) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }) + '\n', () => process.exit(0));
 }
 
-// whether a quoted word is the pattern a search looks for (grep ".obysphere"), from what's before it
-// in its command: rg's, grep's (egrep, fgrep) or git grep's first word that isn't an option, with
-// no pattern given by -e or -f before it, or the word after -e. Anywhere else it may be a path
-// (cd, pushd, cp, a file grep reads), so it's judged as one
-const VALUED = /^(?:-[A-Za-z]*[efABCmdDgtTM]|--(?:regexp|file|glob|iglob|type|type-not|max-count|after-context|before-context|context|pre|pre-glob|ignore-file|path-separator|replace|sort|sortr|encoding|engine|max-columns|max-depth|max-filesize|threads|colors|context-separator|dfa-size|regex-size-limit|include|exclude|exclude-dir|label|binary-files|devices|directories|color|field-[a-z-]+))$/;
+// a search's words by its tool's options: grep's (egrep, fgrep; macOS's takes --context's and
+// --color's value only after =), rg's and git grep's. Each option letter or name here takes the
+// next word as its value when none is attached (-A 3, --after-context 3; -A3 and --context=3 take
+// none). The first word that's neither an option nor a value is the pattern, unless -e or -f gave
+// one; the rest are paths. Each word's role: pattern, path (a file, or a glob of what's searched),
+// value (any other) or option
+const SEARCH = {
+  grep: ['ABCDdefm', 'after-context|before-context|max-count|regexp|file|exclude|include|exclude-dir|include-dir|exclude-from|label|binary-files|devices|directories|group-separator'],
+  rg: ['ABCdEefgjmMrtT', 'after-context|before-context|context|max-count|regexp|file|glob|iglob|type|type-not|type-add|type-clear|pre|pre-glob|ignore-file|path-separator|replace|sort|sortr|encoding|engine|max-columns|max-depth|max-filesize|threads|colors?|context-separator|field-context-separator|field-match-separator|dfa-size-limit|regex-size-limit|hostname-bin|hyperlink-format'],
+  git: ['ABCefm', 'after-context|before-context|context|max-count|regexp|file|max-depth|threads'],
+};
+const SEARCH_PATHS = /^(?:-[fg]|--(?:file|glob|iglob|exclude-from|ignore-file|pre|pre-glob|hostname-bin|include|exclude|exclude-dir|include-dir))$/;
+function searchRoles(tool, args) {
+  const [letters, names] = SEARCH[tool];
+  const named = new RegExp(`^--(?:${names})$`);
+  const roles = [];
+  let given = false;
+  let opts = true;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (opts && a === '--') {
+      opts = false;
+      roles.push('option');
+      continue;
+    }
+    if (!opts || !/^-./.test(a)) {
+      roles.push(given ? 'path' : 'pattern');
+      given = true;
+      continue;
+    }
+    roles.push('option');
+    let takes = null;
+    if (a.startsWith('--')) {
+      if (/^--(?:regexp|file)(?:=|$)/.test(a)) given = true;
+      if (named.test(a)) takes = a;
+    } else
+      for (let j = 1; j < a.length; j++)
+        if (letters.includes(a[j])) {
+          if ('ef'.includes(a[j])) given = true;
+          if (j === a.length - 1) takes = `-${a[j]}`;
+          break;
+        }
+    if (takes && i + 1 < args.length) {
+      roles.push(/^(?:-e|--regexp)$/.test(takes) ? 'pattern' : SEARCH_PATHS.test(takes) ? 'path' : 'value');
+      i++;
+    }
+  }
+  return roles;
+}
+// a search's tool and its words, from a command's words: rg, grep (egrep, fgrep) or git grep, after
+// any variables set for it; null for another command
+function searchOf(w) {
+  let i = 0;
+  while (i < w.length && /^[A-Za-z_]\w*=/.test(w[i])) i++;
+  if (w[i] === 'git' && w[i + 1] === 'grep') return ['git', w.slice(i + 2)];
+  if (/^(?:rg|grep|egrep|fgrep)$/.test(w[i] || '')) return [w[i] === 'rg' ? 'rg' : 'grep', w.slice(i + 1)];
+  return null;
+}
+// whether a quoted word is the pattern a search looks for (grep ".obysphere"), or an option's value
+// that names no file (grep -A 3 '.obysphere'), from what's before it in its command. Anywhere
+// else it may be a path (cd, pushd, cp, a file grep reads), so it's judged as one
 function searchPattern(before) {
   const w = before
     .split(/[;&|(\n`]|\$\(/)
@@ -1018,26 +1151,297 @@ function searchPattern(before) {
     .split(/\s+/)
     .filter(Boolean)
     .map((x) => x.replace(/^(['"])(.*)\1$/, '$2'));
+  const s = searchOf(w);
+  return !!s && /^(?:pattern|value)$/.test(searchRoles(s[0], [...s[1], '\0']).at(-1));
+}
+
+// ===== a variable the command doesn't set (#274)
+// Claude Code starts a new shell for each Bash call, with Claude Code's environment (the hook's
+// too), the person's shell options and functions, and what its hooks' environment files export. A
+// variable an earlier call set is gone; one such a file exports (direnv's, from a project's .envrc,
+// say) is there, with a value the guard can't see. So in a command that reads, copies or changes
+// files by their names, a word with a variable the command hasn't set by then is refused, unless
+// it's one the shell sets itself or one the guard knows (HOME, PWD, TMPDIR, CLAUDE_PROJECT_DIR: put
+// in as it has them), and so is one after a redirection in any command, and one anywhere in a
+// command that runs code it's given (sh -c, eval, source, alias, xargs, a here-document to a
+// shell). Where no file is named it isn't: a search's pattern (grep "$x"), jq's program, a
+// here-document to a command that only reads it, a word in single quotes, a comment
+const OWN = new Set('HOME USERPROFILE OBYSPHERE_HOME PWD OLDPWD TMPDIR TMP TEMP CLAUDE_PROJECT_DIR PATH USER LOGNAME SHELL LANG TERM HOSTNAME HOST UID EUID GID PPID BASHPID RANDOM SECONDS LINENO BASH_VERSION BASH_VERSINFO ZSH_VERSION OSTYPE HOSTTYPE MACHTYPE IFS OPTIND OPTARG REPLY PIPESTATUS pipestatus status SHLVL EPOCHSECONDS EPOCHREALTIME COLUMNS LINES BASH_SOURCE FUNCNAME BASH_LINENO _'.split(' '));
+const READS = /^(?:cat|tac|head|tail|less|more|most|bat|batcat|nl|od|xxd|hexdump|hd|strings|base64|base32|file|stat|wc|sort|uniq|cut|paste|join|comm|cmp|diff|diff3|sdiff|fold|fmt|pr|rev|column|expand|unexpand|tee|sed|gsed|awk|gawk|mawk|nawk|jq|yq|grep|egrep|fgrep|rg|ag|ack|ugrep|find|fd|ls|tree|du|cp|mv|ln|install|rsync|scp|sftp|tar|gtar|bsdtar|zip|unzip|gzip|gunzip|zcat|zless|zgrep|bzip2|bunzip2|bzcat|xz|unxz|xzcat|zstd|zstdcat|7zz?|7za|dd|touch|rm|rmdir|shred|truncate|chmod|chown|chgrp|chflags|xattr|open|cd|pushd|readlink|realpath|md5|md5sum|shasum|sha\d+sum|cksum|sum|b2sum|openssl|gpg|plutil|sqlite3|iconv|python[\d.]*|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|vim?|nvim|view|nano|emacs|ed|ex|split|csplit|look|lpr?|curl|wget|nc|ncat|socat)$/;
+// what runs code it's given (its words, or what's piped to it), and what runs a program from a
+// here-document
+const RUNS = /^(?:sh|bash|zsh|dash|ksh|fish|eval|source|\.|alias)$/;
+const CODE = /^(?:python[\d.]*|node|nodejs|deno|bun|ruby|perl|php|lua|osascript)$/;
+// what runs the command after it, and its options that take a value
+const WRAPS = { env: 'uCS', command: '', builtin: '', exec: 'a', nohup: '', nice: 'n', sudo: 'ugCDhprTU', doas: 'uC', time: '', timeout: 'sk', stdbuf: 'ioe', xargs: 'InPLsdEa', caffeinate: 'tw' };
+const RESERVED = /^(?:if|then|else|elif|do|while|until|!|time|\{|\}|coproc|done|fi|esac)$/;
+const ASSIGN = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/;
+const bare = (w) => w.replace(/[\\'"\uE012]/g, '');
+// a simple command's words parsed: where its name is (after reserved words, variables set for it
+// and what runs it: env, sudo, xargs, …), the name, and what ran it
+function commandParts(words) {
   let i = 0;
-  while (i < w.length && /^[A-Za-z_]\w*=/.test(w[i])) i++;
-  if (w[i] === 'git' && w[i + 1] === 'grep') i += 2;
-  else if (/^(?:rg|grep|egrep|fgrep)$/.test(w[i] || '')) i++;
-  else return false;
-  const opts = w.slice(i);
-  if (/^(?:-[A-Za-z]*e|--regexp)$/.test(opts.at(-1) || '')) return true;
-  return opts.every((o) => o.startsWith('-') && !VALUED.test(o) && !/^-[A-Za-z]*[ef]|^--(?:regexp|file)=/.test(o));
+  while (i < words.length && (RESERVED.test(words[i]) || ASSIGN.test(words[i]))) i++;
+  const wraps = [];
+  for (let w; i < words.length && Object.hasOwn(WRAPS, (w = bare(words[i]).split('/').pop())); ) {
+    wraps.push(w);
+    for (i++; i < words.length && (/^-/.test(words[i]) || ASSIGN.test(words[i])); i++) if (WRAPS[w] && new RegExp(`^-[${WRAPS[w]}]$`).test(words[i])) i++;
+    if (w === 'timeout' && i < words.length) i++;
+  }
+  return { at: i, name: fold(bare(words[i] || '').split('/').pop()), wraps };
+}
+// the words after a command's name that could name a file: a Set of their indexes, for a command
+// that reads, copies or changes files; null for another
+const NO_FILE = {
+  // curl's and wget's options whose value names no file (unless it starts with @: a file's)
+  curl: 'H|A|u|e|X|m|-header|-user-agent|-user|-referer|-request|-max-time|-connect-timeout|-retry|-oauth2-bearer',
+  wget: 'U|-header|-user-agent|-user|-password|-http-user|-http-password|-referer',
+  // and find's tests whose value is a pattern or a number
+  find: 'name|iname|path|ipath|wholename|iwholename|regex|iregex|lname|ilname|type|xtype|maxdepth|mindepth|size|mtime|mmin|atime|amin|ctime|cmin|perm|user|group|uid|gid|links|inum',
+};
+function fileWords(name, args) {
+  if (!READS.test(name)) return null;
+  const all = new Set(args.keys());
+  const search = searchOf([name, ...args]);
+  if (search) {
+    const roles = searchRoles(search[0], search[1]);
+    return new Set([...all].filter((k) => !/^(?:pattern|value)$/.test(roles[k])));
+  }
+  if (Object.hasOwn(NO_FILE, name)) {
+    const valued = new RegExp(`^-(?:${NO_FILE[name]})$`);
+    const attached = name === 'find' ? /^$/ : new RegExp(`^-(?:[${NO_FILE[name].split('|').filter((x) => x.length === 1).join('')}].|-(?:${NO_FILE[name].split('|').filter((x) => x.length > 1).map((x) => x.slice(1)).join('|')})=)`);
+    for (let k = 0; k < args.length; k++) {
+      if (valued.test(args[k]) && !args[k + 1]?.startsWith('@')) all.delete(++k);
+      else if (attached.test(args[k]) && !/^-[a-zA-Z]@|=@/.test(args[k])) all.delete(k);
+      else if (name === 'find' && /^-(?:exec|execdir|ok|okdir)$/.test(args[k])) {
+        // the command it runs, to its ; or +, read as that command
+        const end = args.findIndex((x, j) => j > k && /^(?:;|\\;|\+)$/.test(x));
+        const sub = args.slice(k + 1, end < 0 ? args.length : end);
+        const own = fileWords(fold(sub[0]?.split('/').pop() || ''), sub.slice(1));
+        for (let j = 0; j < sub.length; j++) if (j === 0 || !own || !own.has(j - 1)) all.delete(k + 1 + j);
+        k = end < 0 ? args.length : end;
+      }
+    }
+    return all;
+  }
+  if (!/^[jy]q$/.test(name)) return all;
+  // jq's program (the first word that isn't an option, unless -f gave a file), and --arg's and
+  // --argjson's name and value
+  let given = false;
+  for (let k = 0; k < args.length; k++) {
+    if (/^(?:-f|--from-file)$/.test(args[k])) given = true;
+    if (/^--(?:arg|argjson)$/.test(args[k])) all.delete(k + 1), all.delete(k + 2), (k += 2);
+    else if (/^--(?:slurpfile|rawfile|indent)$/.test(args[k])) all.delete(k + 1), k++;
+    else if (!args[k].startsWith('-') && !given) all.delete(k), (given = true);
+  }
+  return all;
+}
+// the command as the shell expands it, the same length where it can be: in '…' and $'…' (unless a
+// shell runs the command's words) and after a backslash, a $ made inert; a comment left out; a
+// here-document's body left out, unless a shell runs it (it stays as commands) or a program does
+// (python3 <<EOF: it's read as that program's words, when the shell expands it)
+function expandable(cmd, singles) {
+  let out = '';
+  let dq = false;
+  const ends = []; // here-documents whose bodies start on the next line: [delimiter, tabs stripped, a program's]
+  const inert = (s) => (singles ? s : s.replace(/[$`]/g, '\uE011'));
+  let line = 0; // where the simple command starts, and its name once a here-document asks for it
+  let name = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (!dq && /[;&|\n(]/.test(c)) [line, name] = [i + 1, null];
+    if (c === '\\') {
+      const d = cmd[i + 1] ?? '';
+      out += d === '$' || d === '`' ? (singles ? d : '\uE011') : /['"\\]/.test(d) ? '\uE012' : d === '\n' ? '' : d;
+      i++;
+    } else if (c === '\n' && ends.length) {
+      let j = i + 1;
+      let words = '';
+      for (const [d, tabs, code] of ends.splice(0)) {
+        const from = j;
+        let to = j;
+        for (;;) {
+          const e = cmd.indexOf('\n', j);
+          const line = cmd.slice(j, e < 0 ? cmd.length : e);
+          to = j;
+          j = e < 0 ? cmd.length : e + 1;
+          if (e < 0 || (tabs ? line.replace(/^\t+/, '') : line) === d) break;
+        }
+        if (code) words += ` ${cmd.slice(from, to).replace(/[\s;&|()<>`'"\\]+/g, ' ')}`;
+      }
+      out += `${words}\n`;
+      i = j - 1;
+    } else if (dq) {
+      if (c === '"') dq = false;
+      out += c;
+    } else if (c === '"') {
+      dq = true;
+      out += c;
+    } else if (c === '$' && cmd[i + 1] === "'") {
+      let j = i + 2;
+      for (; j < cmd.length && cmd[j] !== "'"; j++) if (cmd[j] === '\\') j++;
+      out += `'${inert(cmd.slice(i + 2, j))}'`;
+      i = j;
+    } else if (c === "'") {
+      const e = cmd.indexOf("'", i + 1);
+      const j = e < 0 ? cmd.length : e;
+      out += `'${inert(cmd.slice(i + 1, j))}'`;
+      i = j;
+    } else if (c === '#' && (i === 0 || /[\s;&|()]/.test(cmd[i - 1]))) {
+      const e = cmd.indexOf('\n', i);
+      i = (e < 0 ? cmd.length : e) - 1;
+    } else if (c === '<' && cmd[i + 1] === '<' && cmd[i + 2] !== '<' && cmd[i - 1] !== '<') {
+      const m = /^<<(-?)\s*(['"]?)([^\s'"<>;&|()]{1,256})\2/.exec(cmd.slice(i, i + 300));
+      // the command it's for: the first word of its line, past variables and what runs it
+      name ??= commandParts(cmd.slice(line, Math.min(i, line + 4096)).trim().split(/\s+/).filter(Boolean)).name;
+      if (m && !RUNS.test(name)) ends.push([m[3], !!m[1], CODE.test(name) && !m[2]]);
+      out += m ? m[0] : c;
+      if (m) i += m[0].length - 1;
+    } else out += c;
+  }
+  return out;
+}
+// a simple command's words, each [word, where it starts]: quotes kept together, and a redirection
+// a word of its own
+const WORD = /\d*(?:<<<|<<-?|<>|>>|>\||&>>|&>|<&|>&|[<>])|(?:[^\s"'<>]|"[^"]*"?|'[^']*'?)+/g;
+// whether a command names a file by a variable it hasn't set by then and the guard doesn't know
+function strangers(cmd, runs) {
+  const t = expandable(cmd, runs);
+  if (!/\$\{?!?[A-Za-z_]/.test(t)) return false;
+  // each simple command, from where it starts: where it ends (at ; & | or a newline, a parenthesis
+  // or a backquote, outside quotes), the command substitutions in it (each read as one of its
+  // words) and those it's in ([where that command starts, where the substitution opens in it])
+  const seg = new Map([[0, { end: t.length, inner: [], parents: [] }]]);
+  const keys = [[0, 0]]; // [the command's start, from where on the text is in it]
+  const open = []; // [the outer command's start, the opening, where it opens, in double quotes before]
+  const begin = (at, parents) => {
+    seg.set(at, { end: t.length, inner: [], parents });
+    keys.push([at, at]);
+    return at;
+  };
+  let cur = 0;
+  let dq = false;
+  let sq = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (sq) sq = c !== "'";
+    else if (c === "'" && !dq) sq = true;
+    else if (c === '"') dq = !dq;
+    else if (((c === '(' && t[i - 1] === '$') || (c === '`' && open.at(-1)?.[1] !== '`') || (c === '(' && !dq)) && open.length < 64) {
+      const sub = c !== '(' || t[i - 1] === '$';
+      open.push([cur, sub ? c : '(', sub && c === '(' ? i - 1 : i, dq]);
+      dq = false;
+      seg.get(cur).end = i;
+      cur = begin(i + 1, sub ? [...seg.get(cur).parents.slice(-15), [cur, i]] : seg.get(cur).parents);
+    } else if (!dq && open.length && ((c === ')' && open.at(-1)[1] !== '`') || (c === '`' && open.at(-1)[1] === '`'))) {
+      seg.get(cur).end = i;
+      const [outer, , from, was] = open.pop();
+      seg.get(outer).inner.push([from, i + 1]);
+      seg.get(outer).end = t.length;
+      [cur, dq] = [outer, was];
+      keys.push([outer, i + 1]);
+    } else if (!dq && (/[;\n()]/.test(c) || (c === '|' && t[i - 1] !== '>') || (c === '&' && !/[<>]/.test(t[i - 1]) && t[i + 1] !== '>'))) {
+      seg.get(cur).end = i;
+      cur = begin(i + 1, seg.get(cur).parents);
+    }
+  }
+  // the last of a list's [_, from] at or before p
+  const lastAt = (list, p) => {
+    let lo = 0;
+    let hi = list.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (list[mid][1] <= p) lo = mid;
+      else hi = mid - 1;
+    }
+    return list.length && list[lo][1] <= p ? lo : -1;
+  };
+  const segAt = (p) => keys[lastAt(keys, p)][0];
+  // each command's words (a substitution in it one word), parsed
+  const parts = new Map();
+  for (const [start, { end, inner }] of seg) {
+    const pieces = [];
+    let at = start;
+    for (const [a, b] of inner)
+      if (a >= at && b <= end) {
+        pieces.push(t.slice(at, a), 'x'.repeat(b - a));
+        at = b;
+      }
+    const s = pieces.join('') + t.slice(at, end);
+    const words = [...s.matchAll(WORD)].map((m) => [t.slice(start + m.index, start + m.index + m[0].length), start + m.index]);
+    const p = commandParts(words.map(([w]) => w));
+    parts.set(start, { words, ...p, files: p.at < words.length ? fileWords(p.name, words.slice(p.at + 1).map(([w]) => bare(w))) : null, end, and: t.slice(end, end + 2) === '&&' });
+  }
+  // what the command sets, and from where on: a command of assignments alone (export x=… too), a
+  // loop over words, printf -v, and read, mapfile or getopts as a loop's or if's condition or
+  // before && (where they set it, or what follows doesn't run). Each [its value's text, where]
+  const sets = new Map();
+  const set = (n, at, v) => (sets.get(n) || sets.set(n, []).get(n)).push([v, at]);
+  for (const [start, { words, at, name }] of parts) {
+    const w = words.map(([x]) => x);
+    if (at === w.length || /^(?:export|local|declare|typeset|readonly|integer|float)$/.test(name))
+      for (const x of w.slice(/^(?:export|local|declare|typeset|readonly|integer|float)$/.test(name) ? at + 1 : 0)) {
+        const m = ASSIGN.exec(x);
+        if (m) set(m[1], start, x.slice(m[0].length));
+      }
+    const loop = w.findIndex((x) => /^(?:for|select|foreach)$/.test(x));
+    if (loop >= 0 && /^[A-Za-z_]\w*$/.test(w[loop + 1] || '') && ((w[loop + 2] === 'in' && w.length > loop + 3 && w[loop + 3] !== 'do') || /^\(.+/.test(w[loop + 2] || ''))) set(w[loop + 1], start, w.slice(loop + 2).join(' '));
+    if (name === 'printf' && w[at + 1] === '-v' && /^[A-Za-z_]\w*$/.test(w[at + 2] || '')) set(w[at + 2], start, '');
+    const cond = w.slice(0, at).some((x) => /^(?:while|until|if)$/.test(x)) || parts.get(start).and;
+    if (cond && /^(?:read|mapfile|readarray|getopts)$/.test(name)) {
+      const valued = name === 'read' ? /^-[dinNptu]$/ : /^-[dnOsuCc]$/;
+      for (let k = at + (name === 'getopts' ? 2 : 1); k < w.length; k++) {
+        if (valued.test(w[k])) k++;
+        else if (/^[A-Za-z_]\w*$/.test(w[k])) set(w[k], start, '');
+      }
+    }
+  }
+  // a name it doesn't know at p: not the shell's own, and not set before p, or set from one it
+  // doesn't know by then. bad: for each name, whether any of its first k sets is from one
+  const NAMES = /\$(\{[#!]?)?([A-Za-z_]\w*)/g;
+  const bad = new Map();
+  const strange = (n, p, depth = 0) => {
+    if (OWN.has(n)) return false;
+    const list = sets.get(n) || [];
+    const k = lastAt(list, p - 1) + 1;
+    if (!k || depth > 8) return true;
+    const b = bad.get(n) || bad.set(n, []).get(n);
+    for (let i = b.length; i < k; i++) b.push(!!b[i - 1] || [...list[i][0].slice(0, 4096).matchAll(NAMES)].some((m) => m[1] !== '{#' && (m[1] === '{!' || (m[2] !== n && strange(m[2], list[i][1], depth + 1)))));
+    return b[k - 1];
+  };
+  // a command that runs code it's given: any such name in it is refused
+  const code = [...parts.values()].some(({ name, wraps }) => RUNS.test(name) || wraps.includes('xargs'));
+  // whether the word at p in its simple command could name a file
+  const named = (p) => {
+    const { words, at, files, name } = parts.get(segAt(p));
+    const w = lastAt(words, p);
+    if (w < 0) return false;
+    const [word, s] = words[w];
+    const op = words[w - 1]?.[0] || '';
+    if (/^\d*(?:<<<|<<-?)$/.test(op) || /^\d*(?:<<<|<<)/.test(word)) return false;
+    if (/^\d*(?:<>|>>|>\||&>>|&>|<&|>&|[<>])$/.test(op)) return true;
+    if (!files || w <= at || !files.has(w - at - 1)) return false;
+    // a remote's host:path, the variable in its host
+    const colon = word.indexOf(':');
+    return !(/^(?:scp|rsync|sftp)$/.test(name) && colon > p - s && !word.slice(0, colon).includes('/'));
+  };
+  for (const m of t.matchAll(NAMES)) {
+    if (m[1] === '{#' || !(m[1] === '{!' || strange(m[2], m.index))) continue;
+    if (code || named(m.index) || seg.get(segAt(m.index)).parents.some(([, at]) => named(at))) return true;
+  }
+  return false;
 }
 
 // why a command line is refused, or null
 function judgeCommand(x, cwd) {
-  const flat = flatten(x);
+  const flat = flatten(x, cwd);
   const zflat = zshGlobs(flat).text;
   if (reachesConsole(x) || reachesConsole(flat) || (zflat && reachesConsole(zflat))) return CONSOLE_WHY;
   // words in quotes are an argument (grep "obysphere settings", a commit message), unless a
   // shell, eval, xargs or a command substitution runs them; and a profiles folder's name in
   // quotes alone is a word to search for where it's a search's pattern (grep ".obysphere")
   const runs = /(?:^|[\s;&|(`])(?:sh|bash|zsh|dash|ksh|fish|eval|xargs|en[v]|source)\b|\$\(|`/.test(x);
-  const words = (drop) => (runs ? flat : flatten(keepQuoted(x.replace(/(^|[\s;&|(=])('[^']*'|"(?:[^"\\]|\\.)*")(?=$|[\s;&|)])/g, (all, pre, q, at) => (drop(q, x.slice(0, at + pre.length)) ? `${pre}''` : all)))));
+  const words = (drop) => (runs ? flat : flatten(keepQuoted(x.replace(/(^|[\s;&|(=])('[^']*'|"(?:[^"\\]|\\.)*")(?=$|[\s;&|)])/g, (all, pre, q, at) => (drop(q, x.slice(0, at + pre.length)) ? `${pre}''` : all))), cwd));
   const said = words((q) => /\s/.test(q));
   const c = commandIn(said) || commandIn(zshGlobs(said).text || '');
   if (c) return `\`obysphere ${c}\` is for the person to run themselves`;
@@ -1047,7 +1451,13 @@ function judgeCommand(x, cwd) {
   const text = words((q, before) => /^.\.obysphere[^/\\\s]*.$/i.test(q) && searchPattern(before.slice(-4096)));
   const z = zshGlobs(text);
   if (z.unknown) return FILES_WHY;
-  const dots = z.dots || dotsSet(`${x}\n${flat}`);
+  // a variable it doesn't know where it could name a file (in single quotes too, where a shell,
+  // eval, alias or xargs runs the words): first, as it reads a command in one pass
+  if (strangers(x, /(?:^|[\s;&|(`])(?:sh|bash|zsh|dash|ksh|fish|eval|source|alias|xargs|\.)(?![^\s;&|)])/.test(x))) return FILES_WHY;
+  // dot names: where the command sets an option for them, or, where it sets none, those that are
+  // there, as an option set in the person's startup files may (Claude Code's shell takes their setopt
+  // and shopt)
+  const dots = z.dots || dotsSet(`${x}\n${flat}`) || 'assumed';
   if (touchesProfiles(text, cwd, dots) || (z.text && touchesProfiles(z.text, cwd, dots))) return FILES_WHY;
   return null;
 }
@@ -1074,21 +1484,130 @@ export function judge(input) {
     if (typeof file === 'string' && UP.test(slash(file)) && closed(asWritten(cwd, slash(tilde(file))))) return FILES_WHY;
     if (/^console-auth\.json$/i.test(path.basename(root))) return FILES_WHY;
   }
-  // a glob (Glob's pattern, Grep's file filter): a profiles folder it could name, or a profile's
-  // files by name from a folder above one
+  // a glob (Glob's pattern, Grep's file filter, which Claude Code splits at spaces, and at commas
+  // outside braces; one that only leaves files out names none): a profiles folder it could name, a
+  // profile's files by name from a folder above one, or a profile's file it matches as ripgrep does
   const pattern = tool === 'Glob' ? t.pattern : tool === 'Grep' ? t.glob : null;
   if (typeof pattern === 'string' && pattern) {
-    const forms = braces(pattern.slice(0, MAX_IN));
-    if (!forms) return FILES_WHY;
-    for (const form of forms) {
-      const full = slash(path.resolve(root, tilde(form)));
-      const rest = writtenInProfiles(full, full);
-      if ((rest !== null && !OPEN.test(rest)) || closed(full)) return FILES_WHY;
-      const base = full.split('/').at(-1);
-      if (/^console-auth\.json$/i.test(base) || (KEPT.test(base) && above(root))) return FILES_WHY;
+    const p = pattern.slice(0, MAX_IN);
+    const globs = tool === 'Glob' ? [p] : p.split(/\s+/).flatMap((g) => (g.includes('{') && g.includes('}') ? [g] : g.split(','))).filter((g) => g && !g.startsWith('!'));
+    let n = 0;
+    for (const glob of globs) {
+      const forms = braces(glob);
+      if (!forms || (n += forms.length) > 256) return FILES_WHY; // more than it reads in time
+      for (const form of forms) {
+        const full = slash(path.resolve(root, tilde(form)));
+        const rest = writtenInProfiles(full, full);
+        if ((rest !== null && !OPEN.test(rest)) || closed(full)) return FILES_WHY;
+        const base = full.split('/').at(-1);
+        if (/^console-auth\.json$/i.test(base) || (KEPT.test(base) && above(root))) return FILES_WHY;
+        if (ripgrepReaches(root, form)) return FILES_WHY;
+      }
     }
   }
   return null;
+}
+
+// ===== Claude Code's Glob and Grep (#274)
+// Both run ripgrep with --hidden (read from Claude Code's bundle): a glob's * matches a dot folder,
+// a glob without a / matches a name at any depth, one with a / is read from the folder searched,
+// and an absolute one from its folder before the first glob character. Links aren't followed.
+// So a glob reaches a profile's file when it matches one of the files in a profiles folder under
+// the folder searched, as they are on the disk
+
+// the profiles folders (OBYSPHERE_HOME's, and each ~/.obysphere* by name), each [the folder as the
+// disk has it, the paths of its files inside it, an instrument's left out (null past 4,096 names:
+// any)]
+let profileFiles;
+function profilesFiles() {
+  if (profileFiles) return profileFiles;
+  let names = [];
+  try {
+    names = fs.readdirSync(HOME).filter((x) => /^\.obysphere/i.test(x));
+  } catch {}
+  const dirs = new Set([PROFILES && path.resolve(PROFILES), ...names.map((x) => path.join(HOME, x))].filter(Boolean).map(canon));
+  let read = 0;
+  profileFiles = [...dirs].map((dir) => {
+    const files = [];
+    const todo = [''];
+    for (let k = 0; k < todo.length; k++) {
+      let es = [];
+      try {
+        es = fs.readdirSync(todo[k] ? `${dir}/${todo[k]}` : dir, { withFileTypes: true });
+      } catch {}
+      if ((read += es.length) > 4096) return [dir, null];
+      for (const e of es) {
+        const inner = todo[k] ? `${todo[k]}/${e.name}` : e.name;
+        if (e.isDirectory()) todo.push(inner);
+        else if (!OPEN.test(inner)) files.push(inner);
+      }
+    }
+    return [dir, files];
+  });
+  return profileFiles;
+}
+// a glob as ripgrep reads it, as a regex over a path from the folder searched
+function ripRe(g) {
+  const anchored = g.replace(/\/+$/, '').includes('/');
+  const s = g.replace(/^\/+/, '');
+  let re = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '*' && s[i + 1] === '*') {
+      let j = i;
+      while (s[j] === '*') j++;
+      if ((i === 0 || s[i - 1] === '/') && (j === s.length || s[j] === '/')) {
+        re += j === s.length ? '.*' : '(?:.*/)?';
+        i = j === s.length ? j - 1 : j;
+      } else {
+        re += '[^/]*';
+        i = j - 1;
+      }
+    } else if (c === '*') re += '[^/]*';
+    else if (c === '?') re += '[^/]';
+    else if (c === '[' && bracketEnd(s, i).end > 0) {
+      const { end, named } = bracketEnd(s, i);
+      re += named ? '[^/]' : `[${s.slice(i + 1, end).replace(/^[!^]/, '\0').replace(/[\\\]\[^]/g, '\\$&').replace('\0', '^')}]`;
+      i = end;
+    } else if (c === '\\' && i + 1 < s.length) re += esc(s[++i]);
+    else re += esc(c);
+  }
+  try {
+    return new RegExp(`^${anchored ? '' : '(?:.*/)?'}${re}$`, FOLD ? 'iu' : 'u');
+  } catch {
+    return /^/; // a form it can't read: it could be anything
+  }
+}
+// whether Glob or Grep with this glob, from the folder searched, lists or reads a profile's file
+function ripgrepReaches(root, glob) {
+  let from = root;
+  let g = slash(tilde(glob));
+  if (path.isAbsolute(g)) {
+    const k = g.search(/[*?[{]/);
+    if (k < 0) return false; // a path: judged as one
+    const cut = g.lastIndexOf('/', k);
+    from = g.slice(0, cut) || '/';
+    g = g.slice(cut + 1);
+  }
+  // a glob that starts above the folder searched, from there
+  for (g = g.replace(/^(?:\.\/)+/, ''); g.startsWith('../'); g = g.slice(3).replace(/^(?:\.\/)+/, '')) from = path.dirname(path.resolve(from));
+  // each profiles folder in the folder searched, by what the two are, and the names down to it
+  const id = idAt(path.resolve(from));
+  if (!id) return false;
+  let re;
+  for (const [dir, files] of profilesFiles()) {
+    const hit = insideOf(dir, new Set([id]), upMemo);
+    if (!hit || hit.k < 1) continue;
+    if (!files) return true;
+    re ??= ripRe(g);
+    const prefix = hit.up
+      .slice(0, hit.k)
+      .map(([p]) => path.basename(p))
+      .reverse()
+      .join('/');
+    if (files.some((f) => re.test(`${prefix}/${f}`))) return true;
+  }
+  return false;
 }
 
 // run as the hook (not imported by a test): the call on stdin, a refusal on stdout, or nothing

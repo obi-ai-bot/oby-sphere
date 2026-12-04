@@ -209,10 +209,12 @@ describe('the guard (scripts/guard.mjs)', () => {
       // a glob the shell expands to the link in home, as its own name is (#211)
       'cat ~/*',
       'ls ~/*',
+      // a variable the command doesn't set: a hook's environment file may (#274)
+      'cat $DIR/profile.json',
     ])
       assert.ok(denied(bash(command, vars)), command);
     // its instruments, and anything that isn't a profile's, stay Claude's to help with
-    for (const command of ['cat ~/.obysphere/alice/instruments/explain.md', 'ls ~/.obysphere/alice/instruments', 'cat ~/.zshrc ~/.*rc', 'ls ~/*.md', 'cat $DIR/profile.json', 'find ~/code -name settings.json', 'cp ~/code/app/settings.json ~/backup/', 'grep -rn ".obysphere" docs', 'grep -rn "console-auth.json" rep.mjs'])
+    for (const command of ['cat ~/.obysphere/alice/instruments/explain.md', 'ls ~/.obysphere/alice/instruments', 'cat ~/.zshrc ~/.*rc', 'ls ~/*.md', 'DIR=code/app; cat $DIR/profile.json', 'find ~/code -name settings.json', 'cp ~/code/app/settings.json ~/backup/', 'grep -rn ".obysphere" docs', 'grep -rn "console-auth.json" rep.mjs'])
       assert.ok(!denied(bash(command, vars)), command);
     for (const [tool_name, tool_input] of [
       ['Read', { file_path: path.join(home, '.obysphere', 'alice', 'instruments', 'explain.md') }],
