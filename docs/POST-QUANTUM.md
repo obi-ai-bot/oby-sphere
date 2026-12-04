@@ -193,7 +193,7 @@ Measured with `test/fake-upstash.mjs` and its 1 MB request limit: 5,000 messages
 
 **Rehearsing it.** `test/purge-rehearsal.mjs` loads a JSON snapshot of an Upstash database (every key with its type, TTL and value) into `test/fake-upstash.mjs`, in memory, starts this relay on it, and prints what the purge did: how many it purged, the store's floor, whether the audit chain verifies (by the relay's check and by its own, under the admin key), and anything classical still left. Nothing is written to disk, and nothing is sent anywhere but to the fake. Run it on a copy of the store before the cut (see its header for how).
 
-Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #142 say so.
+Backups taken before the purge still hold the old envelopes: `SECURITY.md` and #142 say so, and `SECURITY.md` says how to replace one (a new backup once the `purge` event is in the audit log, then the older ones deleted).
 
 ## Not in this design
 

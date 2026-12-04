@@ -486,6 +486,15 @@ describe('an unsealed Sphere has nothing to purge, and the docs say post-quantum
     assert.equal(fs.readdirSync(path.join(dir(), 'files')).length, 1, 'its file');
   });
 
+  // #256, step 3: backups taken before the purge hold the old envelopes; say so, and how to replace them
+  test('SECURITY.md says backups made before the purge still hold the old envelopes, and how to replace one', () => {
+    const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
+    const text = fs.readFileSync(path.join(root, 'SECURITY.md'), 'utf8').replace(/\s+/g, ' ');
+    const said = text.slice(text.indexOf('**Backups made before the purge still hold them**'));
+    assert.ok(said.length > 50, 'it says backups made before the purge hold them');
+    assert.ok(/^[^\n]{0,600}?make a new one once the `purge` event is in the audit log, then delete the older ones/.test(said), 'and how to replace one');
+  });
+
   test('SECURITY.md and docs/POST-QUANTUM.md say post-quantum sealing does nothing for a Sphere with sealing off, and the purge has nothing to take there', () => {
     const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
     for (const f of ['SECURITY.md', 'docs/POST-QUANTUM.md']) {
