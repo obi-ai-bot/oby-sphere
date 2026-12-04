@@ -1,3 +1,0 @@
-### Fixed
-
-- **On Redis, an instance counts what the store holds after another instance compacts the log, even when it writes just after.** An instance's write that came right after another instance's compaction still went at its place in the log, and the change counter it gave back counted that compaction too: the writing instance took it as its own, saw nothing new until its next full read (every five minutes), and kept counting the entries the compaction folded away against the Sphere's storage quota. With members' keys v2 a profile change is about 9 KB, so the stale count could pass the quota and refuse writes. Now a counter its own write didn't account for alone makes it read the log whole at its next look (`test/pools-storage.test.mjs`).

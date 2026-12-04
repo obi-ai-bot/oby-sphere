@@ -14,7 +14,7 @@ const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const exists = (f) => fs.existsSync(path.join(ROOT, f));
 const docs = () => [
   ...['README.md', 'SECURITY.md', 'API.md', 'SETTINGS.md', 'INSTRUMENTS.md', 'CONTRIBUTING.md', 'CHANGELOG.md'].filter(exists),
-  ...['docs', 'changes'].flatMap((d) => fs.readdirSync(path.join(ROOT, d)).filter((f) => f.endsWith('.md')).map((f) => `${d}/${f}`)),
+  ...['docs', 'changes'].filter(exists).flatMap((d) => fs.readdirSync(path.join(ROOT, d)).filter((f) => f.endsWith('.md')).map((f) => `${d}/${f}`)),
 ];
 // a section of a Markdown file: from its heading to the next heading of the same level or higher
 function section(md, heading) {

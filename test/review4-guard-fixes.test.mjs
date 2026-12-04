@@ -120,7 +120,7 @@ test("the guard refuses a profiles folder's quoted name used as a path, and one 
   }
 });
 
-test("a command made to be slow to read by the new spellings is read in time (the hook lets a call through after 3 s)", { skip: POSIX }, () => {
+test("a command made to be slow to read by the new spellings is read in time (within the 15 s the guard hook has, after which the call is refused)", { skip: POSIX }, () => {
   const h = home();
   const big = 256 * 1024;
   const fill = (x) => x.repeat(Math.ceil(big / x.length)).slice(0, big);
@@ -129,12 +129,12 @@ test("a command made to be slow to read by the new spellings is read in time (th
     const t = Date.now();
     guardDenies(h, command);
     const ms = Date.now() - t;
-    assert.ok(ms < 3000, `${ms} ms for ${command.slice(0, 30)}…`);
+    assert.ok(ms < 10000, `${ms} ms for ${command.slice(0, 30)}…`);
   }
   // a glob under a path too deep to be on the disk, before a profile's file: refused, in time
   const t = Date.now();
   assert.ok(guardDenies(h, `cat ${fill('a/')}*; cat ~/.obysphere/alice/profile.json`), 'the profile after a deep glob was let through');
-  assert.ok(Date.now() - t < 3000, `${Date.now() - t} ms for a deep glob`);
+  assert.ok(Date.now() - t < 10000, `${Date.now() - t} ms for a deep glob`);
 });
 
 test('the guard still lets through ordinary commands with escapes, parentheses and shell options', { skip: POSIX }, () => {

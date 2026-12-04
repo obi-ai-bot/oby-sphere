@@ -17,7 +17,7 @@ import { relabelFs, relabelRedis, v2Envelope } from './pq-purge-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
-const THIS = 'obysphere/0.7'; // this relay's version, as its start banner says it
+const THIS = 'obysphere/0.8'; // this relay's version, as its start banner says it
 const procs = new Set();
 const cleanups = [];
 after(async () => {

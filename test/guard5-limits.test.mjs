@@ -197,7 +197,7 @@ test('#274 3: a link deeper than one folder under ** is followed and judged by w
   for (const command of ['cat **/*.json >/dev/null', 'ls **/*.md', 'grep -n x **/*.json', 'wc -l pkg/**/*', 'ls **/src-link/*']) {
     const r = guardOn(h, 'Bash', { command });
     assert.ok(!r.denied, `the guard refused ${command}`);
-    assert.ok(r.ms < 3000, `${r.ms} ms for ${command}`);
+    assert.ok(r.ms < 10000, `${r.ms} ms for ${command}`);
   }
 });
 
@@ -334,7 +334,7 @@ test("#274 5: Linux's access control lists, read with getfacl (or ls): another u
   }
 });
 
-test('the new readings are made in time however long the command (the hook lets a call through after 3 s)', { skip: POSIX }, () => {
+test('the new readings are made in time however long the command (within the 15 s the guard hook has, after which the call is refused)', { skip: POSIX }, () => {
   const h = home();
   const big = 256 * 1024;
   const fill = (x) => x.repeat(Math.ceil(big / x.length)).slice(0, big);
@@ -356,6 +356,6 @@ test('the new readings are made in time however long the command (the hook lets 
   ];
   for (const [tool, input] of calls) {
     const r = guardOn(h, tool, input);
-    assert.ok(r.ms < 3000, `${r.ms} ms for ${tool} ${JSON.stringify(input).slice(0, 40)}…`);
+    assert.ok(r.ms < 10000, `${r.ms} ms for ${tool} ${JSON.stringify(input).slice(0, 40)}…`);
   }
 });
