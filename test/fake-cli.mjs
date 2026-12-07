@@ -1,8 +1,14 @@
 // Fakes for the obysphere CLI's tests: no network beyond this machine, no real Vercel.
 //   startFakeGitHub()   the releases API and the downloads, on 127.0.0.1: set `release` to
-//                       { tag, assets: { name: bytes } } (or null for "no release yet"), `main` to
-//                       a tarball; `requests` lists every path asked for; `hook(url, req, res)`,
-//                       when set, answers first (a redirect, an endless body) and returns true
+//                       { tag, assets: { name: bytes } } (or null for "no release yet");
+//                       `requests` lists every path asked for; `hook(url, req, res)`, when set,
+//                       answers first (a redirect, an endless body) and returns true
+//   release(v, bytes)   a release as GitHub serves it: the tarball, SHA256SUMS (with an image's
+//                       line, as the Release workflow writes it) and its two signatures (#275), made
+//                       with the test keys when first asked for; options break one part
+//   TEST_RELEASE_ENV    what tells obysphere and install.sh to check releases against the test keys
+//                       (they take it only with OBYSPHERE_TEST=1 and a download server on this machine)
+//   makeReleaseKeys()   another key pair, as { private, public } in the secret's and the pin's form
 //   buildApp(dir, v)    a tarball of this app (the files an install needs), with package.json at
 //                       version v, made with the system's tar
 //   makeFakeVercel(dir) a `vercel` on PATH that records each call (argv, folder, the files in it,
@@ -11,13 +17,14 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import crypto, { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { TEST_RELEASE_PRIVATE, TEST_RELEASE_PUBLIC } from './fixtures/release-test-keys.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export function startFakeGitHub() {
-  const gh = { release: null, main: null, requests: [], hook: null };
+  const gh = { release: null, requests: [], hook: null };
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
     gh.requests.push(u.pathname);
@@ -29,7 +36,6 @@ export function startFakeGitHub() {
     if (u.pathname === '/api/releases/latest') return gh.release ? send(200, JSON.stringify({ tag_name: gh.release.tag, name: gh.release.tag }), 'application/json') : send(404, '{"message":"Not Found"}', 'application/json');
     const m = /^\/dl\/releases\/download\/([^/]+)\/([^/]+)$/.exec(u.pathname);
     if (m && gh.release?.tag === m[1] && gh.release.assets[m[2]]) return send(200, gh.release.assets[m[2]]);
-    if (u.pathname === '/dl/archive/refs/heads/main.tar.gz' && gh.main) return send(200, gh.main);
     send(404, 'not found', 'text/plain');
   });
   return new Promise((resolve) =>
@@ -42,11 +48,55 @@ export function startFakeGitHub() {
 
 export const sha256 = (b) => createHash('sha256').update(b).digest('hex');
 
-// a release as GitHub serves it: the tarball and its SHA256SUMS (or a wrong one)
-export function release(version, bytes, { badSum = false, noLine = false } = {}) {
+// ---- signed releases (#275): the Release workflow's signatures, made here with the test keys
+export const TEST_RELEASE_ENV = { OBYSPHERE_TEST_RELEASE_KEYS: TEST_RELEASE_PUBLIC };
+export const SIG_FILES = { 'ml-dsa-87': 'SHA256SUMS.ml-dsa-87.sig', 'slh-dsa-shake-256s': 'SHA256SUMS.slh-dsa-shake-256s.sig' };
+const CONTEXT = Buffer.from('obysphere/release/v1');
+const privateKeys = (text) => {
+  const o = JSON.parse(text);
+  return {
+    'ml-dsa-87': crypto.createPrivateKey({ key: Buffer.from(o['ml-dsa-87'], 'base64url'), format: 'raw-seed', asymmetricKeyType: 'ml-dsa-87' }),
+    'slh-dsa-shake-256s': crypto.createPrivateKey({ key: Buffer.from(o['slh-dsa-shake-256s'], 'base64url'), format: 'raw-private', asymmetricKeyType: 'slh-dsa-shake-256s' }),
+  };
+};
+// SLH-DSA-SHAKE-256s takes about a second to sign: each signature is made once, when first asked for
+const signed = new Map();
+export function signSums(sums, alg, keys = TEST_RELEASE_PRIVATE) {
+  const at = `${alg} ${keys} ${sha256(sums)}`;
+  if (!signed.has(at)) signed.set(at, crypto.sign(null, sums, { key: privateKeys(keys)[alg], context: CONTEXT }));
+  return signed.get(at);
+}
+export function makeReleaseKeys() {
+  const ml = crypto.createPrivateKey({ key: crypto.randomBytes(32), format: 'raw-seed', asymmetricKeyType: 'ml-dsa-87' });
+  const slh = crypto.generateKeyPairSync('slh-dsa-shake-256s').privateKey;
+  const pub = (k) => crypto.createPublicKey(k).export({ format: 'raw-public' }).toString('base64url');
+  return {
+    private: JSON.stringify({ 'ml-dsa-87': ml.export({ format: 'raw-seed' }).toString('base64url'), 'slh-dsa-shake-256s': slh.export({ format: 'raw-private' }).toString('base64url') }),
+    public: JSON.stringify({ 'ml-dsa-87': pub(ml), 'slh-dsa-shake-256s': pub(slh) }),
+  };
+}
+
+// a release as GitHub serves it: the tarball, SHA256SUMS and its two signatures. Options break it:
+// badSum (the wrong sum for the tarball), noLine (no line for it), keys (signed with other keys),
+// unsigned: [alg] (that signature missing), badSig: [alg] (that signature with a bit flipped), sums
+// (what's served as SHA256SUMS in place of what was signed)
+export function release(version, bytes, { badSum = false, noLine = false, keys = TEST_RELEASE_PRIVATE, unsigned = [], badSig = [], sums: served = null } = {}) {
   const file = `obysphere-${version}.tar.gz`;
   const sum = badSum ? sha256(Buffer.from('something else')) : sha256(bytes);
-  return { tag: `v${version}`, assets: { [file]: bytes, SHA256SUMS: Buffer.from(noLine ? `${sum}  other.tar.gz\n` : `${sum}  ${file}\n`) } };
+  const sums = Buffer.from(`${noLine ? `${sum}  other.tar.gz` : `${sum}  ${file}`}\n${sha256(Buffer.from(`image ${version}`))}  ghcr.io/obi-ai-bot/oby-sphere:${version}\n`);
+  const assets = { [file]: bytes, SHA256SUMS: served ?? sums };
+  for (const [alg, name] of Object.entries(SIG_FILES)) {
+    if (unsigned.includes(alg)) continue;
+    Object.defineProperty(assets, name, {
+      enumerable: true,
+      get: () => {
+        const sig = Buffer.from(signSums(sums, alg, keys));
+        if (badSig.includes(alg)) sig[sig.length >> 1] ^= 1;
+        return sig;
+      },
+    });
+  }
+  return { tag: `v${version}`, assets };
 }
 
 export function buildApp(work, version, { prefix = `obysphere-${version}` } = {}) {

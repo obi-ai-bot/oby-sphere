@@ -134,6 +134,18 @@ A member replaces its keys (a lost laptop, a leaked seed, the next suite) withou
 - The SLH-DSA signature (native in Node since 24.8) is a hedge against a lattice result: rare and long-lived, so its size doesn't matter.
 - The relay keeps each member's records and serves them with its keys; the `keys` audit event records each.
 
+## Signed releases (#275)
+
+An update is checked against keys the installed copy already holds, not only against a `SHA256SUMS` fetched over the same connection as the tarball (github.com and its API negotiate a classical key exchange).
+
+- **What's signed:** each release's `SHA256SUMS`, its exact bytes: a line for the tarball (`<sha-256>  obysphere-<version>.tar.gz`) and one for the Docker image (`<digest>  ghcr.io/obi-ai-bot/oby-sphere:<version>`, the hex of the image index's `sha256:` digest, as `docker pull …@sha256:<digest>` takes it).
+- **Two signatures, both required:** `SHA256SUMS.ml-dsa-87.sig`, ML-DSA-87 (FIPS 204, 4,627 bytes), and `SHA256SUMS.slh-dsa-shake-256s.sig`, SLH-DSA-SHAKE-256s (FIPS 205, 29,792 bytes), each detached and raw, over `SHA256SUMS` itself (pure mode, no pre-hash) under the context `obysphere/release/v1`. SLH-DSA is hash-based: a lattice result that reached ML-DSA-87 wouldn't reach it, and a release is rare enough that its size doesn't matter. It's the parameter set succession records (#278) use too.
+- **The keys:** one line of JSON, `{"ml-dsa-87":"<2,592 bytes>","slh-dsa-shake-256s":"<64 bytes>"}`, each raw public key in base64url, pinned as `RELEASE_KEYS` in `obysphere.mjs` and in `install.sh`, the same line (`test/release-signing.test.mjs` checks). The private keys are the GitHub Actions secret `OBYSPHERE_RELEASE_KEYS`, kept in the repository's `release` environment (the one the Release workflow's `keys` and `sign` jobs run in), one line in the same shape: ML-DSA-87's 32-byte seed and SLH-DSA-SHAKE-256s's 128-byte private key. `node scripts/sign-release.mjs keygen <file>` makes a pair: the private keys go to a new file only its owner reads (never inside the repository), and only the two lines to pin are printed.
+- **Checking:** `obysphere update` and `install.sh` (with the `node` it requires) download `SHA256SUMS` and both signatures first, and go on only when both verify under the pinned keys; then the tarball, whose SHA-256 must be the one `SHA256SUMS` lists for it. A missing signature, one bad half, the wrong keys, or a `SHA256SUMS` changed by one byte is refused, and nothing is installed. `--allow-downgrade` takes only a signed release too. What a version was checked against is kept beside it (`signed/<version>/`), and `--rollback` checks it again, under the running copy's keys, before it goes back.
+- **Signing:** the Release workflow, in this order: the tests; `keys` (the secret's keys are the pinned ones, and the pinned ones aren't the test keys of `test/fixtures/release-test-keys.mjs`) before anything is published; the image, pushed; `sign` (the tarball, `SHA256SUMS` with the image's digest, both signatures, each checked under the pinned keys before it's written); the release, by a job that runs none of the repository's code. Only `keys` and `sign` see the secret, in the one step of each that runs the script, and both can only read.
+- **Replacing the keys:** a release signed by the old keys that pins the new ones, then the new secret. A copy that skipped that release can't take the ones after it: it installs again with `install.sh`. `scripts/sign-release.mjs` refuses to sign a release that pins other keys than it signs with, so that release needs its check loosened for that once.
+- **`main`** has no update channel: it's run from a git checkout.
+
 ## Envelope v3 (#254)
 
 ```json
@@ -261,6 +273,7 @@ How to check a certificate's chain, and how a Sphere offers the hybrid key excha
 | `test/pq-rehearsal.test.mjs` | #256 the rehearsal tool, on a synthetic snapshot only | passes |
 | `test/crypto-inventory.test.mjs` | #257 `SECURITY.md`'s table of algorithms against what the code hands `node:crypto`, both ways | passes |
 | `test/pq-docs.test.mjs` | #257 no FIPS 140 claim, the runbook's commands; #281 the second suite and the watch list | passes |
+| `test/release-signing.test.mjs` | #275 the pinned keys (the same in both files), the signing script, `obysphere update`, `--allow-downgrade`, `--rollback` and `install.sh` against a tampered `SHA256SUMS`, a missing signature, one bad half and the wrong keys; the Release workflow's order and who sees the secret, run end to end on this machine | passes |
 
 On Node 22 every pq test fails, saying it needs Node 24.22 or newer. To run them on another Node:
 

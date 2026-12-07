@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startFakeGitHub, buildApp, release } from './fake-cli.mjs';
+import { startFakeGitHub, buildApp, release, TEST_RELEASE_ENV } from './fake-cli.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const INSTALL = path.join(ROOT, 'install.sh');
@@ -30,7 +30,7 @@ describe("install.sh's downloads", () => {
     gh?.close();
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   });
-  const shEnv = (home, extra = {}) => ({ PATH: `${NODE_DIR}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, TMPDIR: tmp, SHELL: '/bin/zsh', OBYSPHERE_TEST: '1', OBYSPHERE_RELEASES_API: gh.api, OBYSPHERE_DOWNLOAD_BASE: gh.download, ...extra });
+  const shEnv = (home, extra = {}) => ({ PATH: `${NODE_DIR}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, TMPDIR: tmp, SHELL: '/bin/zsh', OBYSPHERE_TEST: '1', OBYSPHERE_RELEASES_API: gh.api, OBYSPHERE_DOWNLOAD_BASE: gh.download, ...TEST_RELEASE_ENV, ...extra });
   // install.sh to the end, or killed after `ms` with what it started (its curl): { code, out, ms }
   const install = (env, ms) =>
     new Promise((resolve) => {

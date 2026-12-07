@@ -20,7 +20,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startFakeGitHub, buildApp, release } from './fake-cli.mjs';
+import { startFakeGitHub, buildApp, release, TEST_RELEASE_ENV } from './fake-cli.mjs';
 import { makeFakeRuntimes } from './fake-runtimes.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -88,7 +88,8 @@ function envFor(home, extra = {}) {
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
   return env;
 }
-const ghEnv = (gh) => ({ OBYSPHERE_TEST: '1', OBYSPHERE_RELEASES_API: gh.api, OBYSPHERE_DOWNLOAD_BASE: gh.download });
+// the fake GitHub, and the test release keys its releases are signed with (#275)
+const ghEnv = (gh) => ({ OBYSPHERE_TEST: '1', OBYSPHERE_RELEASES_API: gh.api, OBYSPHERE_DOWNLOAD_BASE: gh.download, ...TEST_RELEASE_ENV });
 
 function run(cmd, args, env, { cwd, input, timeoutMs = 90000 } = {}) {
   return new Promise((resolve) => {
@@ -355,10 +356,9 @@ describe('downloads from GitHub only (finding 2, 11)', () => {
   test('without OBYSPHERE_TEST, the release variables send nothing anywhere', async () => {
     const h = tmp('no-test');
     gh.release = release('9.9.9', apps['9.9.9']);
-    gh.main = apps['9.9.9'];
     gh.requests.length = 0;
     const env = envFor(h, { ...ghEnv(gh), OBYSPHERE_TEST: undefined });
-    for (const args of [['update'], ['update', '--channel', 'main'], ['update', '--check']]) {
+    for (const args of [['update'], ['update', '--allow-downgrade'], ['update', '--check']]) {
       const r = await cli(args, env);
       assert.equal(r.code, 1, r.out);
       assert.match(r.stderr, /OBYSPHERE_RELEASES_API and OBYSPHERE_DOWNLOAD_BASE are for tests only/);
@@ -466,7 +466,7 @@ describe('downloads from GitHub only (finding 2, 11)', () => {
     const ok = await cli(['update', '--allow-downgrade'], env);
     assert.equal(ok.code, 0, ok.out);
     assert.equal(linkOf(path.join(h, 'app', 'current')), '9.9.0');
-    assert.match((await cli(['help'], env)).stdout, /update \[--check\] \[--channel stable\|main\] \[--rollback\] \[--allow-downgrade\]/);
+    assert.match((await cli(['help'], env)).stdout, /update \[--check\] \[--rollback\] \[--allow-downgrade\]/);
   });
 });
 
@@ -653,7 +653,7 @@ describe('the shim, the menu bar and the slug (finding 4, 9, 10, 12)', () => {
     assert.deepEqual(fs.readdirSync(bin), ['obysphere'], 'no temp file left');
   });
 
-  test("the menu bar's model: the update check kept beside the profiles, no Sphere asked for an Oby that isn't running, and Update takes the stable channel", async () => {
+  test("the menu bar's model: the update check kept beside the profiles, no Sphere asked for an Oby that isn't running, and Update takes the latest signed release", async () => {
     const h = tmp('menu-poll');
     const hits = [];
     const relay = await new Promise((resolve) => {
@@ -680,7 +680,7 @@ describe('the shim, the menu bar and the slug (finding 4, 9, 10, 12)', () => {
     assert.ok(!fs.existsSync(path.join(h, 'app')), 'no app home made for it');
     assert.deepEqual(hits, [], "the Sphere of an Oby that isn't running isn't asked");
     const up = m.items.find((i) => i.title === 'Update to 99.0.0');
-    assert.deepEqual(up.args, ['update', '--channel', 'stable']);
+    assert.deepEqual(up.args, ['update']);
     // status still asks every Sphere: whether it's up, then, with the member's token, what it runs
     await cli(['status', '--json'], env);
     assert.deepEqual(hits, ['/healthz', '/api/info']);

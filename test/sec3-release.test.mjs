@@ -13,7 +13,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startFakeGitHub, buildApp, release } from './fake-cli.mjs';
+import { startFakeGitHub, buildApp, release, TEST_RELEASE_ENV } from './fake-cli.mjs';
 import { parseYaml } from './docker-image-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -74,7 +74,7 @@ describe('install.sh holds to what obysphere update does', () => {
     closers.push(() => gh.close());
     app91 = buildApp(tmp('build'), '9.9.1');
   });
-  const ghEnv = () => ({ OBYSPHERE_TEST: '1', OBYSPHERE_RELEASES_API: gh.api, OBYSPHERE_DOWNLOAD_BASE: gh.download });
+  const ghEnv = () => ({ OBYSPHERE_TEST: '1', OBYSPHERE_RELEASES_API: gh.api, OBYSPHERE_DOWNLOAD_BASE: gh.download, ...TEST_RELEASE_ENV });
   const shEnv = (h, extra = {}) => ({ PATH: `${NODE_DIR}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: h, TMPDIR: os.tmpdir(), SHELL: '/bin/zsh', LANG: 'C', ...ghEnv(), ...extra });
   const current = (h) => linkOf(path.join(h, '.local', 'share', 'obysphere', 'current'));
 
@@ -135,38 +135,39 @@ describe('install.sh holds to what obysphere update does', () => {
 
   // S3-RELEASE-02. SECURITY.md (Installing and updating, Only from GitHub): "Downloads are cut off at
   // 64 MB". obysphere update stops there (second audit, finding 11); install.sh's curl had no
-  // --max-filesize and read a download whole, however big. A release's tarball, and main's.
-  for (const channel of ['stable', 'main'])
-    test(`install.sh cuts a download off at 64 MB, as obysphere update does${channel === 'main' ? ' (--channel main)' : ''}`, { skip: WIN && 'sh' }, async () => {
-      const h = tmp('endless');
-      gh.release = release('9.9.1', app91);
-      let sent = 0;
-      let closed = false;
-      gh.hook = (u, req, res) => {
-        if (!u.pathname.endsWith('.tar.gz')) return false;
-        res.writeHead(200, { 'content-type': 'application/octet-stream' });
-        const chunk = Buffer.alloc(MB);
-        const more = () => {
-          while (!closed && sent < 112 * MB) {
-            sent += chunk.length;
-            if (!res.write(chunk)) return res.once('drain', more);
-          }
-          res.end();
-        };
-        res.on('close', () => (closed = true));
-        more();
-        return true;
+  // --max-filesize and read a download whole, however big. A release's tarball (main has no channel
+  // since #275).
+  test('install.sh cuts a download off at 64 MB, as obysphere update does', { skip: WIN && 'sh' }, async () => {
+    const h = tmp('endless');
+    gh.release = release('9.9.1', app91);
+    let sent = 0;
+    let closed = false;
+    gh.hook = (u, req, res) => {
+      if (!u.pathname.endsWith('.tar.gz')) return false;
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      const chunk = Buffer.alloc(MB);
+      const more = () => {
+        while (!closed && sent < 112 * MB) {
+          sent += chunk.length;
+          if (!res.write(chunk)) return res.once('drain', more);
+        }
+        res.end();
       };
-      try {
-        const r = await run('sh', [INSTALL, '--channel', channel], shEnv(h), { timeoutMs: 120e3 });
-        assert.notEqual(r.code, 0, r.out);
-        await waitFor(() => closed);
-        assert.ok(sent < 80 * MB, `it read ${Math.round(sent / MB)} MB of a download that never ends`);
-        assert.equal(current(h), null, 'nothing installed');
-      } finally {
-        gh.hook = null;
-      }
-    });
+      res.on('close', () => (closed = true));
+      more();
+      return true;
+    };
+    try {
+      const r = await run('sh', [INSTALL], shEnv(h), { timeoutMs: 120e3 });
+      assert.notEqual(r.code, 0, r.out);
+      assert.ok(sent > 0, `the tarball was never asked for: ${r.out}`);
+      await waitFor(() => closed);
+      assert.ok(sent < 80 * MB, `it read ${Math.round(sent / MB)} MB of a download that never ends`);
+      assert.equal(current(h), null, 'nothing installed');
+    } finally {
+      gh.hook = null;
+    }
+  });
 
   // S3-RELEASE-03. SECURITY.md (Installing and updating, Only from GitHub): "Every download and
   // redirect is HTTPS to GitHub's own hosts". obysphere update checks each hop's host (checkedUrl,

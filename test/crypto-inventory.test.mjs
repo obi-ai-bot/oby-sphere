@@ -1,6 +1,7 @@
 // The inventory of cryptography stays true (part of #257). SECURITY.md's table, "Cryptography: what
 // this Sphere uses, and where", names every algorithm the code uses and the files that use it. This
-// reads rep.mjs, server.mjs, obysphere.mjs, the plugin's scripts and api/ for what they hand
+// reads rep.mjs, server.mjs, obysphere.mjs, the plugin's scripts, api/ and scripts/ (the release's
+// signing, #275) for what they hand
 // node:crypto (createHash, createHmac, hkdf, createCipheriv, createECDH, sign and verify, key types,
 // WebCrypto) and for every string that is an algorithm's name, and fails on an algorithm the table
 // doesn't list, on a row no code uses, and on a file the row's "where" leaves out or names wrongly.
@@ -17,7 +18,7 @@ const HEADING = '## Cryptography: what this Sphere uses, and where';
 
 function sources() {
   const dir = (d) => fs.readdirSync(path.join(ROOT, d)).filter((f) => f.endsWith('.mjs')).sort().map((f) => `${d}/${f}`);
-  return ['rep.mjs', 'server.mjs', 'obysphere.mjs', ...dir('plugins/obysphere/scripts'), ...dir('api')];
+  return ['rep.mjs', 'server.mjs', 'obysphere.mjs', ...dir('plugins/obysphere/scripts'), ...dir('api'), ...dir('scripts')];
 }
 
 // a string that is, whole, an algorithm's name (Node's, OpenSSL's, WebCrypto's or a label's)
@@ -40,6 +41,7 @@ function meaning(lit) {
     'mlkem1024-p384': { all: ['ML-KEM-1024', 'ECDH P-384'] },
     'mlkem1024-p384+mldsa87-ecdsa-p384': { all: ['ML-KEM-1024', 'ECDH P-384', 'ML-DSA-87', 'ECDSA P-384'] },
     'compsig-mldsa87-ecdsa-p384-sha512': { all: ['ML-DSA-87', 'ECDSA P-384', 'SHA-512'] },
+    'slh-dsa-shake-256s': { all: ['SLH-DSA-SHAKE-256s'] },
     'aes-256-gcm': { all: ['AES-256-GCM'] },
     x25519mlkem768: { all: ['TLS'] },
     ec: { all: [] }, // a key type: its curve is a name of its own

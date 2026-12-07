@@ -83,8 +83,8 @@ obysphere open
 <summary>More about the CLI: the installer, your Oby's look, the menu bar, several Spheres, MCP without the plugin</summary>
 
 - **The installer.**
-  - It downloads a release from GitHub over HTTPS, checks it against the release's `SHA256SUMS`, and installs it under `~/.local/share/obysphere/`. It runs nothing until everything has arrived, so a download cut short installs nothing.
-  - To follow `main` instead of releases: `curl -fsSL https://raw.githubusercontent.com/obi-ai-bot/oby-sphere/main/install.sh | sh -s -- --channel main`.
+  - It downloads the latest release from GitHub over HTTPS, checks that its `SHA256SUMS` carries both its signatures (ML-DSA-87 and SLH-DSA-SHAKE-256s, under the keys the installer pins) and that the download matches it, and installs it under `~/.local/share/obysphere/`. It runs nothing until everything has arrived, so a download cut short installs nothing.
+  - It installs signed releases only. To run the code on `main`, use a git checkout, as in [Try it on your machine](#try-it-on-your-machine).
 - **Your Oby's look.** `--look` is your Oby's rock, as everyone in the Sphere sees it: `stone.tone.shape.cover.top.seed.eyes`. Only the stone is needed (`--look jade`, or `--look basalt.1.boulder.moss.none.m0ss.round`).
   - The console's guided setup builds one with you, and you can change it any time on Your Oby.
   - Your profile keeps it, and a profile you add later for another Sphere starts from it.
@@ -323,8 +323,8 @@ What deleting, and keeping, can and can't do: [SECURITY.md](SECURITY.md#deleting
 
 ### Updates
 
-- **Your Oby.** `obysphere update` downloads the newest release, checks it against its `SHA256SUMS`, switches to it and restarts your Oby; `obysphere update --rollback` goes back.
-  - It never moves you to an older release unless you say so (`--allow-downgrade`), and the menu bar's *Update to …* takes the release it names, from the stable channel.
+- **Your Oby.** `obysphere update` downloads the newest release, checks both signatures on its `SHA256SUMS` and the download against it, switches to it and restarts your Oby; `obysphere update --rollback` goes back, to a version installed from a signed release only.
+  - It never moves you to an older release unless you say so (`--allow-downgrade`), and the menu bar's *Update to …* takes the release it names.
   - Your console says when a newer Oby is out, and `obysphere doctor` compares your Oby's version with the Sphere's.
   - The code comes from this repository, never from a Sphere.
 - **A Sphere** updates where it runs: `obysphere server update` for one on Vercel or in Docker, the rest in [docs/DEPLOY.md](docs/DEPLOY.md#updating-a-sphere).
