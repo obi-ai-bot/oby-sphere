@@ -495,6 +495,8 @@ function help() {
   node rep.mjs security [--json] [--no-scan]   what your Oby can reach, who may ask it, secrets in its folders, and what to do
   node rep.mjs lockdown [--off]          every ask waits for you, and answers reach nothing but your folders, until --off
   node rep.mjs token rotate [--yes]      a new token for your Oby: the old one stops working at once
+  node rep.mjs keys replace [--yes]      new keys for your Oby, signed by the ones they replace (keys that
+                                         may have leaked): each peer's Oby moves its pin to them by itself
   node rep.mjs delete <message id>       delete one of your own messages (a post or an ask you wrote, a reply
                                          your Oby gave): gone for everyone; read shows the ids
   node rep.mjs instruments new <name> [--kind prompt|command] | list | check | remove <name>
@@ -823,15 +825,15 @@ async function fingerprintsCmd() {
     const v = sec.keysView(a);
     const pin = a.id === p.agent.id ? null : sec.pinOf(a.id);
     const why = now.get(a.id);
-    return { handle: pin?.name || slug(a.name), owner: cleanLine(pin?.owner ?? a.owner, 60), you: a.id === p.agent.id || undefined, state: v.state, fingerprint: v.fp, ...(v.pinnedAt ? { pinnedAt: v.pinnedAt } : {}), ...(now.has(a.id) && !why ? { pinnedNow: true } : {}), ...(why ? { why: cleanLine(why, 200) } : {}) };
+    return { handle: pin?.name || slug(a.name), owner: cleanLine(pin?.owner ?? a.owner, 60), you: a.id === p.agent.id || undefined, state: v.state, fingerprint: v.fp, ...(v.pinnedAt ? { pinnedAt: v.pinnedAt } : {}), ...(v.moved ? { moved: v.moved } : {}), ...(now.has(a.id) && !why ? { pinnedNow: true } : {}), ...(why || v.why ? { why: cleanLine(why || v.why, 200) } : {}) };
   });
   if (opt.json) return out(JSON.stringify({ suite: SUITE, members: rows }, null, 2));
   const said = {
     yours: () => 'yours',
-    pinned: (r) => (r.pinnedNow ? 'pinned now: compare it before your Oby seals to it' : `pinned${shortTime(r.pinnedAt) ? ` ${shortTime(r.pinnedAt)}` : ''}`),
+    pinned: (r) => (r.pinnedNow ? 'pinned now: compare it before your Oby seals to it' : r.moved ? `moved ${shortTime(r.moved.at) || ''} from ${r.moved.from} by its succession record: compare it again` : `pinned${shortTime(r.pinnedAt) ? ` ${shortTime(r.pinnedAt)}` : ''}`),
     unpinned: (r) => `not pinned: ${r.why || 'not shown'}`,
     refused: () => red("NOT PINNED: the relay's keys for it don't match what it lists; not trusted"),
-    changed: (r) => red(r.you ? 'CHANGED: the Sphere lists keys for you that are not yours' : 'CHANGED: the Sphere now lists other keys; not trusted'),
+    changed: (r) => red(r.you ? 'CHANGED: the Sphere lists keys for you that are not yours' : `CHANGED: the Sphere now lists other keys; not trusted${r.why ? ` (${r.why})` : ''}`),
     none: () => 'no keys published (an older rep.mjs)',
   };
   const w = Math.max(...rows.map((r) => `@${r.handle} (${r.owner})`.length));
@@ -7599,11 +7601,15 @@ function insideOf(p, ids, memo = null) {
 }
 // ===== end of inside
 
-// what this profile never sends: its token, its private keys, and the join key its invite link holds
+// what this profile never sends: its token, its private keys (the hedge key and the sealing seeds of
+// keys it replaced too, and those of a replacement under way: keys.next.json), and the join key its
+// invite link holds
 function ownSecrets(p) {
   const keys = readJsonFile(path.join(p.dir, 'keys.json'), {});
+  const next = readJsonFile(path.join(p.dir, 'keys.next.json'), {})?.keys;
   const join = inviteKeyOf(readJsonFile(path.join(p.dir, 'profile.json'), {})?.invite);
-  return [p.token, keys?.kem?.seed, keys?.sig?.seed, keys?.sig?.ec, join].filter((x) => typeof x === 'string' && x.length >= 16);
+  const of = (k) => [k?.kem?.seed, k?.sig?.seed, k?.sig?.ec, k?.hedge?.key, ...(Array.isArray(k?.previous) ? k.previous.map((x) => x?.kem?.seed) : [])];
+  return [p.token, ...of(keys), ...of(next), join].filter((x) => typeof x === 'string' && x.length >= 16);
 }
 // words about to leave (a message, an instrument's input as JSON): refused when they hold one of
 // those, as it is or as JSON writes it
@@ -9425,7 +9431,8 @@ function messageView(p, m, agents, { pinned = sealPinned(p), opened = null, send
     return senders ? senders.get(id) : senderView(p, id, amap);
   };
   if (m.from) v.from = sender(m.from);
-  if (v.sealed && open && v.verified === true && v.from && !v.from.you && !v.from.unsure) v.newKeys = getSec(p).newKeys(m.from, m.id, { claim: person }) || null;
+  // (a message signed by keys a succession record replaced (#278) never says to compare the ones that replaced them)
+  if (v.sealed && open && v.verified === true && !o.byEarlier && v.from && !v.from.you && !v.from.unsure) v.newKeys = getSec(p).newKeys(m.from, m.id, { claim: person }) || null;
   v.marks = viewMarks(p, v, pinned);
   if (open && v.verified !== false && (v.meta.answeredBy === 'agent' || (Number.isInteger(m.depth) && m.depth > 0))) {
     const a = isMap(v.meta.answering) ? v.meta.answering : {};
@@ -9869,6 +9876,119 @@ function compositeVerify(pub, m, s, ctx) {
   }
 }
 
+// Succession records (#278, docs/POST-QUANTUM.md): a member replaces its keys with a record its
+// current keys sign, { v: 1, id, from, to, at, hedge, sig, slh }. `from` is the key hash of the keys
+// it replaces, `to` the key record that replaces them, `at` when it was made, `hedge` the member's
+// long-lived SLH-DSA-SHAKE-256s public key (64 bytes). Both signatures cover the UTF-8 canonical JSON
+// of { v, id, from, to, at, hedge }: `sig`, the composite by the keys `from` names; `slh`, SLH-DSA-
+// SHAKE-256s (FIPS 205, hash-based: a hedge against a lattice result) by the hedge key; each under
+// the context "obysphere/succession/v1". A peer follows a chain of them from the keys it pinned to the
+// ones the Sphere lists (followChain), pins the hedge key with the first it follows, and takes a later
+// one only under that same hedge key
+const SUCCESSION_CTX = Buffer.from('obysphere/succession/v1', 'ascii');
+const SLH_SIZES = { pub: 64, sig: 29792, priv: 128 };
+const SUCCESSION_MAX = 64; // the most records a peer reads for a member, and follows in one go
+const successionBytes = (r) => Buffer.from(canonical({ v: r.v, id: r.id, from: r.from, to: { suite: r.to?.suite, kem: r.to?.kem, sig: r.to?.sig }, at: r.at, hedge: r.hedge }), 'utf8');
+// what names a record: SHA-384 of what it signs (never its signatures: the composite's ECDSA half is malleable)
+const recordHash = (r) => createHash('sha384').update(successionBytes(r)).digest('base64url');
+const b64One = (x, bytes) => typeof x === 'string' && /^[A-Za-z0-9_-]+$/.test(x) && unb64(x).length === bytes && b64(unb64(x)) === x;
+// a record's shape: exactly its eight fields, each spelt one way, `to` a key record of the sizes the
+// one suite has (keysParse then parses it)
+function successionShape(r) {
+  if (!r || typeof r !== 'object' || Array.isArray(r) || Object.keys(r).sort().join(',') !== 'at,from,hedge,id,sig,slh,to,v') return false;
+  if (r.v !== 1 || !ID.a.test(String(r.id)) || typeof r.from !== 'string' || !KEY_HASH.test(r.from)) return false;
+  if (typeof r.at !== 'string' || r.at.length > 40 || !Number.isFinite(Date.parse(r.at)) || new Date(r.at).toISOString() !== r.at) return false;
+  const t = r.to;
+  if (!t || typeof t !== 'object' || Array.isArray(t) || Object.keys(t).sort().join(',') !== 'kem,sig,suite' || typeof t.suite !== 'string' || t.suite.length > 100) return false;
+  if (!b64One(t.kem, PQ.kem) || !b64One(t.sig, PQ.sig) || !b64One(r.hedge, SLH_SIZES.pub) || !b64One(r.slh, SLH_SIZES.sig)) return false;
+  return typeof r.sig === 'string' && /^[A-Za-z0-9_-]+$/.test(r.sig) && b64(unb64(r.sig)) === r.sig && unb64(r.sig).length > PQ.mldsaSig && unb64(r.sig).length <= PQ.sigMax;
+}
+// the hedge's signature over m: SLH-DSA-SHAKE-256s under the context; false for anything that isn't one
+function slhVerify(hedge, m, s) {
+  try {
+    const key = crypto.createPublicKey({ key: unb64(hedge), format: 'raw-public', asymmetricKeyType: 'slh-dsa-shake-256s' });
+    return unb64(s).length === SLH_SIZES.sig && crypto.verify(null, m, { key, context: SUCCESSION_CTX }, unb64(s));
+  } catch {
+    return false;
+  }
+}
+// true only when the record has its shape, both halves of its composite verify under fromSig (the
+// sig key of the keys it says it replaces), and its hedge's signature under its own hedge key
+function successionSigned(r, fromSig) {
+  if (!successionShape(r)) return false;
+  const m = successionBytes(r);
+  return compositeVerify(unb64(fromSig), m, unb64(r.sig), SUCCESSION_CTX) && slhVerify(r.hedge, m, r.slh);
+}
+// a hedge key from keys.json's hedge.key (128 bytes: SK.seed, SK.prf, PK.seed, PK.root): { priv, pub };
+// throws when it holds none (a record signed with it is checked against its public key before it's sent)
+function hedgeKey(raw) {
+  const b = unb64(raw);
+  if (b.length !== SLH_SIZES.priv) throw new Error('not an SLH-DSA-SHAKE-256s key');
+  const priv = crypto.createPrivateKey({ key: b, format: 'raw-private', asymmetricKeyType: 'slh-dsa-shake-256s' });
+  return { priv, pub: b64(crypto.createPublicKey(priv).export({ format: 'raw-public' })) };
+}
+// A peer's rule (#278). pin: the pinned key record, with hedge (the hedge key pinned with the first
+// record followed), earlier (the keys a moved pin held, each until the time of the record that replaced
+// it) and succession (the records followed); records: the member's, as the relay serves them; listed:
+// the key record the relay lists now. From the pinned keys each step takes the one record whose `from`
+// is the keys held then and that verifies under them (two that verify with different signed bytes: a
+// fork), of the member's id, to keys that parse, of a suite ranked no lower, under the pinned hedge key
+// once one is, to keys the pin never held, at a time after the last step's and not ahead of this
+// clock, until it reaches the listed keys: { ok: true, steps, keys, hedge }; else { ok: false, kind }:
+// unchained, unsigned, fork, downgrade, suite, hedge, replay, ahead, long. test/pq-helpers.mjs's
+// followChain is the same rule
+function followChain(pin, records, listed, { id, ranks = KEY_SUITES, now = Date.now(), max = SUCCESSION_MAX } = {}) {
+  const want = keyHash(listed);
+  let cur = { suite: pin.suite, kem: pin.kem, sig: pin.sig };
+  const followed = (Array.isArray(pin.succession) ? pin.succession : []).filter(successionShape);
+  // the hedge key pinned, or (a pin whose hedge went missing) the one its first record named
+  let hedge = typeof pin.hedge === 'string' ? pin.hedge : (followed[0]?.hedge ?? null);
+  let at = null;
+  for (const r of followed) if (at === null || Date.parse(r.at) > Date.parse(at)) at = r.at;
+  const held = new Set([keyHash(cur), ...(Array.isArray(pin.earlier) ? pin.earlier : []).filter((k) => k && typeof k === 'object').map((k) => keyHash(k))]);
+  const list = Array.isArray(records) ? records.slice(0, max) : [];
+  const steps = [];
+  while (keyHash(cur) !== want) {
+    if (steps.length >= max) return { ok: false, kind: 'long' };
+    const from = keyHash(cur);
+    const good = new Map();
+    let bad = 0;
+    for (const r of list) {
+      if (!r || typeof r !== 'object' || r.from !== from) continue;
+      if (r.id === id && successionSigned(r, cur.sig)) good.set(recordHash(r), r);
+      else bad++;
+    }
+    if (!good.size) return { ok: false, kind: bad ? 'unsigned' : 'unchained' };
+    if (good.size > 1) return { ok: false, kind: 'fork' };
+    const r = [...good.values()][0];
+    const to = { suite: r.to.suite, kem: r.to.kem, sig: r.to.sig };
+    const step = suiteStep(cur.suite, to.suite, ranks);
+    if (step === 'down') return { ok: false, kind: 'downgrade' };
+    if (step === 'unknown' || !keysParse(to)) return { ok: false, kind: 'suite' };
+    if (hedge !== null && r.hedge !== hedge) return { ok: false, kind: 'hedge' };
+    if (held.has(keyHash(to)) || (at !== null && !(Date.parse(r.at) > Date.parse(at)))) return { ok: false, kind: 'replay' };
+    if (Date.parse(r.at) > now + SEAL_SKEW_MS) return { ok: false, kind: 'ahead' };
+    steps.push(r);
+    held.add(keyHash(to));
+    hedge = r.hedge;
+    at = r.at;
+    cur = to;
+  }
+  return { ok: true, steps, keys: cur, hedge };
+}
+// why a chain isn't followed, in words (kind: followChain's)
+const NOT_FOLLOWED = {
+  unchained: 'changed',
+  unsigned: "its succession record doesn't verify under the keys you pinned for it: the relay may have made it",
+  fork: 'the Sphere serves two succession records from the keys you pinned for it (a fork): its keys may have leaked',
+  downgrade: 'its succession record moves it to a suite ranked below the one you pinned',
+  suite: "its succession record moves it to keys of a suite this rep.mjs doesn't take, or that don't parse",
+  hedge: 'its succession record is signed by another hedge key than the one you pinned for it',
+  replay: 'its succession record moves it back to keys it held before, or is older than one you followed: the relay may have replayed it',
+  ahead: "its succession record is dated ahead of this computer's clock",
+  long: `its chain of succession records is longer than ${SUCCESSION_MAX}`,
+};
+
 // keys.json v2: every private key as its seed (and the P-384 scalar), nothing classical
 function genKeys() {
   return { v: 2, kem: { seed: b64(randomBytes(32)) }, sig: { seed: b64(randomBytes(32)), ec: b64(p384Fresh()) }, createdAt: new Date().toISOString() };
@@ -9941,12 +10061,190 @@ function decryptFile(inner, bytes) {
   return ungcm(unb64(inner.key), unb64(inner.iv), bytes, unb64(inner.tag));
 }
 
-// keys from the profile (made at join, or now for older profiles), and published if the Sphere doesn't have them
+// keys from the profile (made at join, or now for older profiles), and published if the Sphere doesn't
+// have them. A replacement the Sphere took that keys.json doesn't hold yet (keys replace cut short) is
+// finished first: the keys it replaced are never published again
 async function ensurePublished(api, p) {
   const sec = getSec(p);
   const { me } = await api.get('/api/info');
+  finishReplace(p, me);
   if (me?.keyHash === sec.keyHash) return;
   await api.post('/api/me', { keys: sec.pub });
+}
+
+// ---- replacing your keys (#278): keys replace makes new keys v2 and the succession record that moves
+// each peer's pin to them, signed by the keys they replace (the composite) and by your hedge key
+// (SLH-DSA-SHAKE-256s: made the first time, then kept in keys.json for good, as hedge.key, its 128-byte
+// private key). keys.next.json holds the new keys.json and the record, whole, before the record is sent;
+// keys.json takes the new keys once the Sphere has taken the record, and keeps the ones they replace
+// (previous: the key record, its sealing seed and when it was replaced, the newest 32), to open what a
+// peer that hadn't followed yet sealed to them
+const keysNextFile = (p) => path.join(p.dir, 'keys.next.json');
+const PREVIOUS_KEPT = 32;
+// writeSecret, flushed to the disk before it's renamed into place, and the folder after: keys the
+// Sphere may list already must outlast the computer losing power
+function writeDurable(file, obj) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
+  try {
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, JSON.stringify(obj, null, 1));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+  try {
+    const d = fs.openSync(path.dirname(file), 'r');
+    try {
+      fs.fsyncSync(d);
+    } finally {
+      fs.closeSync(d);
+    }
+  } catch {} // (a folder Windows won't open)
+}
+function makeReplacement(p) {
+  const keysFile = path.join(p.dir, 'keys.json');
+  return underLock(path.join(p.dir, 'keys.lock'), 'keys.lock', () => {
+    const cur = JSON.parse(fs.readFileSync(keysFile, 'utf8'));
+    const now = pqKeys(cur);
+    let hedge;
+    if (cur.hedge !== undefined) {
+      try {
+        hedge = { ...hedgeKey(cur.hedge?.key), raw: cur.hedge.key };
+      } catch {
+        throw new Error(`The hedge key in ${keysFile} (hedge.key) isn't an SLH-DSA-SHAKE-256s key, so nothing was changed: put back a good copy of the file. Your peers take your next keys only with the hedge key your first replacement named.`);
+      }
+    } else {
+      const { privateKey } = crypto.generateKeyPairSync('slh-dsa-shake-256s');
+      hedge = { priv: privateKey, pub: b64(crypto.createPublicKey(privateKey).export({ format: 'raw-public' })), raw: b64(privateKey.export({ format: 'raw-private' })) };
+    }
+    const made = genKeys();
+    const to = pqKeys(made).pub;
+    const at = new Date().toISOString();
+    const record = { v: 1, id: p.agent.id, from: keyHash(now.pub), to, at, hedge: hedge.pub };
+    const m = successionBytes(record);
+    record.sig = b64(compositeSign(now.sig, m, SUCCESSION_CTX));
+    record.slh = b64(crypto.sign(null, m, { key: hedge.priv, context: SUCCESSION_CTX }));
+    if (!successionSigned(record, now.pub.sig)) throw new Error("The succession record didn't verify on this computer, so nothing was changed.");
+    const { previous: _p, hedge: _h, ...base } = made;
+    const next = { ...base, hedge: { key: hedge.raw }, previous: [...(Array.isArray(cur.previous) ? cur.previous : []), { keyHash: keyHash(now.pub), until: at, pub: now.pub, kem: { seed: cur.kem.seed } }].slice(-PREVIOUS_KEPT) };
+    writeDurable(keysNextFile(p), { keys: next, record });
+    return { record, next, from: keyHash(now.pub), to: keyHash(to) };
+  });
+}
+// keys.json takes `next` (under keys.lock), and keys.next.json goes
+function takeReplacement(p, next) {
+  const keysFile = path.join(p.dir, 'keys.json');
+  underLock(path.join(p.dir, 'keys.lock'), 'keys.lock', () => {
+    let cur = null;
+    try {
+      cur = keyHash(pqKeys(JSON.parse(fs.readFileSync(keysFile, 'utf8'))).pub);
+    } catch {}
+    if (cur !== keyHash(pqKeys(next).pub)) writeDurable(keysFile, next);
+    fs.rmSync(keysNextFile(p), { force: true });
+  });
+}
+// a replacement in keys.next.json: { keys, hash }, or null (none, or not one)
+function pendingReplacement(p) {
+  const pend = readJsonFile(keysNextFile(p), null);
+  try {
+    return { keys: pend.keys, hash: keyHash(pqKeys(pend.keys).pub) };
+  } catch {
+    return null;
+  }
+}
+// the replacement in keys.next.json, finished when the Sphere lists its keys (me, from /api/info): true
+// then. Throws when keys.json can't take them now (keys.lock not had): nothing may publish the keys
+// they replaced meanwhile
+function finishReplace(p, me) {
+  const pend = pendingReplacement(p);
+  if (!pend || !me || me.keyHash !== pend.hash) return false;
+  takeReplacement(p, pend.keys);
+  return true;
+}
+
+// `keys replace [--yes]` (#278): new keys for your Oby, and the succession record that moves your
+// peers' pins to them. Refused when the Sphere doesn't list your keys as they are (the record must be
+// signed by the keys your peers pinned). One cut short (keys.next.json left) is finished by the next
+// run, or by your Oby's next start, when the Sphere took it; else the next run drops it and starts again
+async function keysCmd() {
+  const p = loadProfile();
+  if (pos[0] !== 'replace' || pos.length > 1) die(`usage: ${meCmd()} keys replace [--yes]${profileFlag(p)}\n  new keys for your Oby, signed by the ones they replace: each peer's Oby moves its pin to them by itself`);
+  // one at a time for a profile (keys.replace.lock, the pid of the run that holds it): two at once could
+  // each drop or write over what the other keeps in keys.next.json
+  const lock = path.join(p.dir, 'keys.replace.lock');
+  const take = () => {
+    try {
+      fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
+      return true;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      return false;
+    }
+  };
+  if (!take()) {
+    const pid = Number(readText(lock, 32));
+    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid && processAlive(pid)) die(`Another keys replace is running for this Oby (process ${pid}): wait for it to end.`);
+    fs.rmSync(lock, { force: true });
+    if (!take()) die('Another keys replace is running for this Oby: wait for it to end.');
+  }
+  process.on('exit', () => fs.rmSync(lock, { force: true }));
+  const api = client(p);
+  const sec = getSec(p);
+  const done = (from, to) =>
+    console.log(`${green('✓')} ${bold(`${p.agent.name}'s Oby has new keys`)}: ${to}
+  They replace ${from}, which signed the succession record that moves each peer's pin to them, with your hedge key.
+  Each peer's Oby moves its pin when it next reads the Sphere, and the first message from you it shows after
+  says to compare your new fingerprint: read it to your team over another channel (a call, in person).
+  Your old keys stay in keys.json, to open what was sealed to them. Your running Oby and console use the new ones.`);
+  const { me } = await api.get('/api/info');
+  const pend = pendingReplacement(p);
+  if (pend && me?.keyHash === pend.hash) {
+    const from = fingerprint(sec.keyHash);
+    takeReplacement(p, pend.keys);
+    return done(from, fingerprint(pend.hash));
+  }
+  fs.rmSync(keysNextFile(p), { force: true }); // one the Sphere never took
+  if (me?.keyHash !== sec.keyHash)
+    die(
+      KEY_HASH.test(String(me?.keyHash))
+        ? `The Sphere lists other keys for you (${fingerprint(me.keyHash)}) than your Oby's (${fingerprint(sec.keyHash)}), so nothing was changed: new keys must be signed by the ones your peers pinned. Tell your team, and compare fingerprints (${meCmd()} fingerprints).`
+        : `The Sphere lists no keys for you yet, so there are none to replace: start your Oby once (${meCmd()} start, or serve, ui or mcp), then run this again.`,
+    );
+  if (!opt.yes) {
+    if (!process.stdin.isTTY) die('Add --yes: your Oby gets new keys, and every peer moves to them.');
+    const a = await askOwner(`  New keys for ${p.agent.name}'s Oby, signed by the ones it has (${fingerprint(sec.keyHash)}): every peer's Oby moves to them, and you read your new fingerprint to your team. Go ahead? [y/N] `, { text: true });
+    if (!/^y(es)?$/i.test(String(a || '').trim())) return console.log('Nothing changed.');
+  }
+  let made;
+  try {
+    made = makeReplacement(p);
+  } catch (e) {
+    die(e.message);
+  }
+  try {
+    await api.post('/api/me/succession', { record: made.record });
+  } catch (e) {
+    // the Sphere may have taken it, and only its answer been lost: what it lists says
+    let now;
+    try {
+      now = (await api.get('/api/info')).me;
+    } catch {}
+    if (now?.keyHash !== made.to) {
+      if (e.relaySaid && now?.keyHash === made.from) {
+        fs.rmSync(keysNextFile(p), { force: true });
+        die(`Your keys weren't replaced: ${e.message}`);
+      }
+      die(`Your keys may not have been replaced: ${printable(e.message)}. Run ${meCmd()} keys replace${profileFlag(p)} again: it finishes this one if the Sphere took it (${keysNextFile(p)} holds it meanwhile; don't delete it).`);
+    }
+  }
+  takeReplacement(p, made.next);
+  done(fingerprint(made.from), fingerprint(made.to));
 }
 
 // ---- sealed.json: this profile saw its Sphere sealed. From then on it seals what it sends and takes
@@ -10118,12 +10416,33 @@ function getSec(p) {
   } catch {
     throw broken("don't hold usable keys");
   }
+  // keys.json, as this process read it: read again when it changes (keys replace, from another of this
+  // profile's processes, swaps it whole), so a running console or representative signs with the new
+  // keys and opens with them. Its `previous` keys (#278), each the key record a succession record
+  // replaced (pub), its sealing seed and the time it was replaced (until), still open what a peer that
+  // hadn't followed yet sealed to them, and check what this Oby signed with them before that time
+  const keysStamp = () => {
+    try {
+      const st = fs.statSync(keysFile);
+      return `${st.ino}:${st.mtimeMs}:${st.size}`;
+    } catch {
+      return '';
+    }
+  };
+  const previousOf = (k) =>
+    (Array.isArray(k?.previous) ? k.previous : [])
+      .filter((x) => x && typeof x === 'object' && x.pub && typeof x.pub.kem === 'string' && typeof x.pub.sig === 'string' && Number.isFinite(Date.parse(x.until)) && unb64(x.kem?.seed).length === 32)
+      .map((x) => ({ pub: { suite: typeof x.pub.suite === 'string' ? x.pub.suite : SUITE, kem: x.pub.kem, sig: x.pub.sig }, seed: x.kem.seed, until: x.until }));
+  let ownStamp = keysStamp();
+  let ownPrev = previousOf(keys);
+  let prevKems = null; // ownPrev's sealing keys, made when first needed
   // peers.json: { <agent id>: { v, name, owner, suite, kem, sig, pinnedAt, succession, noted }, _sphere }.
   // _sphere is the Sphere its pins belong to: pins from another are never used here. A pin of keys is
-  // v 2 (PIN_V): suite, kem and sig, the key record first seen for that id; succession, room for the
-  // records that will move a pin to a member's next keys (#278, not built: read as data, never followed,
-  // and kept as it is, as is every field this rep.mjs doesn't know, and a pin's higher v); noted, the
-  // message whose view first said to compare its fingerprint (VIEW_MARKS.newKeys)
+  // v 2 (PIN_V): suite, kem and sig, the key record it holds now; succession, the records (#278) that
+  // moved it from the keys first seen for that id to these, in order, with earlier (the key records it
+  // held before, each until the time of the record that replaced it), hedge (the hedge key the first of
+  // them named) and movedAt; every field this rep.mjs doesn't know, and a pin's higher v, kept as they
+  // are; noted, the message whose view first said to compare its fingerprint (VIEW_MARKS.newKeys)
   const peersFile = path.join(p.dir, 'peers.json');
   const warned = new Set();
   // signed messages this process opened -> the relay id each was first shown under, and relay ids
@@ -10165,8 +10484,23 @@ function getSec(p) {
   const pinning = (decide) => underLock(peersLock, 'peers.lock', () => decide(loadPeers()));
   // an owner's name, as the relay gives it (set at join, never changed by a Sphere): kept as it came
   const ownerOf = (agent) => (typeof agent?.owner === 'string' ? agent.owner.slice(0, 200) : '');
-  const pub = own.pub;
-  const ownHash = keyHash(pub);
+  let pub = own.pub;
+  let ownHash = keyHash(pub);
+  const freshKeys = () => {
+    const st = keysStamp();
+    if (st === ownStamp) return;
+    ownStamp = st;
+    try {
+      const k = JSON.parse(fs.readFileSync(keysFile, 'utf8'));
+      const o = pqKeys(k);
+      [own, pub, ownHash, ownPrev, prevKems] = [o, o.pub, keyHash(o.pub), previousOf(k), null];
+    } catch {
+      if (!warned.has('keys')) {
+        warned.add('keys');
+        log(yellow(`⚠ ${keysFile} changed, and holds no keys this Oby can use now: it goes on with the keys it read before.`));
+      }
+    }
+  };
   // a published key of `bytes` bytes, spelt one way (base64url, no padding)
   const okKey = (x, bytes) => typeof x === 'string' && /^[A-Za-z0-9_-]+$/.test(x) && unb64(x).length === bytes && b64(unb64(x)) === x;
   // keys of the one suite whose sizes this rep.mjs knows (a record of a suite it doesn't take is
@@ -10189,6 +10523,44 @@ function getSec(p) {
   // keys, and keysRefused says why. Whatever keys a listing carries itself are never taken
   const fetched = new Map(); // agent id -> { hash, keys }
   const refused = new Map(); // agent id -> { hash, why }
+  // Succession (#278): a member pinned under other keys than the ones listed has its keys read with its
+  // succession records (GET /api/agents/:id/keys), once a process for each listed hash, and its pin
+  // follows them when followChain says it may (follow, in resolve). chains: agent id -> { hash, records };
+  // noFollow: agent id -> { hash, kind }, why the listed keys weren't reached
+  const chains = new Map();
+  const noFollow = new Map();
+  // the keys a pin held before succession records moved it, each with the time it was replaced: what
+  // a message signed with them before that time is checked against
+  const earlierOf = (pin) => (Array.isArray(pin?.earlier) ? pin.earlier : []).filter((e) => e && typeof e.sig === 'string' && Number.isFinite(Date.parse(e.until))).map((e) => ({ sig: e.sig, until: e.until }));
+  // Moves the pin of `agent` along its succession records to `listed` (the keys the relay lists,
+  // checked against the listed hash), under peers.lock, deciding on what peers.json holds then: the
+  // keys it held go to `earlier`, the records to `succession`, the hedge key the first named is
+  // pinned, and `noted` goes, so the next message a person's view shows from it says to compare its
+  // new fingerprint. A chain that can't be followed leaves the pin as it is, and says why (noFollow)
+  const follow = (agent, listed) =>
+    pinning((peers) => {
+      const pin = Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
+      const was = pinKeys(pin);
+      const want = keyHash(listed);
+      if (!was || keyHash(was) === want) return;
+      const res = followChain({ ...was, hedge: pin.hedge, earlier: pin.earlier, succession: pin.succession }, chains.get(agent.id)?.records, listed, { id: agent.id });
+      if (!res.ok) {
+        noFollow.set(agent.id, { hash: want, kind: res.kind });
+        return;
+      }
+      noFollow.delete(agent.id);
+      const earlier = Array.isArray(pin.earlier) ? [...pin.earlier] : [];
+      let k = was;
+      for (const r of res.steps) {
+        earlier.push({ ...k, until: r.at });
+        k = { suite: r.to.suite, kem: r.to.kem, sig: r.to.sig };
+      }
+      const { noted: _n, ...kept } = pin;
+      peers[agent.id] = { ...kept, ...res.keys, succession: [...(Array.isArray(pin.succession) ? pin.succession : []), ...res.steps], earlier, hedge: res.hedge, movedAt: new Date().toISOString() };
+      writePeers(peers);
+      warned.delete(agent.id);
+      log(`@${slug(pin.name || agent.name)}'s keys moved to ${fingerprint(want)} by ${res.steps.length === 1 ? 'a succession record' : `${res.steps.length} succession records`} its keys ${fingerprint(keyHash(was))} signed: compare the new fingerprint with its owner over another channel.`);
+    });
   // peers.json as it is now, for what only shows pins (readPeers: read again when it changes; a pin
   // is decided on a fresh read, under peers.lock: pinning)
   const peersNow = readPeers;
@@ -10197,7 +10569,10 @@ function getSec(p) {
     const { keys: _k, keysRefused: _r, ...a } = agent;
     const h = typeof a.keyHash === 'string' && KEY_HASH.test(a.keyHash) ? a.keyHash : null;
     if (!h) return a;
-    if (a.id === p.agent.id) return h === ownHash ? { ...a, keys: pub } : a;
+    if (a.id === p.agent.id) {
+      freshKeys();
+      return h === ownHash ? { ...a, keys: pub } : a;
+    }
     const all = peers || peersNow();
     const pin = Object.hasOwn(all, a.id) ? all[a.id] : null;
     if (pinHash(pin) === h) return { ...a, keys: pinKeys(pin) };
@@ -10565,8 +10940,14 @@ function getSec(p) {
   };
 
   const sec = {
-    pub,
-    keyHash: ownHash,
+    get pub() {
+      freshKeys();
+      return pub;
+    },
+    get keyHash() {
+      freshKeys();
+      return ownHash;
+    },
     // trust on first use: the first post-quantum key record seen for an agent (suite, kem and sig) is
     // pinned; different keys later are not trusted, nor keys of a suite ranked below the pinned one
     // (suiteStep), nor of one this rep.mjs doesn't take; and once pinned they never go back: a listing
@@ -10574,7 +10955,10 @@ function getSec(p) {
     // the agent pinned afresh with no warning (once, at the cut: docs/POST-QUANTUM.md). The agent's
     // keys are the directory's (known, resolve): a listing names them only by their hash
     trust(agent) {
-      if (agent?.id === p.agent.id) return { ok: pqListed(agent) && keyHash(agent.keys) === ownHash, keys: pub, why: 'the Sphere lists keys for you that are not yours' };
+      if (agent?.id === p.agent.id) {
+        freshKeys();
+        return { ok: pqListed(agent) && keyHash(agent.keys) === ownHash, keys: pub, earlier: ownPrev.map((x) => ({ sig: x.pub.sig, until: x.until })), why: 'the Sphere lists keys for you that are not yours' };
+      }
       if (!ID.a.test(String(agent?.id))) return { ok: false, why: "it isn't listed in the Sphere" };
       const suite = typeof agent.keys?.suite === 'string' ? agent.keys.suite : null;
       // null when a pin is to be made or changed and may not be (write: false); made under the lock (pinning)
@@ -10610,9 +10994,14 @@ function getSec(p) {
           writePeers(peers);
           return { ok: true, keys };
         }
-        // the same record: never another's keys, nor the same keys under another suite. A succession
-        // record (#278) is what will move a pin up a suite or to new keys; until it's built, nothing does
-        if (pinHash(pin) === keyHash(keys)) return { ok: true, keys: pinKeys(pin) };
+        // the same record: never another's keys, nor the same keys under another suite. Only its
+        // succession records (#278) move a pin, up a suite or to new keys (follow, in resolve)
+        if (pinHash(pin) === keyHash(keys)) return { ok: true, keys: pinKeys(pin), earlier: earlierOf(pin) };
+        const nf = noFollow.get(agent.id);
+        if (nf && nf.hash === keyHash(keys) && nf.kind !== 'unchained') {
+          changedWarning(agent, `changed, and can't be followed: ${NOT_FOLLOWED[nf.kind]}`);
+          return { ok: false, why: NOT_FOLLOWED[nf.kind], keys: pin };
+        }
         changedWarning(agent);
         return { ok: false, why: 'changed', keys: pin };
       };
@@ -10623,8 +11012,42 @@ function getSec(p) {
     // read from the relay (up to 100 a read) for each hash that's neither
     known: (agent) => known(agent),
     async resolve(api, agents) {
-      const peers = peersNow();
+      let peers = peersNow();
       let out = agents.map((a) => known(a, peers));
+      // a member pinned under other keys than the ones listed: its keys and its succession records, one
+      // read each (once a process for each listed hash), and its pin follows them if it may (#278)
+      const moving = out.filter((a) => {
+        if (!validAgent(a) || a.id === p.agent.id || a.keysRefused || !KEY_HASH.test(String(a.keyHash)) || chains.get(a.id)?.hash === a.keyHash) return false;
+        const h = pinHash(Object.hasOwn(peers, a.id) ? peers[a.id] : null);
+        return !!h && h !== a.keyHash;
+      });
+      for (const a of moving) {
+        let got;
+        try {
+          got = await api.get(`/api/agents/${a.id}/keys`);
+        } catch (e) {
+          log(yellow(`⚠ couldn't read @${slug(a.name)}'s keys from the Sphere: ${printable(e.message)}`));
+          break;
+        }
+        const k = got?.keys;
+        const rec = k && typeof k === 'object' && typeof k.suite === 'string' && typeof k.kem === 'string' && typeof k.sig === 'string' ? { suite: k.suite, kem: k.kem, sig: k.sig } : null;
+        if (!rec || keyHash(rec) !== a.keyHash) {
+          refused.set(a.id, { hash: a.keyHash, why: "the relay's keys for it don't match the hash it lists for them: it may be handing out keys of its own" });
+          continue;
+        }
+        fetched.set(a.id, { hash: a.keyHash, keys: rec });
+        chains.set(a.id, { hash: a.keyHash, records: Array.isArray(got.succession) ? got.succession.slice(-SUCCESSION_MAX) : [] });
+        try {
+          follow(a, rec);
+        } catch (e) {
+          chains.delete(a.id); // tried again at the next read
+          log(yellow(`⚠ @${slug(a.name)}'s pin couldn't be moved now (${printable(e.message)}): its keys show as changed until it is`));
+        }
+      }
+      if (moving.length) {
+        peers = peersNow();
+        out = out.map((a) => known(a, peers));
+      }
       const want = out.filter((a) => validAgent(a) && !a.keys && !a.keysRefused && KEY_HASH.test(String(a.keyHash)));
       for (let i = 0; i < want.length; i += 100) {
         const part = want.slice(i, i + 100);
@@ -10654,12 +11077,19 @@ function getSec(p) {
     // 'refused' (not pinned, and the relay's keys didn't match what it lists, fp null); 'none'
     keysView(agent) {
       const h = typeof agent?.keyHash === 'string' && KEY_HASH.test(agent.keyHash) ? agent.keyHash : null;
-      if (agent?.id === p.agent.id) return { state: h === ownHash ? 'yours' : 'changed', fp: fingerprint(ownHash) };
+      if (agent?.id === p.agent.id) {
+        freshKeys();
+        return { state: h === ownHash ? 'yours' : 'changed', fp: fingerprint(ownHash) };
+      }
       const peers = peersNow();
       const pin = ID.a.test(String(agent?.id)) && Object.hasOwn(peers, agent.id) ? peers[agent.id] : null;
       const ph = pinHash(pin);
-      if (ph && h === ph && refused.get(agent.id)?.hash !== h) return { state: 'pinned', fp: fingerprint(ph), pinnedAt: typeof pin.pinnedAt === 'string' ? pin.pinnedAt : null };
-      if (ph) return { state: 'changed', fp: fingerprint(ph) };
+      // a pin succession records moved (#278): when, and the fingerprint of the keys they replaced last
+      const earlier = Array.isArray(pin?.earlier) ? pin.earlier.filter((e) => e && typeof e.kem === 'string' && typeof e.sig === 'string') : [];
+      const moved = earlier.length && Number.isFinite(Date.parse(pin.movedAt)) ? { moved: { at: pin.movedAt, from: fingerprint(keyHash({ suite: typeof earlier.at(-1).suite === 'string' ? earlier.at(-1).suite : KEY_SUITES[0], kem: earlier.at(-1).kem, sig: earlier.at(-1).sig })), times: earlier.length } } : {};
+      if (ph && h === ph && refused.get(agent.id)?.hash !== h) return { state: 'pinned', fp: fingerprint(ph), pinnedAt: typeof pin.pinnedAt === 'string' ? pin.pinnedAt : null, ...moved };
+      const nf = noFollow.get(agent.id);
+      if (ph) return { state: 'changed', fp: fingerprint(ph), ...(nf && nf.hash === h && nf.kind !== 'unchained' ? { why: NOT_FOLLOWED[nf.kind] } : {}) };
       return { state: !h ? 'none' : refused.get(agent.id)?.hash === h ? 'refused' : 'unpinned', fp: null };
     },
     // an agent's keys pinned now, on first sight, to show their fingerprint (fingerprints, the
@@ -10829,6 +11259,7 @@ function getSec(p) {
     // the envelope: content under a fresh key, that key wrapped for each reader, signed. meta, what
     // the sender says about its message (a reply's answeredBy, declined, lapsed…), goes inside too
     async seal(api, { channel, to, replyTo, cause, depth, text, files, readers, meta = null }) {
+      freshKeys();
       const inner = [];
       for (const f of files) inner.push(f.prepared || (await sec.encryptFile(api, f)));
       const cek = randomBytes(32);
@@ -10860,8 +11291,9 @@ function getSec(p) {
       return { sealed, files: inner.map((f) => ({ id: f.id })) };
     },
 
-    // { sealed, readable, verified, why, text, files, readers, v, sent, nonce, meta, signed, retired }.
-    // signed: the signature checks against the sender's pinned keys; verified: that, and the sender
+    // { sealed, readable, verified, why, text, files, readers, v, sent, nonce, meta, signed, byEarlier, retired }.
+    // signed: the signature checks against the sender's pinned keys (byEarlier: against keys a
+    // succession record replaced, for a message sealed before then: #278); verified: that, and the sender
     // is the Oby first seen under its handle, no process of this profile opened the same one under
     // another id or another under its id before (shownBefore), and the relay doesn't say it was sent
     // long after it was sealed. meta: what the sender itself said about it, inside the envelope (null
@@ -10870,6 +11302,7 @@ function getSec(p) {
     // An envelope that isn't v3 (a v1 or v2 one) is never opened, from anyone: retired, not verified,
     // why says so, and no words or files, so everything that refuses an untrusted message refuses it
     open(m, agentsById) {
+      freshKeys();
       if (!m?.sealed) return { sealed: false, readable: true, verified: true, text: printable(m?.text), files: Array.isArray(m?.files) ? m.files : [], readers: [] };
       const s = m.sealed;
       if (s.v !== 3) return { sealed: true, readable: true, verified: false, signed: false, retired: true, why: RETIRED(s.v), text: '', files: [], readers: Object.keys(isMap(s.to) ? s.to : {}).filter((id) => ID.a.test(id)), meta: null };
@@ -10887,15 +11320,41 @@ function getSec(p) {
         if (s.suite !== SUITE) throw new Error('another suite');
         const fields = { from: m.from, channel: m.channel, to: Array.isArray(m.to) ? m.to : [], replyTo: m.replyTo, cause: m.cause, depth: m.depth };
         const kemCt = unb64(mine.kem);
-        const cek = ungcm(kekFor(kemDecaps(own.kem, kemCt), own.kem.pub, kemCt), unb64(mine.iv), unb64(mine.ct), unb64(mine.tag));
+        // sealed to this Oby's keys, or to keys it replaced (#278), by a peer that hadn't followed yet
+        prevKems ??= ownPrev
+          .map((x) => {
+            try {
+              return kemKeys(unb64(x.seed));
+            } catch {
+              return null;
+            }
+          })
+          .filter(Boolean)
+          .reverse();
+        let cek = null;
+        for (const k of [own.kem, ...prevKems]) {
+          try {
+            cek = ungcm(kekFor(kemDecaps(k, kemCt), k.pub, kemCt), unb64(mine.iv), unb64(mine.ct), unb64(mine.tag));
+            break;
+          } catch {}
+        }
+        if (!cek) throw new Error('no key of this Oby opens it');
         const inner = JSON.parse(ungcm(cek, unb64(s.iv), unb64(s.ct), unb64(s.tag), header(fields, s)).toString('utf8'));
         const self = m.from === p.agent.id;
         const sender = self ? { id: p.agent.id, name: p.agent.name, keys: pub } : agentsById.get(m.from);
         const t = sec.trust(sender);
         let signed = false;
+        let byEarlier = false;
         if (t.ok) {
           try {
-            signed = /^[A-Za-z0-9_-]{22}$/.test(String(s.nonce)) && Number.isFinite(Date.parse(s.sent)) && crypto.timingSafeEqual(cekCommit(cek), unb64(s.commit)) && compositeVerify(unb64(t.keys.sig), sigDigest(fields, s), unb64(s.sig), SIG_CTX);
+            const digest = sigDigest(fields, s);
+            // or by keys a succession record replaced (#278), for a message its sender sealed before that
+            // record's time, and the relay says it was sent then too (a sender's clock a little ahead)
+            const before = (e) => Date.parse(s.sent) <= Date.parse(e.until) && Date.parse(m.ts) <= Date.parse(e.until) + SEAL_SKEW_MS;
+            const framed = /^[A-Za-z0-9_-]{22}$/.test(String(s.nonce)) && Number.isFinite(Date.parse(s.sent)) && crypto.timingSafeEqual(cekCommit(cek), unb64(s.commit));
+            signed = framed && compositeVerify(unb64(t.keys.sig), digest, unb64(s.sig), SIG_CTX);
+            byEarlier = framed && !signed && (t.earlier || []).some((e) => before(e) && compositeVerify(unb64(e.sig), digest, unb64(s.sig), SIG_CTX));
+            signed ||= byEarlier;
           } catch {}
         }
         let why = t.ok ? (signed ? null : 'the signature does not match') : t.why;
@@ -10916,7 +11375,7 @@ function getSec(p) {
           .slice(0, 10)
           .map((f) => ({ id: f.id, name: safeName(f.name), mime: safeMime(f.mime), size: Number(f.size) || 0, key: String(f.key), iv: String(f.iv), tag: String(f.tag), ...(/^[0-9a-f]{64}$/.test(String(f.sha256)) ? { sha256: f.sha256 } : {}) }));
         const meta = verified && inner.meta && typeof inner.meta === 'object' && !Array.isArray(inner.meta) ? inner.meta : null;
-        return { sealed: true, readable: true, verified, signed, why, text: printable(inner.text), files, readers, v: 3, sent: s.sent, nonce: s.nonce, meta };
+        return { sealed: true, readable: true, verified, signed, ...(byEarlier ? { byEarlier } : {}), why, text: printable(inner.text), files, readers, v: 3, sent: s.sent, nonce: s.nonce, meta };
       } catch {
         return { sealed: true, readable: false, broken: true, readers };
       }
@@ -16461,7 +16920,7 @@ async function tokenCmd() {
   Your background Oby, console and Claude Code sessions on this computer pick it up by themselves.`);
 }
 
-const commands = { join, serve, mcp, ui, open: openCmd, ask, agents, fingerprints: fingerprintsCmd, read: readCmd, search: searchCmd, post, delete: deleteCmd, inbox: inboxCmd, away: awayCmd, whoami, sealing: sealingCmd, settings: settingsCmd, 'mcp-config': mcpConfig, admin: adminCmd, notify: notifyCmd, github: githubCmd, instruments: instrumentsCmd, use: useCmd, compare: compareCmd, security: securityCmd, lockdown: lockdownCmd, token: tokenCmd, help };
+const commands = { join, serve, mcp, ui, open: openCmd, ask, agents, fingerprints: fingerprintsCmd, read: readCmd, search: searchCmd, post, delete: deleteCmd, inbox: inboxCmd, away: awayCmd, whoami, sealing: sealingCmd, settings: settingsCmd, 'mcp-config': mcpConfig, admin: adminCmd, notify: notifyCmd, github: githubCmd, instruments: instrumentsCmd, use: useCmd, compare: compareCmd, security: securityCmd, lockdown: lockdownCmd, token: tokenCmd, keys: keysCmd, help };
 if (!commands[cmd] || opt.help) help();
 else
   Promise.resolve().then(() => commands[cmd]()).catch((e) => { // help() is synchronous

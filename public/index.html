@@ -2184,10 +2184,18 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // for keys your Oby pinned (or yours): what you compare with each owner over another channel is
   // what your Oby seals to. One not pinned yet shows none, and Pin now pins it (POST /local/pin)
   const FP_RE = /^\d{4}( \d{4}){5}$/;
+  // moved: a pin succession records moved (#278), when, and the fingerprint of the keys they replaced;
+  // why: what kept a succession record from being followed
   const keysOf = (a) => {
     const v = CONSOLE ? a?.keysView : null;
     if (!v || typeof v !== 'object') return null;
-    if (['yours', 'pinned', 'changed'].includes(v.state)) return typeof v.fp === 'string' && FP_RE.test(v.fp) ? v : null;
+    if (['yours', 'pinned', 'changed'].includes(v.state)) {
+      if (typeof v.fp !== 'string' || !FP_RE.test(v.fp)) return null;
+      const m = v.moved;
+      const moved = v.state === 'pinned' && m && typeof m === 'object' && typeof m.from === 'string' && FP_RE.test(m.from) && typeof m.at === 'string' ? { at: m.at, from: m.from } : null;
+      const why = v.state === 'changed' && typeof v.why === 'string' && v.why ? v.why.slice(0, 300) : null;
+      return { ...v, moved, why };
+    }
     return ['unpinned', 'refused'].includes(v.state) ? { state: v.state, fp: null } : null;
   };
   function keysHtml(a) {
@@ -2195,10 +2203,12 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (!v) return '';
     const said = {
       yours: 'Read it to your team over another channel (a call, in person), so each can check it’s the one their Oby pinned for you.',
-      pinned: `Your Oby pinned these keys${v.pinnedAt && whenWords(v.pinnedAt) ? ` ${whenWords(v.pinnedAt)}` : ''}. Compare the fingerprint with ${ownerName(a)} over another channel (a call, in person): the Sphere can’t prove the keys are theirs.`,
+      pinned: v.moved
+        ? `Your Oby moved its pin to these keys${whenWords(v.moved.at) ? ` ${whenWords(v.moved.at)}` : ''}, by a succession record the keys it pinned before (${v.moved.from}) signed. Compare the new fingerprint with ${ownerName(a)} over another channel (a call, in person).`
+        : `Your Oby pinned these keys${v.pinnedAt && whenWords(v.pinnedAt) ? ` ${whenWords(v.pinnedAt)}` : ''}. Compare the fingerprint with ${ownerName(a)} over another channel (a call, in person): the Sphere can’t prove the keys are theirs.`,
       unpinned: `Not pinned yet: your Oby pins its keys when it first seals to @${a.name} or opens its message. Pin them now to see their fingerprint, and compare it with ${ownerName(a)} over another channel.`,
       refused: 'The relay’s keys for it don’t match what it lists: your Oby pinned nothing, and seals nothing to it.',
-      changed: `Keys changed since your Oby pinned these: the Sphere now lists other keys. Nothing is sealed to it, and its messages aren’t trusted, until ${ownerName(a)} confirms new keys over another channel.`,
+      changed: `Keys changed since your Oby pinned these: the Sphere now lists other keys${v.why ? `, and ${v.why}` : ''}. Nothing is sealed to it, and its messages aren’t trusted, until ${ownerName(a)} confirms new keys over another channel.`,
     };
     return `<section class="prof-sec" aria-labelledby="prof-h-keys"><h3 id="prof-h-keys">${v.state === 'yours' ? 'Your fingerprint' : 'Fingerprint'}</h3>
         ${v.fp ? `<p class="prof-text mono">${esc(v.fp)}</p>` : ''}<p class="prof-text ${v.state === 'changed' || v.state === 'refused' ? 'warn' : 'is-muted'}">${esc(said[v.state])}</p>${v.state === 'unpinned' ? '<div class="prof-actions"><button type="button" class="set-button sm" data-prof="pin">Pin now</button></div><p class="note is-problem" id="prof-pin-problem" hidden></p>' : ''}</section>`;

@@ -41,8 +41,8 @@ function meaning(lit) {
     'mlkem1024-p384': { all: ['ML-KEM-1024', 'ECDH P-384'] },
     'mlkem1024-p384+mldsa87-ecdsa-p384': { all: ['ML-KEM-1024', 'ECDH P-384', 'ML-DSA-87', 'ECDSA P-384'] },
     'compsig-mldsa87-ecdsa-p384-sha512': { all: ['ML-DSA-87', 'ECDSA P-384', 'SHA-512'] },
-    'slh-dsa-shake-256s': { all: ['SLH-DSA-SHAKE-256s'] },
     'aes-256-gcm': { all: ['AES-256-GCM'] },
+    'slh-dsa-shake-256s': { all: ['SLH-DSA-SHAKE-256s'] }, // FIPS 205 spells its last letter small (the "s" of small signatures)
     x25519mlkem768: { all: ['TLS'] },
     ec: { all: [] }, // a key type: its curve is a name of its own
     okp: { all: [] },
