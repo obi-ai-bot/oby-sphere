@@ -301,7 +301,7 @@ describe("the console's rename", () => {
     assert.match(fnSource('wirePolicy'), /named\.onsubmit = \(e\) => \{ e\.preventDefault\(\); polRename\(named\.elements\.name\); \};/);
   });
   test('a rename shows everywhere the page shows the name, from the live event too', () => {
-    assert.match(PAGE, /sphere: \(d\) => setSphereName\(d\?\.name\)/);
+    assert.match(PAGE, /sphere: \(d\) => \{[^\n]*setSphereName\(d\?\.name\); \}/); // (and the state check's count: state-mac.test.mjs)
     const set = fnSource('setSphereName');
     for (const part of [/NOTE\.base = placeTitle\(name, !!CONSOLE\);/, /document\.title = /, /\$\('#sphere-name'\)\.textContent = name;/, /\$\('#tile'\)\.textContent/, /\$\('#rail-sphere'\)\.dataset\.tip = name;/, /setAttribute\('aria-label', name\)/, /renderPage\(false\)/, /renderTrail\(\)/])
       assert.match(set, part);

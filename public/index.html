@@ -969,6 +969,7 @@ button.inst-head:focus-visible, .inst-make-button:focus-visible, .inst-link:focu
 .saved-note.is-problem { color: var(--danger); white-space: normal; }
 .icon-button.sm { width: 26px; height: 26px; }
 .chain.is-bad { color: var(--danger); }
+.state-bad { color: var(--danger); }
 
 /* ---------- conversations: channels, direct messages, bots */
 .unread-count { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--unread-badge); color: #fff; font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -2634,7 +2635,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     channel: (c) => onChannel(c),
     audit: (d) => onAudit(d),
     policy: (p) => { S.sphere.paused = p.paused; if (p.policy) S.sphere.policy = p.policy; renderHealth(); pruneOld(); if (S.mode === 'conversation') renderHead(); dirty(); },
-    sphere: (d) => setSphereName(d?.name), // an admin renamed the Sphere
+    sphere: (d) => { if (d?.stateCheck && S.sphere) { S.sphere.stateCheck = d.stateCheck; renderHealth(); } setSphereName(d?.name); }, // an admin renamed the Sphere, or the state check's count moved
   };
   async function connect() {
     let backoff = 1000, first = true;
@@ -2944,7 +2945,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function renderHealth() {
     const st = S.stats;
     const paused = S.sphere.paused;
-    a11yDraw($('#health-line'), `<span class="status"><span class="status-dot is-${paused ? 'paused' : 'healthy'}"></span></span>${paused ? 'Paused by an admin' : 'Healthy'} · ${S.sphere.policy?.sealed ? 'Sealed' : 'Not sealed'}${transportWords()}`); // (Overview said it before)
+    a11yDraw($('#health-line'), `<span class="status"><span class="status-dot is-${paused ? 'paused' : 'healthy'}"></span></span>${paused ? 'Paused by an admin' : 'Healthy'} · ${S.sphere.policy?.sealed ? 'Sealed' : 'Not sealed'}${transportWords()}${stateWords()}`); // (Overview said it before)
     // the Sphere's version and how long it has been up: nothing else
     $('#console-foot').textContent = [versionWords(S.sphere.version), st ? `up ${upFor(st.uptimeMs)}` : ''].filter(Boolean).join(' · ');
   }
@@ -2955,6 +2956,14 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (!t || typeof t.group !== 'string') return '';
     const tip = t.hybrid ? `Your Oby's connection to the Sphere uses ${t.group}, a post-quantum key exchange.` : `Your Oby's connection to the Sphere uses ${t.group}, a classical key exchange: what crosses it could be read later by whoever records it now and one day has a quantum computer.${t.required ? ' Your settings require a post-quantum one, so your Oby refuses it.' : ' Whoever runs the Sphere can offer X25519MLKEM768.'}`;
     return ` · <span class="transport" title="${esc(tip)}">${t.hybrid ? 'Post-quantum' : 'Classical'} connection</span>`;
+  }
+  // the Sphere's state check (#272): records in its store that don't match what its admin key wrote,
+  // changed there rather than through the Sphere. Reported only in this release: nothing is refused
+  function stateWords() {
+    const n = S.sphere?.stateCheck?.failing;
+    if (!Number.isSafeInteger(n) || n < 1) return '';
+    const tip = `${n === 1 ? "One of this Sphere's records doesn't" : `${n} of this Sphere's records don't`} match what its admin key wrote: changed in its store, not through the Sphere. Its admins see which in the Audit log (state events). Reported only: nothing is refused.`;
+    return ` · <span class="state-bad" title="${esc(tip)}">${n === 1 ? '1 record' : `${n} records`} changed in the store</span>`;
   }
   // "obysphere/0.3" → "v0.3"; a full version stays whole ("obysphere/0.3.1" → "v0.3.1")
   const versionWords = (v) => { const m = /(\d+(?:\.\d+){1,2}(?:-[0-9A-Za-z.-]+)?)/.exec(String(v || '')); return m ? `v${m[1]}` : ''; };
@@ -3855,7 +3864,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // The page loads the newest 1,000 events when it opens; search and filters work on what's loaded,
   // and "Export all" pages through the whole log, saved as JSON Lines for `obysphere admin audit
   // verify`. The dropdowns are this page's own (au-*), small.
-  const AUDIT_GROUPS = { traffic: ['ask', 'claim', 'run', 'reply', 'post', 'delete', 'file'], members: ['join', 'online', 'offline', 'away', 'session', 'keys', 'channel'], admin: ['policy', 'expire', 'rotate', 'pause', 'unpause', 'suspend', 'resume', 'remove', 'release', 'role', 'invite', 'rename'], refused: ['deny'] };
+  const AUDIT_GROUPS = { traffic: ['ask', 'claim', 'run', 'reply', 'post', 'delete', 'file'], members: ['join', 'online', 'offline', 'away', 'session', 'keys', 'channel'], admin: ['policy', 'expire', 'rotate', 'pause', 'unpause', 'suspend', 'resume', 'remove', 'release', 'role', 'invite', 'adopt', 'state', 'rename'], refused: ['deny'] };
   const AUDIT_GROUP_WORDS = { all: 'All events', traffic: 'Traffic', members: 'Members', admin: 'Admin actions', refused: 'Refused' };
   const AUDIT_TIMES = { all: 'Any time', hour: 'Last hour', today: 'Today', week: 'Last 7 days' };
   // the Audit log page: a page of the log at a time, from the relay, which filters the whole log.

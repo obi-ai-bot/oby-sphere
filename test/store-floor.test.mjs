@@ -1,6 +1,6 @@
 // The store's version floor (#204): a store keeps the lowest relay version it takes, a relay raises
 // it at its first start, and a relay older than it refuses to start, saying why, and changes
-// nothing there. Both stores; a release's relay (git show v0.6.1:server.mjs, v0.7.0:server.mjs) writes
+// nothing there. Both stores; a release's relay (git show v0.6.1:server.mjs, v0.7.0:server.mjs, v0.8.0:server.mjs) writes
 // a store, runs on one in between, or is refused; Redis is the fake Upstash. Nothing reaches an
 // outside service.
 //   node --test test/store-floor.test.mjs
@@ -163,7 +163,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       assert.equal(again.how, 'exited', `a ${THIS} relay started on a store that takes 99.0 or later`);
       assert.notEqual(await again.exited, 0, 'it stops with an error');
       assert.match(again.errs(), /takes relays of 99\.0 or later/, 'it says which relays the store takes');
-      assert.match(again.errs(), /this one is 0\.8\.0\b/, 'and which version it is');
+      assert.match(again.errs(), /this one is 0\.9\.0\b/, 'and which version it is');
       assert.match(again.errs(), /DEPLOY\.md/, 'and where to read what to do');
       assert.deepEqual(s.held(), before, 'it changed nothing in the store');
     });
@@ -177,7 +177,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       await old.stop();
       assert.deepEqual(s.floors(), [], 'a store 0.6.1 wrote has no floor');
       const now = await relay(s.env, { tmp: s.t.dir, procs });
-      assert.equal(highest(s.floors()), '0.8.0', 'the store takes relays of 0.8.0 or later (keys v2 and envelope v3, and the purge: pq-relay.test.mjs, pq-purge.test.mjs)');
+      assert.equal(highest(s.floors()), '0.9.0', 'the store takes relays of 0.9.0 or later (state records carry a MAC: state-mac.test.mjs)');
       assert.equal((await call(now.base, 'GET', '/api/agents', { admin: ADMIN })).agents.filter((a) => a.name === 'alice').length, 1, 'and its Sphere is as it was');
       await now.stop();
       if (kind === 'fs') assert.equal(fs.statSync(path.join(s.dir, 'floor.json')).mode & 0o777, 0o600, 'only the relay reads it');
@@ -188,7 +188,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
         await s.raise('0.5');
       }
       const next = await relay(s.env, { tmp: s.t.dir, procs });
-      assert.equal(highest(s.floors()), '0.8.0', 'raised to 0.8.0');
+      assert.equal(highest(s.floors()), '0.9.0', 'raised to 0.9.0');
       await next.stop();
     });
 
@@ -199,7 +199,7 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       const s = await stores[kind](`held-${kind}`);
       const first = await relay(s.env, { tmp: s.t.dir, procs });
       await first.stop();
-      assert.equal(highest(s.floors()), '0.8.0');
+      assert.equal(highest(s.floors()), '0.9.0');
       await s.raise('99.0'); // a newer relay's raise
       const old = await relayOf(released('v0.6.1', s.t.dir), s.env, s.t.dir); // it starts: it doesn't read the floor
       // it writes (an invite; it can't read the keyed hashes this relay stores, so the join key opens nothing there)
@@ -220,12 +220,12 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       const first = await relay(s.env, { tmp: s.t.dir, procs });
       assert.equal((await call(first.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test' } })).status, 200);
       await first.stop();
-      assert.equal(highest(s.floors()), '0.8.0');
+      assert.equal(highest(s.floors()), '0.9.0');
       const before = s.held();
       const old = await startOlder(released('17d5f82', s.t.dir), s.env, s.t.dir);
       assert.equal(old.how, 'exited', `it started on the store: ${old.errs}`);
       assert.notEqual(old.code, 0);
-      assert.match(old.errs, /takes relays of 0\.8\.0 or later, and this one is 0\.6\b/);
+      assert.match(old.errs, /takes relays of 0\.9\.0 or later, and this one is 0\.6\b/);
       assert.deepEqual(s.held(), before, 'it changed nothing in the store');
     });
 
@@ -242,7 +242,25 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       const old = await startOlder(released('v0.7.0', s.t.dir), s.env, s.t.dir);
       assert.equal(old.how, 'exited', `the 0.7.0 relay started on the store: ${old.errs}`);
       assert.notEqual(old.code, 0, 'it stops with an error');
-      assert.match(old.errs, /takes relays of 0\.8\.0 or later, and this one is 0\.7\b/, 'it says which relays the store takes, and which it is');
+      assert.match(old.errs, /takes relays of 0\.9\.0 or later, and this one is 0\.7\b/, 'it says which relays the store takes, and which it is');
+      assert.deepEqual(s.held(), before, 'it changed nothing in the store');
+    });
+
+    // #272: this relay marks every state record (a member, an admin role, a channel, the policy) with
+    // a MAC, and reports one without. The 0.8.0 relay reads the floor but writes records without a
+    // mark (each then reported as written without the admin key) and, on the file store, drops every
+    // mark at its next save, so the floor is 0.9.0 and the release before stops there, having changed
+    // nothing (with the floor at 0.8.0 it started)
+    test(`${kind}: the 0.8.0 relay refuses to start on a store this relay started on, and changes nothing`, { timeout: 60000 }, async () => {
+      const s = await stores[kind](`mac-${kind}`);
+      const first = await relay(s.env, { tmp: s.t.dir, procs });
+      assert.equal((await call(first.base, 'POST', '/api/join', { key: KEY, body: { name: 'alice', owner: 'Alice Test' } })).status, 200);
+      await first.stop();
+      const before = s.held();
+      const old = await startOlder(released('v0.8.0', s.t.dir), s.env, s.t.dir);
+      assert.equal(old.how, 'exited', `the 0.8.0 relay started on the store: ${old.errs}`);
+      assert.notEqual(old.code, 0, 'it stops with an error');
+      assert.match(old.errs, /takes relays of 0\.9\.0 or later, and this one is 0\.8\.0\b/, 'it says which relays the store takes, and which it is');
       assert.deepEqual(s.held(), before, 'it changed nothing in the store');
     });
 
@@ -261,12 +279,12 @@ describe("a store keeps the lowest relay version it takes, and a relay older tha
       const events = (await call(now.base, 'GET', '/api/audit', { admin: ADMIN })).events;
       assert.equal(events.filter((e) => e.type === 'purge').length, 1, 'this relay purged it');
       await now.stop();
-      assert.equal(highest(s.floors()), '0.8.0');
+      assert.equal(highest(s.floors()), '0.9.0');
       const before = s.held();
       const old = await startOlder(released('v0.7.0', s.t.dir), s.env, s.t.dir);
       assert.equal(old.how, 'exited', `the 0.7.0 relay started on a purged store: ${old.errs}`);
       assert.notEqual(old.code, 0);
-      assert.match(old.errs, /takes relays of 0\.8\.0 or later, and this one is 0\.7\b/);
+      assert.match(old.errs, /takes relays of 0\.9\.0 or later, and this one is 0\.7\b/);
       assert.deepEqual(s.held(), before, 'the store is as the purge left it');
     });
   }

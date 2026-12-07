@@ -221,6 +221,7 @@ const STARTED = now();
 const STARTED_MS = Date.now();
 let chainKey = null; // HMAC key of the audit chain, derived from the admin key (needed at every start)
 let credKey = null; // HMAC key of the stored credential hashes (see "credentials"), derived the same way
+let stateKey = null; // HMAC key of the state records' MACs (see "state records' MACs"), derived the same way
 let adminKeyPlain = null; // known to this process only
 let adminDigest = null; // its SHA-256: what a request's admin key is checked against, never the stored hash
 
@@ -285,11 +286,12 @@ function apply(op, liveEvents = true) {
     case 'compaction': // compaction: a relay that compacts has started on this log
       noteCompactionMark(op);
       break;
-    case 'init':
+    case 'init': {
       S.sphere = sphereRecord(op.sphere);
-      S.policy = mergePolicy(op.policy);
-      S.paused = !!op.paused;
+      ({ policy: S.policy, paused: S.paused } = policyAfter(null, op));
+      noteMark('policy', op);
       break;
+    }
     case 'sphere': {
       const before = S.sphere.keyHash;
       const f = S.wrapped ? keyedFields(op.fields || {}) : op.fields || {};
@@ -328,9 +330,9 @@ function apply(op, liveEvents = true) {
       S.sphere = sphereRecord({ ...S.sphere, keyHash: op.sphere?.keyHash, envKeyHash: op.sphere?.envKeyHash, envKeyHashes: op.sphere?.envKeyHashes, retiredKeyHashes: op.sphere?.retiredKeyHashes });
       break;
     case 'policy':
-      // rate limits merge one by one: an operation may carry only the ones it changes
-      if (op.policy) S.policy = mergePolicy({ ...S.policy, ...op.policy, rate: { ...S.policy.rate, ...(op.policy.rate || {}) } });
-      if (typeof op.paused === 'boolean') S.paused = op.paused;
+      // rate limits merge one by one: an operation may carry only the ones it changes (policyAfter)
+      ({ policy: S.policy, paused: S.paused } = policyAfter({ policy: S.policy, paused: S.paused }, op));
+      noteMark('policy', op);
       // fewer messages kept, or for less time: the cut that removes the older ones comes in the same commit (see cuts)
       ev.push(['policy', { paused: S.paused, policy: S.policy }, ALL]);
       break;
@@ -347,6 +349,8 @@ function apply(op, liveEvents = true) {
       else nameIndex.set(a.name, a);
       if (a.removed) S.admins.delete(a.id); // a removed member is no admin
       if (a.removed || a.suspended) delete S.status[a.id];
+      noteMark('a:' + a.id, op);
+      STATE.dirty.add('r:' + a.id); // removed: no admin
       ev.push(['agent', publicAgent(a), ALL]);
       // removed or suspended: its streams close, and it reads nothing more. At once, not later: an
       // instance reading the log applies the operations after this one in the same turn
@@ -363,12 +367,15 @@ function apply(op, liveEvents = true) {
       if (op.ch.gone) {
         if (!prev) break;
         delete S.channels[prev.name];
+        STATE.marks.delete('c:' + prev.name);
+        STATE.dirty.add('c:' + prev.name); // no record: it no longer fails
         closedChannels.delete(prev.name);
         dropMessages(new Set((byChannel.get(prev.name) || []).filter((m) => m.kind === 'system')));
         ev.push(['channel', { ...prev, gone: true, ...(op.ch.deleted ? { deleted: op.ch.deleted } : {}) }, (st) => NOT_REPS(st) && (prev.kind === 'public' || ADMIN_STREAM(st) || (!!st.agentId && prev.members.includes(st.agentId)))]);
         break;
       }
       const ch = noteChannel(op.ch);
+      noteMark('c:' + ch.name, op);
       // its members see it, and so does one who was just taken out (to drop it)
       ev.push(['channel', ch, (st) => NOT_REPS(st) && (streamSees(st, ch.name) || (!!st.agentId && !!prev?.members.includes(st.agentId)))]);
       break;
@@ -436,6 +443,7 @@ function apply(op, liveEvents = true) {
       const a = S.agents[op.id];
       if (op.admin && a && !a.removed) S.admins.add(op.id);
       else S.admins.delete(op.id);
+      noteMark('r:' + op.id, op);
       if (a) ev.push(['agent', publicAgent(a), ALL]);
       break;
     }
@@ -492,6 +500,7 @@ function builder() {
       b.ops.push(op);
       return op;
     },
+    seq: () => head.seq, // the chain's seq after this commit's own events (a state record's `at`)
     audit(type, { actor = null, target = null, ref = null, detail = '', content = null } = {}) {
       const e = { seq: head.seq + 1, ts: now(), type, actor, target, ref, detail: String(detail).slice(0, 300), ...(content ? { content } : {}), prev: head.hash };
       e.hash = hashEvent(e);
@@ -805,6 +814,7 @@ function useAdminKey(k) {
   adminDigest = Buffer.from(sha(adminKeyPlain), 'hex');
   chainKey = createHmac('sha256', adminKeyPlain).update('obysphere/audit/v1').digest();
   credKey = createHmac('sha256', adminKeyPlain).update('obysphere/credentials/v1').digest();
+  stateKey = createHmac('sha256', adminKeyPlain).update('obysphere/state/v1').digest();
 }
 
 // ===== credentials (#208): a member's token, an invite's secret and the join key are stored as
@@ -886,6 +896,363 @@ function wrapCredentials(b) {
   });
 }
 
+// ===== state records' MACs (#272): checked and reported, nothing refused in this release
+//
+// What gives authority in a Sphere lives in its store: who is an admin, who is in each channel, the
+// keys each member published, the policy. Someone who can write the store (the data folder, or the
+// Upstash store with its token) but doesn't hold the admin key could change them there. So each of
+// these records carries a mark on the operation that wrote it, made with a key derived from the
+// admin key (which no one rotates on a running Sphere):
+//   mark = { at, mac }
+//   at   the audit chain's seq when it was written: the head after its commit's own events
+//   mac  's1:' + hex HMAC-SHA256(stateKey, canonical([key, at, fields])), stateKey being
+//        HMAC-SHA256(admin key, 'obysphere/state/v1')
+//   key  'a:<agent id>' a member, 'r:<agent id>' its admin role, 'c:<channel name>' a channel,
+//        'policy' the policy and whether the relay is paused
+//   fields  what the record gives (stateFields): a member's handle, owner, token hash, the SHA-384
+//        of its published keys (keyHash), and whether it's suspended, removed or released; a role,
+//        { admin: true }; a channel's kind, creator and members; the policy's every limit, sealed,
+//        join, suites and paused
+// Each record is checked (stateFault) as its operations apply and as audit events about it come
+// (indexState), in the order of the reasons:
+//   keys     a member's keys aren't the ones its last `join` or `keys` event published (#277)
+//   chain    an admin the chain never made one, or made no longer one; or one the chain says is an
+//            admin that the store says isn't (its last `role` event, read by its words)
+//   missing  no mark, once the chain holds an `adopt` event (see adoptState)
+//   changed  the mark doesn't match the record
+//   stale    an older copy put back: its `at` is before the chain's last event about it (a `join`,
+//            `token`, `keys`, `suspend`, `resume`, `remove` or `release` of a member; a `role`; a
+//            `channel` naming it in its ref; a `policy`, `pause` or `unpause`)
+//   ahead    its `at` is past the chain's head: the chain was cut back. Looked for at start before
+//            anything is written, and reported then: what a start writes grows the chain past it
+// Only events whose own hash checks under the chain key count. A record that fails is reported once
+// in the audit log (a `state` event), shown in /api/info (`stateCheck`), the console and `obysphere
+// status`; nothing is refused (a later release enforces). Out of scope: invites, the Sphere's own
+// record (its join key and admin key hashes: a hash written into the store without the admin key
+// opens nothing already, see "credentials"), deleted channels' names, and files.
+// A release that changes what a record's fields are (a policy limit added, say) marks every record
+// again at its first start, as adoptState does, with a new tag ('s2:'): the old marks would fail
+const STATE_MAC = /^s1:[0-9a-f]{64}$/;
+const STATE_REPORTS_PER_HOUR = 20; // `state` events, Sphere-wide, by the chain: a store-holder can't flood the log
+const STATE = {
+  marks: new Map(), // record key -> { at, mac } its last operation carried, or null (none, or malformed)
+  last: new Map(), // record key -> the seq of the chain's last event about it
+  keysEv: new Map(), // agent id -> { seq, content } of its last join or keys event
+  roleEv: new Map(), // agent id -> { seq, admin } of its last role event
+  reported: new Set(), // `${ref}|${content}` of each `state` event the chain holds
+  reportTs: [], // when each was written (ms): the budget
+  adopted: null, // the seq of the chain's `adopt` event, once it holds one
+  top: 0, // the highest seq of an event whose hash checks
+  checkedTop: 0, // top at the last check (checkState)
+  read: 0, // events indexed
+  dirty: new Set(), // record keys to check again
+  full: false, // every record to check again (the policy changed: what keys a suite takes; adopted)
+  bad: new Map(), // record key -> { why, content }: the records that fail now
+  live: false, // the start ended: failures are reported
+  timer: null,
+};
+const markOf = (op) => (op?.mark && Number.isSafeInteger(op.mark.at) && op.mark.at >= 0 && typeof op.mark.mac === 'string' && STATE_MAC.test(op.mark.mac) ? { at: op.mark.at, mac: op.mark.mac } : null);
+function noteMark(key, op) {
+  STATE.marks.set(key, markOf(op)); // an operation without a good mark leaves its record with none: never an older one's
+  STATE.dirty.add(key);
+  if (key === 'policy') STATE.full = true;
+}
+// the policy and whether the relay is paused, after an `init` or a `policy` operation (st: before
+// it; apply and sealOps both use this, so a mark is made over what applying gives)
+function policyAfter(st, op) {
+  if (op.t === 'init') return { policy: mergePolicy(op.policy), paused: !!op.paused };
+  return {
+    policy: op.policy ? mergePolicy({ ...st.policy, ...op.policy, rate: { ...st.policy.rate, ...(op.policy.rate || {}) } }) : st.policy,
+    paused: typeof op.paused === 'boolean' ? op.paused : st.paused,
+  };
+}
+const agentFields = (a) => ({ name: a.name ?? null, owner: a.owner ?? null, tokenHash: a.tokenHash ?? null, keys: a.keys && typeof a.keys === 'object' ? keyHash(a.keys) : (a.keys ?? null), suspended: !!a.suspended, removed: !!a.removed, released: !!a.released });
+const channelFields = (c) => ({ kind: c.kind, createdBy: c.createdBy, members: c.members });
+function policyFields(p, paused) {
+  const out = { paused: !!paused, sealed: !!p.sealed, join: p.join === 'invites' ? 'invites' : 'key', suites: p.suites ?? null };
+  for (const l of POLICY_LIMITS) out[l.field] = (l.rate ? p.rate?.[l.key] : p[l.key]) ?? null;
+  return out;
+}
+const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : null);
+// a record's fields as the Sphere holds it now, or null when it holds none (a role: only an admin's)
+function stateFields(key) {
+  if (key === 'policy') return S.policy ? policyFields(S.policy, S.paused) : null;
+  const id = key.slice(2);
+  if (key.startsWith('a:')) return own(S.agents, id) ? agentFields(S.agents[id]) : null;
+  if (key.startsWith('r:')) return { admin: S.admins.has(id) };
+  if (key.startsWith('c:')) return own(S.channels, id) ? channelFields(S.channels[id]) : null;
+  return null;
+}
+const stateMac = (key, at, fields) => 's1:' + createHmac('sha256', stateKey).update(canonical([key, at, fields])).digest('hex');
+const macOk = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+// Every authority operation in a commit gets its mark, once it's built (both stores call this): at
+// is the chain's seq after the commit's own events, so a record's mark is never before the event
+// that says why it changed. A channel freed or deleted (gone) has no record to mark
+function sealOps(b) {
+  if (!stateKey) return; // the Redis store's very first operation, before the admin key is in hand: adopted at start
+  const at = b.seq();
+  let pol = { policy: S.policy, paused: S.paused };
+  for (const op of b.ops) {
+    let key = null;
+    let fields = null;
+    if (op.t === 'init' || op.t === 'policy') {
+      pol = policyAfter(pol, op);
+      key = 'policy';
+      fields = policyFields(pol.policy, pol.paused);
+    } else if (op.t === 'agent' && typeof op.a?.id === 'string') {
+      key = 'a:' + op.a.id;
+      fields = agentFields(op.a);
+    } else if (op.t === 'role' && typeof op.id === 'string') {
+      key = 'r:' + op.id;
+      fields = { admin: !!op.admin };
+    } else if (op.t === 'channel' && typeof op.ch?.name === 'string' && !op.ch.gone) {
+      key = 'c:' + op.ch.name;
+      fields = channelFields(channelRecord(op.ch));
+    }
+    if (key) op.mark = { at, mac: stateMac(key, at, fields) };
+  }
+}
+// a role event's words: made an admin, or no longer one (the handle has no spaces); null: neither
+const ROLE_ON = /^\S+ is an admin now(?:: | · |$)/;
+const ROLE_OFF = /^\S+ is no longer an admin(?:: | · |$)/;
+const CHANNEL_REF = /^#([a-z0-9-]{1,32})$/;
+// what the chain says about each record, read once, then only what's new (as indexChain)
+function indexState() {
+  if (!chainKey) return;
+  const later = (m, k, v) => (m.get(k)?.seq ?? 0) < v.seq && m.set(k, v);
+  for (; STATE.read < auditEvents.length; STATE.read++) {
+    const e = auditEvents[STATE.read];
+    if (!e || typeof e !== 'object' || !Number.isSafeInteger(e.seq) || typeof e.prev !== 'string' || typeof e.type !== 'string') continue;
+    let ok = false;
+    try {
+      ok = e.hash === hashEvent(e);
+    } catch {}
+    if (!ok) continue; // written without the chain key: it says nothing (and the chain doesn't verify)
+    STATE.top = Math.max(STATE.top, e.seq);
+    const actor = typeof e.actor === 'string' ? e.actor : null;
+    const target = typeof e.target === 'string' ? e.target : null;
+    let key = null;
+    switch (e.type) {
+      case 'join':
+      case 'keys':
+        if (actor) later(STATE.keysEv, actor, { seq: e.seq, content: typeof e.content === 'string' ? e.content : null });
+      // falls through
+      case 'token':
+        if (actor) key = 'a:' + actor;
+        break;
+      case 'suspend':
+      case 'resume':
+      case 'remove':
+      case 'release':
+        if (target) key = 'a:' + target;
+        break;
+      case 'role':
+        if (!target) break;
+        key = 'r:' + target;
+        if (ROLE_OFF.test(e.detail)) later(STATE.roleEv, target, { seq: e.seq, admin: false });
+        else if (ROLE_ON.test(e.detail)) later(STATE.roleEv, target, { seq: e.seq, admin: true });
+        break;
+      case 'channel': {
+        const m = typeof e.ref === 'string' ? CHANNEL_REF.exec(e.ref) : null;
+        if (m) key = 'c:' + m[1];
+        break;
+      }
+      case 'policy':
+      case 'pause':
+      case 'unpause':
+        key = 'policy';
+        break;
+      case 'adopt':
+        if (STATE.adopted === null) STATE.adopted = e.seq;
+        STATE.full = true;
+        break;
+      case 'state':
+        if (typeof e.ref === 'string' && typeof e.content === 'string') STATE.reported.add(e.ref + '|' + e.content);
+        STATE.reportTs.push(Date.parse(e.ts) || 0);
+        break;
+    }
+    if (key) {
+      if ((STATE.last.get(key) ?? 0) < e.seq) STATE.last.set(key, e.seq);
+      STATE.dirty.add(key);
+    }
+  }
+}
+// why a record fails now (the reasons above, in order), or null
+function stateFault(key) {
+  const fields = stateFields(key);
+  if (!fields) return null;
+  const id = key.slice(2);
+  if (key.startsWith('a:')) {
+    const kh = keyHash(keysOf(S.agents[id]));
+    if (kh && kh !== (STATE.keysEv.get(id)?.content ?? null)) return 'keys';
+  }
+  if (key.startsWith('r:')) {
+    const said = STATE.roleEv.get(id)?.admin === true;
+    const a = own(S.agents, id);
+    if (fields.admin !== said && (fields.admin || (a && !a.removed))) return 'chain';
+    if (!fields.admin) return null; // no admin, as the chain says
+  }
+  const mark = STATE.marks.get(key) ?? null;
+  if (!mark) return STATE.adopted === null ? null : 'missing';
+  if (!macOk(mark.mac, stateMac(key, mark.at, fields))) return 'changed';
+  if (mark.at < (STATE.last.get(key) ?? 0)) return 'stale';
+  if (mark.at > STATE.top) return 'ahead';
+  return null;
+}
+function stateKeys() {
+  const keys = new Set(['policy']);
+  for (const id of Object.keys(S.agents)) keys.add('a:' + id);
+  for (const id of S.admins) keys.add('r:' + id);
+  for (const id of STATE.roleEv.keys()) keys.add('r:' + id);
+  for (const name of Object.keys(S.channels)) keys.add('c:' + name);
+  return keys;
+}
+// a `state` event's ref: the record's key, or for one no relay makes (too long, odd characters), its
+// kind and a hash of it
+const stateRef = (key) => (/^(?:policy|[arc]:[A-Za-z0-9_-]{1,62})$/.test(key) ? key : `${key[0]}:${sha(key).slice(0, 40)}`);
+// what a `state` event's content is: the SHA-256 of what failed, so the same failure is reported once
+const stateContent = (key, why) => sha(canonical([key, why, STATE.marks.get(key) ?? null, stateFields(key), STATE.last.get(key) ?? null]));
+// Checks the records operations or events touched since the last check (all of them when `full`),
+// and, when the chain grew, those failing for being past its head. Both stores call it once a
+// commit is applied, or the log read, whole. A record's fault changes only with what marks it dirty
+// (its operations, the events about it), the policy or an adopt event (full), or the chain's head
+// (ahead): a store-holder's thousand bad records aren't checked again at every commit
+function checkState(full = false) {
+  if (!stateKey || !S.sphere) return;
+  indexState();
+  const keys = full || STATE.full ? stateKeys() : new Set(STATE.dirty);
+  if (STATE.checkedTop !== STATE.top) for (const [k, x] of STATE.bad) if (x.why === 'ahead') keys.add(k);
+  STATE.checkedTop = STATE.top;
+  STATE.dirty.clear();
+  STATE.full = false;
+  let moved = false;
+  for (const key of keys) {
+    let why;
+    let content;
+    try {
+      why = stateFault(key);
+      if (why) content = stateContent(key, why);
+    } catch {
+      why = 'changed'; // a record this relay can't even read wasn't written by it
+      content = sha(canonical([key, why]));
+    }
+    const was = STATE.bad.get(key);
+    if (!why) {
+      if (was) {
+        STATE.bad.delete(key);
+        moved = true;
+      }
+      continue;
+    }
+    if (was?.why !== why) moved = true;
+    if (was?.content !== content) STATE.bad.set(key, { why, content });
+  }
+  if (moved) broadcast('sphere', { stateCheck: stateCheckInfo() });
+  if (STATE.live && [...STATE.bad].some(([k, x]) => !STATE.reported.has(stateRef(k) + '|' + x.content))) reportStateSoon();
+}
+const stateCheckInfo = () => ({ mode: 'report', adopted: STATE.adopted, failing: STATE.bad.size });
+function reportStateSoon(wait = 0) {
+  if (STATE.timer) return;
+  STATE.timer = setTimeout(() => {
+    STATE.timer = null;
+    store.commit(reportState).catch((e) => console.error('state check:', e.message));
+  }, wait);
+  STATE.timer.unref?.();
+}
+// a name for the record in plain words: a handle or a channel's name, as the relay makes them
+const handleOf = (id) => {
+  const n = String(own(S.agents, id)?.name ?? '').replace(/[^a-z0-9-]/g, '').slice(0, 32);
+  return n || String(id).replace(/[^\w-]/g, '').slice(0, 34) || 'a member';
+};
+function stateWords(key, why) {
+  const id = key.slice(2);
+  const what = key === 'policy' ? 'the policy' : key.startsWith('a:') ? `${handleOf(id)}'s member record` : key.startsWith('r:') ? `${handleOf(id)}'s admin role` : `#${id.replace(/[^a-z0-9-]/g, '').slice(0, 32)}'s members`;
+  const mark = STATE.marks.get(key);
+  const print = (h) => (typeof h === 'string' && /^[0-9a-f]{96}$/.test(h) ? fingerprint(h) : null);
+  let words;
+  if (why === 'keys') {
+    const ev = print(STATE.keysEv.get(id)?.content);
+    words = `${handleOf(id)}'s keys in the store (${print(keyHash(keysOf(S.agents[id])))}) aren't the ones it last published (${ev ?? 'none recorded'})`;
+  } else if (why === 'chain') words = S.admins.has(id) ? `${handleOf(id)} is an admin in the store, but ${STATE.roleEv.has(id) ? 'the audit chain says it is no longer one' : 'no role event made it one'}` : `${handleOf(id)} isn't an admin in the store, but the audit chain says it is one`;
+  else if (why === 'missing') words = `${what} has no MAC: written into the store without the admin key`;
+  else if (why === 'changed') words = `${what} doesn't match its MAC: changed in the store without the admin key`;
+  else if (why === 'stale') words = `${what} is an older copy (from #${mark.at}) put back in the store: the audit chain has a later change to it (#${STATE.last.get(key)})`;
+  else words = `${what} has a MAC from #${mark.at}, past the audit chain's head (#${STATE.top}): the chain was cut back`;
+  return `state check: ${words} · reported only: this release refuses nothing`;
+}
+// a `state` event for each record that fails in a way the chain doesn't hold yet (only for `why`,
+// when given), within the budget
+function reportState(b, why = null) {
+  const hour = Date.now() - 3600e3;
+  const recent = STATE.reportTs.filter((t) => t > hour).sort((x, y) => x - y);
+  let room = STATE_REPORTS_PER_HOUR - recent.length;
+  for (const [key, x] of STATE.bad) {
+    const ref = stateRef(key);
+    if ((why && x.why !== why) || STATE.reported.has(ref + '|' + x.content)) continue;
+    if (room <= 0) return reportStateSoon(Math.max(1000, (recent[0] ?? Date.now()) + 3600e3 - Date.now())); // the rest when the budget allows
+    room--;
+    const id = key.slice(2);
+    b.audit('state', { actor: null, target: /^[ar]:/.test(key) && AGENT_ID.test(id) ? id : null, ref, content: x.content, detail: stateWords(key, x.why) });
+  }
+}
+// Records from before this release carry no mark. At the first start of this release (init calls it
+// until the chain holds an `adopt` event), each one without a mark is written again with its mark,
+// as it is: WRAP_BATCH records or WRAP_BYTES a commit, as wrapCredentials does, then a `policy`
+// operation (on the file store, it writes sphere.json, every mark in it, before the event), then the
+// event. Two instances starting at once: one appends, the other reads the log again and marks only
+// what's left. A record with a mark isn't written again, so one whose mark doesn't match stays
+// reported. Whoever wrote the store before this start (without the admin key) has what they wrote
+// adopted, but for a member's keys and admins, which the chain checks (keys, chain) whatever the mark.
+// The policy is marked last: one that carries a mark was adopted, and only the event is missing (a
+// start cut short before it was written, or the chain cut back past it, which init reports first as
+// `ahead`); nothing without a mark is adopted then, and each is reported (missing). Taking the
+// policy's mark off as well makes the store look as it did before this release: what's adopted then
+// is what any first start adopts, and the records marked past the cut are reported
+const adoptedAlready = () => !!STATE.marks.get('policy');
+function adoptState(b) {
+  if (STATE.adopted !== null) return;
+  if (adoptedAlready()) {
+    b.audit('adopt', { actor: 'operator', detail: 'state records adopted already: the policy carries a MAC, so the adopt event was missing (a start cut short, or the chain cut back); a record without one is reported' });
+    return;
+  }
+  const todo = [];
+  for (const a of Object.values(S.agents)) if (!STATE.marks.get('a:' + a.id)) todo.push(() => ({ t: 'agent', a: { ...a } }));
+  for (const id of S.admins) if (!STATE.marks.get('r:' + id)) todo.push(() => ({ t: 'role', id, admin: true }));
+  for (const ch of Object.values(S.channels)) if (!STATE.marks.get('c:' + ch.name)) todo.push(() => ({ t: 'channel', ch: { ...ch } }));
+  let n = 0;
+  for (let bytes = 0; n < todo.length && n < WRAP_BATCH; n++) {
+    const op = todo[n]();
+    bytes += JSON.stringify(op).length;
+    if (n && bytes > WRAP_BYTES) break;
+    b.push(op);
+  }
+  if (n < todo.length) return; // the next commit goes on
+  b.push({ t: 'policy' });
+  const members = Object.values(S.agents).filter((a) => !a.removed).length;
+  const closed = Object.values(S.channels).filter((c) => c.kind === 'private').length;
+  const admins = [...S.admins].map(handleOf);
+  const list = admins.length > 8 ? `${admins.slice(0, 8).join(', ')} and ${admins.length - 8} more` : admins.join(', ');
+  b.audit('adopt', {
+    actor: 'operator',
+    detail: `state records adopted as they are: ${members} member${members === 1 ? '' : 's'}, ${admins.length} admin${admins.length === 1 ? '' : 's'}${admins.length ? ` (${list})` : ''}, ${closed} private channel${closed === 1 ? '' : 's'} and the policy carry a MAC now; one changed in the store without the admin key is reported`,
+  });
+}
+// the start log: what was adopted (an operator reads it to see the store held what they expect)
+function adoptedLines() {
+  const n = (k, one) => `${k} ${one}${k === 1 ? '' : 's'}`;
+  const out = [`  state records adopted: ${n(Object.keys(S.agents).length, 'member record')}, ${n(S.admins.size, 'admin')}, ${n(Object.keys(S.channels).length, 'channel')} and the policy carry a MAC now`];
+  if (S.admins.size) out.push(`    admins: ${[...S.admins].map(handleOf).join(', ')}`);
+  for (const c of Object.values(S.channels)) if (c.kind === 'private') out.push(`    #${c.name} (private): ${c.members.map(handleOf).join(', ') || 'no members'}`);
+  out.push(`    policy: ${JSON.stringify(policyFields(S.policy, S.paused))}`);
+  return out;
+}
+// the marks of the records the Sphere holds, for the file store's sphere.json
+function stateMarks() {
+  const out = dict();
+  for (const [k, m] of STATE.marks) if (m && (!k.startsWith('r:') || S.admins.has(k.slice(2)))) out[k] = m;
+  return out;
+}
+
 // ================================================================ the store's version floor (#204)
 //
 // A store keeps the lowest relay version it takes. A relay older than that would misread what a
@@ -895,15 +1262,18 @@ function wrapCredentials(b) {
 // at its first start, before it writes anything else; nothing lowers a floor. Relays of 0.6.1 and
 // before don't read it: nothing in the store stops them, so an older deployment on the same store is
 // removed or kept from running (docs/DEPLOY.md, "Older relays on the same store").
-//   fs     <data>/floor.json, {"floor": "0.8.0"}: a file no older relay reads, rewrites or removes
+//   fs     <data>/floor.json, {"floor": "0.9.0"}: a file no older relay reads, rewrites or removes
 //   redis  <prefix>floor, a list of the floors relays raised it to: the floor is the highest, so a
 //          raise is one RPUSH that can't lower it
 // 0.7.0: credential hashes are keyed (see "credentials"); a relay before it compares a bare SHA-256
 // with them, refuses every member, and writes hashes this one refuses.
 // 0.8.0: members' keys v2 and envelope v3 (#253, #254), which a relay of 0.7 takes for no keys and
 // refuses, and the purge of what was sealed before v3 (#256), which a relay of 0.7 would undo by
-// taking v2 envelopes again
-const STORE_FLOOR = '0.8.0';
+// taking v2 envelopes again.
+// 0.9.0: state records carry a MAC (#272, see "state records' MACs"). A relay of 0.8 writes members,
+// admins, channels and the policy without one, each then reported as written without the admin key,
+// and on the file store drops every mark sphere.json holds at its next save
+const STORE_FLOOR = '0.9.0';
 // this relay's version, for the floor: its API's (VERSION, major.minor), or STORE_FLOOR when a
 // release between two of those raised the floor (or it's the same version, spelt in full)
 const RELAY_VERSION = [VERSION.slice(VERSION.indexOf('/') + 1), STORE_FLOOR].reduce((a, b) => (versionCmp(a, b) <= 0 ? b : a));
@@ -953,7 +1323,8 @@ function fsStore() {
   const reserved = new Map(); // member id -> Map(upload id -> bytes): uploads under way
 
   // small and rarely written: files and messages are in the log, not here
-  const snapshot = () => ({ sphere: S.sphere, policy: S.policy, paused: S.paused, agents: S.agents, channels: S.channels, admins: [...S.admins], invites: S.invites, ...(S.retired.size ? { retired: [...S.retired] } : {}), ...(Object.keys(S.succession).length ? { succession: S.succession } : {}) });
+  // marks: the state records' marks (see "state records' MACs"), by record key
+  const snapshot = () => ({ sphere: S.sphere, policy: S.policy, paused: S.paused, agents: S.agents, channels: S.channels, admins: [...S.admins], invites: S.invites, ...(S.retired.size ? { retired: [...S.retired] } : {}), ...(Object.keys(S.succession).length ? { succession: S.succession } : {}), marks: stateMarks() });
   function saveNow() {
     clearTimeout(snapTimer);
     snapTimer = null;
@@ -1163,14 +1534,17 @@ function fsStore() {
       }
       if (legacyKeys && !fs.existsSync(KEYS) && !CFG.adminKey) writeKeysFile(KEYS, snap.sphere.key, snap.sphere.adminKey);
       const plainAdmin = snap.sphere.adminKey;
-      apply({ t: 'init', sphere: snap.sphere, policy: { ...(snap.policy || {}), sealed: snap.policy?.sealed ?? CFG.sealedDefault }, paused: !!snap.paused }, false);
+      // each record with the mark sphere.json keeps for it (see "state records' MACs")
+      const marks = snap.marks && typeof snap.marks === 'object' && !Array.isArray(snap.marks) ? snap.marks : {};
+      const mark = (key) => (Object.hasOwn(marks, key) ? { mark: marks[key] } : {});
+      apply({ t: 'init', sphere: snap.sphere, policy: { ...(snap.policy || {}), sealed: snap.policy?.sealed ?? CFG.sealedDefault }, paused: !!snap.paused, ...mark('policy') }, false);
       if (generated) writeKeysFile(KEYS, generated.key, generated.adminKey);
       useAdminKey(CFG.adminKey || plainAdmin || readKeysFile(KEYS).SPHERE_ADMIN_KEY);
 
-      for (const a of Object.values(snap.agents || {})) apply({ t: 'agent', a }, false);
-      for (const id of [].concat(snap.admins || [])) if (typeof id === 'string') apply({ t: 'role', id, admin: true }, false);
+      for (const a of Object.values(snap.agents || {})) apply({ t: 'agent', a, ...mark('a:' + a?.id) }, false);
+      for (const id of [].concat(snap.admins || [])) if (typeof id === 'string') apply({ t: 'role', id, admin: true, ...mark('r:' + id) }, false);
       for (const i of Object.values(snap.invites || {})) apply({ t: 'invite', i }, false);
-      for (const ch of Object.values(snap.channels || {})) apply({ t: 'channel', ch }, false);
+      for (const ch of Object.values(snap.channels || {})) apply({ t: 'channel', ch, ...mark('c:' + ch?.name) }, false);
       for (const name of [].concat(snap.retired || [])) apply({ t: 'retire', name }, false);
       for (const [id, chain] of Object.entries(snap.succession || {})) for (const r of Array.isArray(chain) ? chain : []) apply({ t: 'succession', id, r }, false);
       // changes to members and channels made after sphere.json was last written (a crash before the timer's rewrite)
@@ -1280,6 +1654,7 @@ function fsStore() {
         }
         throw e;
       }
+      sealOps(b);
       const lines = msgLines;
       try {
         for (const op of b.ops) {
@@ -1292,6 +1667,7 @@ function fsStore() {
           compact();
         }
       }
+      checkState();
       return b;
     },
     async rate(bucket, id, perMin) {
@@ -1749,6 +2125,7 @@ function redisStore() {
     }
     lastFull = Date.now();
     syncedAt = began;
+    checkState(); // the log read whole: never between its pages, where a commit may be half read
     maybeCompact(); // compaction: now and then, in the background
     return applied - was > refused;
   }
@@ -1767,6 +2144,7 @@ function redisStore() {
         throw e;
       }
       if (!b.ops.length) return b;
+      sealOps(b);
       if (await tryAppend(b, overwrites(b))) return b;
       await new Promise((r) => setTimeout(r, 5 + Math.random() * 20 * (attempt + 1)));
     }
@@ -1825,6 +2203,7 @@ function redisStore() {
     }
     notedCuts();
     applied += b.ops.length;
+    checkState();
     if (skipped) forceAt = Math.max(forceAt, applied); // compacted between this instance's read and the deletion
     // the bytes of the files a deletion or a cut removed
     const gone = b.ops.flatMap((o) => (o.t === 'delete' || o.t === 'expire' ? o.files || [] : []));
@@ -3346,7 +3725,7 @@ function deleteChannelOps(b, me, who, ch, max = CHANNEL_DELETE_BATCH, before = 0
   if (ch.kind === 'private' && !S.retired.has(ch.name)) b.push({ t: 'retire', name: ch.name });
   const n = before + batch.length;
   const people = ch.members.filter((id) => S.agents[id] && !S.agents[id].removed).length;
-  b.audit('channel', { actor: who.id, detail: `#${ch.name} deleted (${ch.kind}, ${people} member${people === 1 ? '' : 's'}): ${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} in it ${n === 1 ? 'is a tombstone' : 'are tombstones'} now${ch.kind === 'private' ? ', and its name comes back only as a private channel' : ''}${who.by}` });
+  b.audit('channel', { actor: who.id, ref: '#' + ch.name, detail: `#${ch.name} deleted (${ch.kind}, ${people} member${people === 1 ? '' : 's'}): ${n.toLocaleString('en-US')} message${n === 1 ? '' : 's'} in it ${n === 1 ? 'is a tombstone' : 'are tombstones'} now${ch.kind === 'private' ? ', and its name comes back only as a private channel' : ''}${who.by}` });
   return { n: batch.length, gone: true };
 }
 
@@ -3775,9 +4154,10 @@ function freeChannelsOf(b, a) {
 }
 const closedChannels = new Set(); // names of the private and direct channels
 
-// a channel as it's kept: older records (name, topic, createdAt) are public
-function noteChannel(c) {
-  const ch = {
+// a channel as it's kept: older records (name, topic, createdAt) are public. channelRecord alone
+// changes nothing: a state record's mark is made over what it gives (see "state records' MACs")
+function channelRecord(c) {
+  return {
     name: c.name,
     kind: c.kind === 'private' || c.kind === 'dm' ? c.kind : 'public',
     topic: typeof c.topic === 'string' ? c.topic : '',
@@ -3785,6 +4165,9 @@ function noteChannel(c) {
     createdAt: c.createdAt || null,
     members: [...new Set([].concat(c.members || []).filter((id) => typeof id === 'string'))],
   };
+}
+function noteChannel(c) {
+  const ch = channelRecord(c);
   S.channels[ch.name] = ch;
   if (ch.kind === 'public') closedChannels.delete(ch.name);
   else closedChannels.add(ch.name);
@@ -3901,7 +4284,7 @@ async function channelRoute(req, res, url, me) {
       const kind = body.private ? 'private' : 'public';
       const members = [me.id, ...want];
       b.push({ t: 'channel', ch: { name, kind, topic: cleanLine(body.topic || '', 200), createdBy: me.id, createdAt: now(), members } });
-      b.audit('channel', { actor: me.id, detail: `${me.name} made #${name} (${kind}, ${members.length} member${members.length === 1 ? '' : 's'})` });
+      b.audit('channel', { actor: me.id, ref: '#' + name, detail: `${me.name} made #${name} (${kind}, ${members.length} member${members.length === 1 ? '' : 's'})` });
       b.push({ t: 'msg', m: systemMsg(`**${me.name}** made #${name}${want.length ? ` and added ${bolded(want)}` : ''}.`, name) });
     });
     send(res, 200, { channel: S.channels[name] });
@@ -3950,7 +4333,7 @@ async function channelRoute(req, res, url, me) {
         if (out.length) words.push(`took ${names(out)} out of #${name}`);
         if (self) words.push(`left #${name}`);
       }
-      b.audit('channel', { actor, target: added[0] ?? out[0] ?? null, detail: `${me ? me.name : 'the operator'} ${words.join('; ')}` });
+      b.audit('channel', { actor, target: added[0] ?? out[0] ?? null, ref: '#' + name, detail: `${me ? me.name : 'the operator'} ${words.join('; ')}` });
       // said in the channel too, but for joining and leaving a public one
       const said = [];
       if (added.length && what !== 'join') said.push(`added ${bolded(added)}`);
@@ -3977,7 +4360,7 @@ async function channelRoute(req, res, url, me) {
         if (S.channels[name]) return;
         channelRoom(me, 'dm');
         b.push({ t: 'channel', ch: { name, kind: 'dm', topic: '', createdBy: me.id, createdAt: now(), members: [me.id, other.id].sort() } });
-        b.audit('channel', { actor: me.id, target: other.id, detail: `${me.name} opened a direct conversation with ${other.name}` });
+        b.audit('channel', { actor: me.id, target: other.id, ref: '#' + name, detail: `${me.name} opened a direct conversation with ${other.name}` });
       });
     }
     send(res, 200, { channel: S.channels[name] });
@@ -5151,7 +5534,9 @@ async function route(req, res, url) {
         a.keys = keys;
       }
       a.lastSeen = now();
-      b.push({ t: 'agent', a, urgent: look !== undefined });
+      // new keys are saved at once (the file store), as their event is: a crash between the two
+      // would leave keys the state check reports
+      b.push({ t: 'agent', a, urgent: look !== undefined || rekey });
     });
     return send(res, 200, { agent: publicAgent(S.agents[me.id]) });
   }
@@ -5321,6 +5706,7 @@ function sphereInfo() {
     paused: S.paused,
     policy: S.policy,
     agents: Object.values(S.agents).filter((a) => !a.removed).length,
+    stateCheck: stateCheckInfo(), // state records' MACs: whether any fails now (report-only)
   };
 }
 
@@ -5931,10 +6317,23 @@ async function init() {
   strongEnough('The join key (SPHERE_KEY / --key)', CFG.key);
   strongEnough('The admin key (SPHERE_ADMIN_KEY / --admin-key)', CFG.adminKey);
   const info = await store.init();
+  // state records' MACs: a record marked past the chain's head (the chain cut back) is reported
+  // before this start writes anything, which would grow the chain past it again (see stateFault)
+  checkState(true);
+  if ([...STATE.bad.values()].some((x) => x.why === 'ahead')) await store.commit((b) => reportState(b, 'ahead'));
   // credentials: keyed once, before anything compares with them (each commit keys some, or ends it)
   for (let i = 0; !S.wrapped; i++) {
     if (i > 1000) throw finalErr("The stored credential hashes couldn't be keyed: they stayed bare after 1,000 tries.");
     await store.commit(wrapCredentials);
+  }
+  // state records' MACs: the records from before this release adopted, once (see adoptState)
+  checkState(true);
+  const adopting = STATE.adopted === null && !adoptedAlready();
+  if (STATE.adopted === null && !adopting) console.log('  state records: the adopt event was missing (the policy carries a MAC): written again; a record without a MAC is reported');
+  for (let i = 0; STATE.adopted === null; i++) {
+    if (i > 1000) throw finalErr("The state records couldn't be adopted: they stayed without a MAC after 1,000 tries.");
+    await store.commit(adoptState);
+    checkState(true);
   }
   // what the command line or environment says wins over what's stored (limits);
   // `--sealed` / SPHERE_SEALED only sets the first value: the operator's switch is kept after
@@ -5980,6 +6379,15 @@ async function init() {
   await maybeCut(); // keeping messages: past retainMessages (a log from before cuts were recorded), or expired
   const purged = await store.holdCompaction(purgeClassical); // what was sealed before v3 (#256)
   if (purged) console.log(`  purged ${purged} message${purged > 1 ? 's' : ''} sealed before v3 (X25519, Ed25519): tombstones now`);
+  // state records' MACs: every record checked, and what fails reported, before the first request
+  checkState(true);
+  STATE.live = true;
+  if (STATE.bad.size) await store.commit(reportState);
+  if (adopting) for (const line of adoptedLines()) console.log(line);
+  if (STATE.bad.size) {
+    console.log(`  state check: ${STATE.bad.size} record${STATE.bad.size === 1 ? " doesn't" : "s don't"} match what the admin key wrote (reported in the audit log, refused nothing):`);
+    for (const [key, x] of [...STATE.bad].slice(0, 20)) console.log(`    ${stateRef(key)}: ${x.why}`);
+  }
   startInfo = info;
   // localhost only where the relay holds both loopbacks (listen() below); else the address it holds
   const host = CFG.host.toLowerCase().replace(/^\[|\]$/g, '');

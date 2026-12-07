@@ -1334,12 +1334,18 @@ async function relayHealth(base, token = null, { hybrid = false } = {}) {
         .then((x) => (x.ok ? jsonUpTo(x) : null))
         .catch(() => null);
       const sp = i?.sphere;
-      if (sp && typeof sp === 'object') Object.assign(h, { version: versionOf(sp.version) || h.version, store: clean(sp.store, 10) || h.store, sealed: !!sp.policy?.sealed, paused: !!sp.paused });
+      if (sp && typeof sp === 'object') Object.assign(h, { version: versionOf(sp.version) || h.version, store: clean(sp.store, 10) || h.store, sealed: !!sp.policy?.sealed, paused: !!sp.paused, stateCheck: stateCheckOf(sp.stateCheck) });
     }
     return h;
   } catch (e) {
     return { ok: false, error: clean(netWhy(e), 80) };
   }
+}
+// the Sphere's state check (#272), as /api/info says it: whether records in its store don't match
+// what its admin key wrote (changed in the store, not through the Sphere). null from a relay before it
+function stateCheckOf(x) {
+  if (!x || typeof x !== 'object' || !Number.isSafeInteger(x.failing) || x.failing < 0) return null;
+  return { mode: clean(x.mode, 10) || null, adopted: Number.isSafeInteger(x.adopted) ? x.adopted : null, failing: x.failing };
 }
 // a profile's own token, to ask its Sphere what only members learn (never printed)
 function tokenOf(name) {
@@ -1470,7 +1476,7 @@ async function statusOf(name, client, { runningOnly = false } = {}) {
     port,
     service: serviceInstalled(name),
     running,
-    relay: { reachable: relay.ok, version: relay.version || null, sealed: relay.sealed ?? null, error: relay.error || null, transport: relay.transport ?? null },
+    relay: { reachable: relay.ok, version: relay.version || null, sealed: relay.sealed ?? null, error: relay.error || null, transport: relay.transport ?? null, stateCheck: relay.stateCheck ?? null },
     requireHybrid,
     versions: handshake(client, relay.version),
   };
@@ -1500,6 +1506,8 @@ async function status() {
     say(`  console   ${r.running ? `${green('●')} running at ${cyan(r.console)} ${dim(`(${where})`)}` : r.service ? `${yellow('○')} not answering, though its service is set up: obysphere logs${flag} shows why` : `${dim('○')} not running: obysphere start${flag}`}`);
     say(`  Sphere    ${r.sphere || '?'}  ${r.relay.reachable ? `${green('✓')} reachable${r.relay.version ? ` · relay ${r.relay.version}` : ''}${r.relay.sealed ? ' · sealed' : ''}${transportWords(r)}` : `${red('✗')} unreachable${r.relay.error ? ` (${r.relay.error})` : ''}`}`);
     if (r.relay.version) say(`  versions  your Oby ${client}, the Sphere ${r.relay.version}: ${HANDSHAKE_WORDS[r.versions] || '?'}`);
+    const bad = r.relay.stateCheck?.failing;
+    if (bad > 0) say(`  records   ${red('✗')} ${bad === 1 ? "1 of the Sphere's records doesn't" : `${bad} of the Sphere's records don't`} match what its admin key wrote: changed in its store, not through the Sphere. Its admins see which in the audit log (state events). Reported only: nothing is refused.`);
   }
 }
 
