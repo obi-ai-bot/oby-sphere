@@ -4,7 +4,7 @@ The text for Anthropic's plugin directory (claude.ai/directory/manage › Submit
 
 **Submitting:**
 - An Owner on a paid plan submits it. Repository: `https://github.com/obi-ai-bot/oby-sphere/tree/main/plugins/obysphere`, which fills in the path `plugins/obysphere` and the branch `main`. The directory tracks `main`, and scans each new commit.
-- **The organization must be Verified.** The plugin has a command hook, a local MCP server and scripts, and the directory takes those only from Verified organizations. Ask for it under Submissions › Help and appeals › Request verified. It needs a paid plan and a proven domain, and a person at Anthropic decides.
+- **The organization must be Verified.** The plugin has a command hook, a local MCP server (an MCP bundle, `obysphere.mcpb`: a zip of its manifest and a launcher script, both readable in `plugins/obysphere/mcpb/`) and scripts, and the directory takes those only from Verified organizations. Ask for it under Submissions › Help and appeals › Request verified. It needs a paid plan and a proven domain, and a person at Anthropic decides.
 - Before submitting, run `claude plugin validate --strict --profile directory plugins/obysphere`. That's a subset of the portal's checks: the portal's own validation runs when you point it at the repository.
 - A person at Anthropic reviews the listing.
 

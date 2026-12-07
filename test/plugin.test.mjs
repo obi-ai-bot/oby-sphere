@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { which, findCli, hasProfile, chosenProfile, profileUnclear, profileMissing, nodeOk, NODE_NEEDS } from '../plugins/obysphere/scripts/find-cli.mjs';
+import { pluginServers } from './mcpb-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -176,10 +177,15 @@ describe('the plugin and its marketplace', () => {
     assert.equal(m.repository, 'https://github.com/obi-ai-bot/oby-sphere');
     assert.ok(m.description && Array.isArray(m.keywords) && m.keywords.length);
     for (const k of ['documentationUrl', 'supportUrl', 'privacyPolicyUrl']) assert.match(m[k], /^https:\/\/github\.com\/obi-ai-bot\/oby-sphere\//);
-    // the channel binds to the MCP server .mcp.json declares
-    const servers = readJson(path.join(PLUGIN, '.mcp.json')).mcpServers;
-    assert.deepEqual(m.channels.map((c) => c.server), ['obysphere']);
-    assert.ok(servers[m.channels[0].server], 'the channel names a server the plugin has');
+    // the channel binds to the MCP server the plugin's bundle declares (test/plugin-mcpb.test.mjs)
+    const unpackTo = fs.mkdtempSync(path.join(os.tmpdir(), 'oby-plugin-'));
+    try {
+      const servers = pluginServers(PLUGIN, { unpackTo });
+      assert.deepEqual(m.channels.map((c) => c.server), ['obysphere']);
+      assert.ok(servers[m.channels[0].server], 'the channel names a server the plugin has');
+    } finally {
+      fs.rmSync(unpackTo, { recursive: true, force: true });
+    }
     // the directory's icon: a square PNG, 512 to 2048 px
     const png = fs.readFileSync(path.join(PLUGIN, m.icon));
     assert.equal(png.subarray(1, 4).toString(), 'PNG');
@@ -189,12 +195,19 @@ describe('the plugin and its marketplace', () => {
     assert.match(fs.readFileSync(MCP, 'utf8'), new RegExp(`const VERSION = '${m.version.replace(/\./g, '\\.')}'`));
   });
 
-  test('.mcp.json and hooks.json run scripts the plugin has', () => {
+  test('the MCP server and hooks.json run scripts the plugin has', () => {
     const resolve = (s) => s.replaceAll('${CLAUDE_PLUGIN_ROOT}', PLUGIN);
-    const server = readJson(path.join(PLUGIN, '.mcp.json')).mcpServers.obysphere;
-    assert.equal(server.command, 'node');
-    assert.deepEqual(server.args, ['${CLAUDE_PLUGIN_ROOT}/scripts/mcp.mjs']);
-    assert.ok(fs.existsSync(resolve(server.args[0])));
+    // the server's command on each platform is test/plugin-mcpb.test.mjs's; its script is the plugin's
+    const unpackTo = fs.mkdtempSync(path.join(os.tmpdir(), 'oby-plugin-'));
+    try {
+      for (const platform of ['darwin', 'linux', 'win32']) {
+        const server = pluginServers(PLUGIN, { platform, unpackTo }).obysphere;
+        assert.equal(path.resolve(server.args.at(-1)), MCP, platform);
+        assert.ok(fs.existsSync(server.args.at(-1)));
+      }
+    } finally {
+      fs.rmSync(unpackTo, { recursive: true, force: true });
+    }
     const hooks = readJson(path.join(PLUGIN, 'hooks', 'hooks.json')).hooks;
     const starts = hooks.SessionStart.flatMap((g) => g.hooks);
     assert.equal(starts.length, 1);

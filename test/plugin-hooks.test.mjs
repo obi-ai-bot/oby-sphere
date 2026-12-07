@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pluginServers } from './mcpb-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -232,9 +233,16 @@ describe('hooks.json: the guard is an mcp_tool hook on the plugin’s own server
     const [h] = preToolUse();
     // the mcp_tool hook's fields in 2.1.334: no other
     for (const k of Object.keys(h)) assert.ok(['type', 'server', 'tool', 'input', 'if', 'timeout', 'onFailure', 'statusMessage', 'once'].includes(k), `unknown field ${k}`);
-    // a plugin's own server is plugin:<plugin>:<its .mcp.json name>, matched exactly
+    // a plugin's own server is plugin:<plugin>:<its name>, matched exactly; the plugin's one server
+    // is its bundle's, named by the bundle's manifest (test/plugin-mcpb.test.mjs)
     const manifest = readJson(path.join(PLUGIN, '.claude-plugin', 'plugin.json'));
-    const servers = Object.keys(readJson(path.join(PLUGIN, '.mcp.json')).mcpServers);
+    const unpackTo = fs.mkdtempSync(path.join(os.tmpdir(), 'oby-hooks-'));
+    let servers;
+    try {
+      servers = Object.keys(pluginServers(PLUGIN, { unpackTo }));
+    } finally {
+      fs.rmSync(unpackTo, { recursive: true, force: true });
+    }
     assert.deepEqual(servers, ['obysphere']);
     assert.equal(h.server, `plugin:${manifest.name}:${servers[0]}`);
     assert.equal(h.tool, 'obysphere_guard');
