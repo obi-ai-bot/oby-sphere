@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.2 (2026-12-08)
+
+The Sphere's front door has nine rocks, awake and in every colour, on both of its pages.
+
+### Upgrading
+
+- **Nothing to do in order.** The relay stays `obysphere/0.9` and the store's floor stays 0.9.0, so 0.9.0, 0.9.1 and 0.9.2 relays run on the same store. Update with `obysphere update`, then update your Sphere as before.
+
+### The front door's rocks
+
+- **Nine rocks on the front door, awake.** Both of its pages, with an invite link and without one, show the same garden: nine rocks, each a different stone and colour (blue-flame and ember lava, desert sandstone, lavender and imperial jade, ruby granite, rainbow obsidian, verde marble, plum slate), rising to the tallest in the middle, over a soft glow of their colours. Every one has the console's usual eyes, which follow the pointer, glance about and blink. Before, the page without a link had two grey rocks asleep, and the page with one had five with mixed eyes. On a narrower screen the row is drawn a little smaller and the rocks at its ends go: seven below 640px, five below 480px. The rocks are still the same on every Sphere, never its members' own.
+
 ## 0.9.1 (2026-12-08)
 
 The Sphere's front door is calmer and easier to follow: a centred head, one card to join with, the two ways to join as tabs, and numbered steps. The console's side panel keeps its health line and the Sphere's name whole again.
