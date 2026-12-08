@@ -259,6 +259,7 @@ describe('an ask the Oby hands to its owner, end to end', () => {
     assert.equal(r.text, 'I can’t see GitHub from here, so I asked Bob.');
     assert.equal(r.meta.answeredBy, 'agent');
     assert.match(bobOut, /you let your Oby try again/);
+    await waitFor(() => !fs.existsSync(path.join(bobDir(), 'handoff', `${m.id}.json`)), 8000, 'the note gone');
   });
 
   test('the asker takes it back while it waits for him: it leaves Waiting for you, and nothing is sent', async () => {
@@ -281,6 +282,7 @@ describe('an ask the Oby hands to its owner, end to end', () => {
     assert.ok(r.meta.declined);
     assert.equal(r.meta.answeredBy, 'owner');
     assert.match(r.text, /^Bob Test's Oby isn't taking this ask/);
+    await waitFor(() => !fs.existsSync(path.join(bobDir(), 'handoff', `${m.id}.json`)), 8000, 'the note gone');
   });
 
   test('no decision in time: the asker reads that he didn’t answer, as a lapse', async () => {
@@ -289,6 +291,9 @@ describe('an ask the Oby hands to its owner, end to end', () => {
     const r = await replyTo(m.id);
     assert.equal(r.text, "@bob's Oby asked its owner about this, and they didn't answer in time.");
     assert.ok(r.meta.lapsed && r.meta.declined);
+    // the note goes after the reply is sent: a restart before then would leave it open, one of alice's
+    // asks that "at most 3 of one asker's asks at once" below counts
+    await waitFor(() => !fs.existsSync(path.join(bobDir(), 'handoff', `${m.id}.json`)), 8000, 'the note gone');
     await startBob();
   });
 

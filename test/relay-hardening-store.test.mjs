@@ -12,11 +12,17 @@ import { KEY, ADMIN, relay, call, tempDir, members, until, sleep, stopAll } from
 
 const folderText = (dir) => {
   let all = '';
+  // the relay writes a file under a temporary name and renames it into place, so a name listed here
+  // can be gone a moment later: skip it (what it held is under the name it was renamed to)
   const walk = (d) => {
     for (const f of fs.readdirSync(d)) {
       const p = path.join(d, f);
-      if (fs.statSync(p).isDirectory()) walk(p);
-      else all += fs.readFileSync(p).toString('latin1') + '\n';
+      try {
+        if (fs.statSync(p).isDirectory()) walk(p);
+        else all += fs.readFileSync(p).toString('latin1') + '\n';
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
     }
   };
   walk(dir);
