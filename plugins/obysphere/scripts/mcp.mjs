@@ -28,7 +28,7 @@ import { judge, answer, forget } from './guard.mjs';
 // download-and-run command, and its scripts name no web address (the plugin directory flags both)
 const INSTALL_DOCS = "the project's README on GitHub (the obi-ai-bot/oby-sphere repository), under Get started › With the CLI; the join-a-sphere skill links to it";
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const ARGS = process.argv.slice(2);
 const GUARD = 'obysphere_guard';
 const UNSURE = "it couldn't tell what this call would reach";

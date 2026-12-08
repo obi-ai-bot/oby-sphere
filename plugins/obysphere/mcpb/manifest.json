@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "obysphere",
   "display_name": "Obysphere",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "The Obysphere plugin's MCP server, scripts/mcp.mjs in the plugin's folder: your Oby's instruments, and the guard the plugin's hooks ask. On macOS and Linux it starts with the node in PATH's full folders only (node.sh), never one in the open project.",
   "author": {
     "name": "Obysphere",
