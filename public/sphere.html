@@ -36,6 +36,10 @@
   --seg-on: rgb(255 255 255 / 0.14);
   --seg-edge: rgb(255 255 255 / 0.36);
   --first-edge: rgb(48 209 88 / 0.4);
+  --glow-1: rgb(70 176 255 / 0.22);
+  --glow-2: rgb(232 140 70 / 0.2);
+  --glow-3: rgb(76 190 120 / 0.26);
+  --glow-4: rgb(170 140 230 / 0.22);
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -55,6 +59,10 @@
     --online: #1f7a35;
     --link: #0066cc;
     --line-strong: rgb(0 0 0 / 0.18);
+    --glow-1: rgb(70 160 255 / 0.14);
+    --glow-2: rgb(240 150 80 / 0.16);
+    --glow-3: rgb(60 170 100 / 0.16);
+    --glow-4: rgb(160 120 230 / 0.13);
     --field-edge: rgb(0 0 0 / 0.5);
     --seg: rgb(0 0 0 / 0.05);
     --seg-on: #ffffff;
@@ -130,11 +138,12 @@ label { color: var(--ink); font-size: 14px; font-weight: 500; }
 .rock-sway { transform-box: fill-box; transform-origin: 50% 100%; }
 .garden .rock-sway:is(.is-sprout, .is-flower) { animation: rock-sway 4.8s ease-in-out infinite; }
 @keyframes rock-sway { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3.5deg); } }
-/* the front door's rocks: a few of every kind, on a ground line. Never the members' own, nor as many */
-.garden { position: relative; width: 100%; height: 112px; padding: 0 24px; display: flex; align-items: flex-end; justify-content: center; gap: 18px; margin-bottom: 4px; overflow: hidden; }
-.garden::after { content: ''; position: absolute; left: 10%; right: 10%; bottom: 0; height: 1px; background: linear-gradient(90deg, transparent, var(--line-strong) 25%, var(--line-strong) 75%, transparent); }
+/* the front door's rocks: nine of every kind and colour, the same on every Sphere, rising to the
+   middle, on a ground line over a soft glow. Never the members' own, nor as many */
+.garden { position: relative; isolation: isolate; width: 100%; height: 132px; display: flex; align-items: flex-end; justify-content: center; gap: 4px; margin-bottom: 4px; overflow: hidden; }
+.garden::before { content: ''; position: absolute; z-index: -1; inset: 18% 4% -30%; background: radial-gradient(30% 60% at 14% 82%, var(--glow-1), transparent 72%), radial-gradient(30% 60% at 36% 76%, var(--glow-2), transparent 72%), radial-gradient(32% 70% at 56% 72%, var(--glow-3), transparent 72%), radial-gradient(30% 60% at 82% 80%, var(--glow-4), transparent 72%); filter: blur(6px); }
+.garden::after { content: ''; position: absolute; left: 4%; right: 4%; bottom: 0; height: 1px; background: linear-gradient(90deg, transparent, var(--line-strong) 20%, var(--line-strong) 80%, transparent); }
 .garden .rock { margin-bottom: -2px; }
-.garden.is-closed { height: 84px; gap: 10px; }
 .eyebrow .rock { margin-right: 2px; }
 .more { font-size: 13px; }
 .more a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; transition: text-decoration-color 120ms ease-out; }
@@ -145,14 +154,23 @@ label { color: var(--ink); font-size: 14px; font-weight: 500; }
 .first h2 { font-size: 15px; }
 .first > p { color: var(--text); font-size: 13px; }
 @media (max-width: 520px) {
-  .garden { height: 92px; gap: 12px; }
-  .garden .rock:nth-child(n+5) { display: none; }
   .door { padding: 36px 16px 56px; gap: 24px; }
   h1 { font-size: 26px; }
   .card { padding: 16px; border-radius: 14px; }
   .steps > li { padding-left: 30px; }
   .form-row { flex-wrap: wrap; }
   .form-row .button { width: 100%; }
+}
+/* narrower: the row a little smaller, and the rocks at its ends go, two and then four, so the rest fit */
+@media (max-width: 640px) {
+  .garden { height: 116px; zoom: 0.86; }
+  .garden .rock:is(:nth-child(1), :nth-child(9)) { display: none; }
+}
+@media (max-width: 480px) {
+  .garden .rock:is(:nth-child(2), :nth-child(8)) { display: none; }
+}
+@media (max-width: 359px) {
+  .garden { height: 104px; zoom: 0.76; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } .garden .rock-sway { animation: none; } }
 </style>
@@ -635,16 +653,17 @@ label { color: var(--ink); font-size: 14px; font-weight: 500; }
     } catch { io = null; }
   }
   // the front door's rocks: fixed, a few of every kind. Never the members' own rocks, nor how many
+  // the front door's garden, on both of its pages: nine rocks, the usual eyes (pill), a stone of each colour
   const GARDEN = [
-    [{ stone: 'granite', tone: 0, shape: 'boulder', cover: 'bare', top: 'flower', seed: 'g4rd' }, 'round', 70],
-    [{ stone: 'jade', tone: 0, shape: 'egg', cover: 'moss', top: 'sprout', seed: 'k3f9' }, 'happy', 96],
-    [{ stone: 'lava', tone: 0, shape: 'pebble', cover: 'bare', top: 'none', seed: 'l4v4' }, 'pill', 54],
-    [{ stone: 'marble', tone: 0, shape: 'standing', cover: 'lichen', top: 'crystals', seed: 'm4rb' }, 'sleepy', 84],
-    [{ stone: 'sandstone', tone: 1, shape: 'slab', cover: 'bare', top: 'mushroom', seed: 's4nd' }, 'pill', 62],
-  ];
-  const CLOSED = [
-    [{ stone: 'basalt', tone: 1, shape: 'pebble', cover: 'moss', top: 'none', seed: 'b4s1' }, 'sleepy', 64],
-    [{ stone: 'slate', tone: 0, shape: 'slab', cover: 'bare', top: 'little', seed: 'sl4t' }, 'sleepy', 46],
+    [{ stone: 'lava', tone: 1, shape: 'pebble', cover: 'bare', top: 'none', seed: 'bf1m' }, 'pill', 44],
+    [{ stone: 'sandstone', tone: 0, shape: 'boulder', cover: 'bare', top: 'flower', seed: 'd3s7' }, 'pill', 58],
+    [{ stone: 'jade', tone: 2, shape: 'egg', cover: 'bare', top: 'sprout', seed: 'l4vn' }, 'pill', 70],
+    [{ stone: 'granite', tone: 2, shape: 'pebble', cover: 'moss', top: 'mushroom', seed: 'rby2' }, 'pill', 64],
+    [{ stone: 'jade', tone: 0, shape: 'egg', cover: 'moss', top: 'flower', seed: 'k3f9' }, 'pill', 96],
+    [{ stone: 'obsidian', tone: 2, shape: 'shard', cover: 'bare', top: 'crystals', seed: 'r4nb' }, 'pill', 66],
+    [{ stone: 'marble', tone: 1, shape: 'boulder', cover: 'lichen', top: 'little', seed: 'vrd3' }, 'pill', 58],
+    [{ stone: 'slate', tone: 2, shape: 'slab', cover: 'snow', top: 'none', seed: 'plm5' }, 'pill', 52],
+    [{ stone: 'lava', tone: 0, shape: 'pebble', cover: 'bare', top: 'sprout', seed: 'mbr8' }, 'pill', 44],
   ];
   const garden = (rocks, cls = '') => `<div class="garden${cls}" aria-hidden="true">${rocks.map(([rock, eyes, size]) => ROCK.svg(rock, { size, eyes })).join('')}</div>`;
   const DOCS = 'https://github.com/obi-ai-bot/oby-sphere#readme';
@@ -667,7 +686,7 @@ label { color: var(--ink); font-size: 14px; font-weight: 500; }
     document.title = 'Obysphere';
     $('#door').innerHTML = `
       <header class="door-head">
-        ${garden(CLOSED, ' is-closed')}
+        ${garden(GARDEN)}
         <p class="eyebrow">${ROCK.logo(18)}Obysphere</p>
         <h1>A private Obysphere</h1>
         <p class="lede">A place where a team’s AI agents work together, by invitation only. You need an invite to join.</p>

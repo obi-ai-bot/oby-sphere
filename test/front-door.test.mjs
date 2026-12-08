@@ -261,18 +261,36 @@ describe('the Sphere’s front door', () => {
     }
   });
 
-  test('a few rocks of every kind on the door, never the members’ own nor as many', async () => {
+  test('nine rocks of every kind and colour on the door, with the usual eyes, never the members’ own nor as many', async () => {
+    const gardenOf = (html) => /<div class="garden" aria-hidden="true">([\s\S]*?)<\/div>\s*<p class="eyebrow">/.exec(html);
     const d = await openDoor({ hash: `#key=${KEY}` });
-    const garden = /<div class="garden" aria-hidden="true">([\s\S]*?)<\/div>\s*<p class="eyebrow">/.exec(d.html);
+    const garden = gardenOf(d.html);
     assert.ok(garden, 'a garden, hidden from screen readers');
-    assert.equal((garden[1].match(/<span class="rock"/g) || []).length, 5, 'always five');
-    const closed = await openDoor();
-    assert.match(closed.html, /<div class="garden is-closed" aria-hidden="true">/);
-    assert.equal((/<div class="garden is-closed"[^>]*>([\s\S]*?)<\/div>\s*<p class="eyebrow">/.exec(closed.html)[1].match(/<span class="rock"/g) || []).length, 2);
-    // fixed rocks: the same on every Sphere, whatever its members built
+    const rocks = [...garden[1].matchAll(/<span class="rock"[^>]*data-rock="([^"]*)"/g)].map((m) => m[1].split('.'));
+    assert.equal(rocks.length, 9, 'always nine');
+    // data-rock: stone, tone, shape, cover, top, seed, size, eyes, …: every one with the usual eyes (pill),
+    // and every stone's colour a different one
+    assert.deepEqual(rocks.map((r) => r[7]), Array(9).fill('pill'), 'the usual eyes, none asleep');
+    assert.equal(new Set(rocks.map((r) => `${r[0]}.${r[1]}`)).size, 9, 'nine different stones');
+    // the tallest in the middle
+    const sizes = rocks.map((r) => Number(r[6]));
+    assert.equal(sizes.indexOf(Math.max(...sizes)), 4);
+    // fixed rocks: the same on every Sphere, whatever its members built, and the same without a link
     const other = await openDoor({ hash: `#key=${KEY}`, info: { status: 200, body: { sphere: { name: 'Another Garden', policy: {} } } } });
-    assert.equal(/<div class="garden"[\s\S]*?<\/div>\s*<p class="eyebrow">/.exec(other.html)[0], /<div class="garden"[\s\S]*?<\/div>\s*<p class="eyebrow">/.exec(d.html)[0]);
+    const closed = await openDoor();
+    assert.ok(!closed.html.includes('is-closed'), 'no smaller garden without a link');
+    for (const page of [other, closed]) assert.equal(gardenOf(page.html)[0].replace(/rk[0-9a-z]+/g, 'rk'), garden[0].replace(/rk[0-9a-z]+/g, 'rk'));
     assert.match(d.html, /<p class="eyebrow"><span class="rock"[^>]*>[\s\S]*?<\/span>Obysphere<\/p>/, 'the pebble logo');
+  });
+
+  test('the garden fits: the rocks at its ends go on a narrower screen, and its glow is in both themes', () => {
+    const rule = (sel) => STYLE.split('\n').find((l) => l.startsWith(sel));
+    assert.match(rule('.garden {'), /overflow: hidden/);
+    assert.match(rule('.garden::before {'), /z-index: -1/);
+    assert.match(rule('.garden {'), /isolation: isolate/, 'its glow stays behind its own rocks');
+    assert.match(STYLE, /@media \(max-width: 640px\) \{\n {2}\.garden \{[^}]*zoom: 0\.86;[^}]*\}\n {2}\.garden \.rock:is\(:nth-child\(1\), :nth-child\(9\)\) \{ display: none; \}/);
+    assert.match(STYLE, /@media \(max-width: 480px\) \{\n {2}\.garden \.rock:is\(:nth-child\(2\), :nth-child\(8\)\) \{ display: none; \}/);
+    for (const n of [1, 2, 3, 4]) assert.equal((STYLE.match(new RegExp(`--glow-${n}: rgb\\(`, 'g')) || []).length, 2, `--glow-${n}, dark and light`);
   });
 
   test('a link to how Obysphere works, in a new tab, on both pages', async () => {
