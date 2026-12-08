@@ -352,17 +352,28 @@ describe("the console's side panel says the key exchange (#279)", () => {
     vm.runInContext(`${fnSource('transportWords')}\nthis.out = transportWords();`, ctx);
     return ctx.out;
   };
-  test('beside Sealed: post-quantum or classical, with why in its title; nothing when unknown or on the Sphere\'s own page', () => {
-    assert.match(fnSource('renderHealth'), /'Not sealed'\}\$\{transportWords\(\)\}/);
+  test('a row under Sealed: post-quantum or classical, with why in its title; nothing when unknown or on the Sphere\'s own page', () => {
+    assert.match(fnSource('renderHealth'), /'Not sealed'\}<\/span>\$\{transportWords\(\)\}/, 'a row of its own, after the first');
     assert.equal(words(null), '');
     assert.equal(words({ transport: null }), '');
     assert.equal(words({ transport: { group: null, hybrid: false, required: true } }), '');
-    assert.match(words({ transport: { group: 'X25519MLKEM768', hybrid: true, required: false } }), /^ · <span class="transport" title="[^"]*X25519MLKEM768, a post-quantum key exchange\.">Post-quantum connection<\/span>$/);
+    assert.match(words({ transport: { group: 'X25519MLKEM768', hybrid: true, required: false } }), /^<span class="health-row transport" title="[^"]*X25519MLKEM768, a post-quantum key exchange\.">Post-quantum connection<\/span>$/);
     const classical = words({ transport: { group: 'X25519', hybrid: false, required: false } });
     assert.match(classical, />Classical connection</);
     assert.match(classical, /X25519, a classical key exchange[^"]*can offer X25519MLKEM768/);
     assert.match(words({ transport: { group: 'X25519', hybrid: false, required: true } }), /require a post-quantum one, so your Oby refuses it/);
     assert.doesNotMatch(words({ transport: { group: '"><img src=x>', hybrid: false } }), /<img/);
+  });
+  test('the side panel: the health line a row per fact, and the Sphere’s name on up to two lines, never faded', () => {
+    const page = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+    // a flex line made each word run its own column ("Healthy · Not / sealed ·" beside "Post-quantum / connection")
+    assert.match(page, /<p class="sidebar-subtitle health-line" id="health-line"><\/p>/);
+    assert.match(page, /\n\.health-line \{ display: grid; [^}]*\}/);
+    assert.match(page, /\n\.health-row \{ display: flex; align-items: center; [^}]*\}/);
+    assert.match(fnSource('renderHealth'), /`<span class="health-row"><span class="status">/);
+    const title = /\n\.sidebar-title \{([^}]*)\}/.exec(page)[1];
+    assert.match(title, /-webkit-line-clamp: 2;/);
+    assert.doesNotMatch(title, /mask-image|nowrap/, 'a long name wraps, and isn’t faded mid-word');
   });
 });
 

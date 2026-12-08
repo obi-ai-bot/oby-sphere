@@ -188,11 +188,17 @@ p, h1, h2, h3, h4, ul, ol { margin: 0; }
 
 .sidebar-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: var(--bar) 16px 12px; overflow-y: auto; scrollbar-width: none; }
 .side-part { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; }
-.sidebar-title { padding: 0 10px; color: var(--ink); font-size: var(--text-title); font-weight: 600; line-height: 32px; white-space: nowrap; overflow: hidden; mask-image: var(--fade-out); }
+/* the Sphere's name: up to two lines, then an ellipsis; a long name isn't faded mid-word (console-polish) */
+.sidebar-title { padding: 0 10px; color: var(--ink); font-size: 20px; font-weight: 600; line-height: 28px; overflow-wrap: anywhere; text-wrap: balance; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 /* under the Sphere's name, whose console this is (the Sphere's own page doesn't say) */
 .sidebar-who { margin: 0 0 6px; padding: 0 10px; color: var(--muted); font-size: var(--text-sm); line-height: 18px; display: flex; align-items: center; min-width: 0; }
 .sidebar-who .who-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-subtitle { margin: 0 0 12px; padding: 0 10px; color: var(--muted); font-size: var(--text-sm); display: flex; align-items: center; gap: 6px; }
+/* the Sphere's health, a row each: how it is and whether it's sealed; your connection to it; records changed in its store.
+   The rows after the first line up with its words, under the dot's gap */
+.health-line { display: grid; justify-items: start; gap: 2px; line-height: 18px; }
+.health-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.health-row + .health-row { padding-left: 18px; }
 .sidebar-group-head { height: 26px; margin-top: 12px; padding: 0 10px; display: flex; align-items: center; color: var(--label); font-size: var(--text-sm); font-weight: 400; }
 .connector { width: 100%; height: 32px; padding: 0 10px; display: flex; align-items: center; gap: 12px; border-radius: 6px; text-align: left; transition: background-color var(--fade); }
 .connector + .connector { margin-top: 4px; }
@@ -1524,7 +1530,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
         <p class="sidebar-who" id="side-who" hidden></p>
 
         <div class="side-part" id="side-console">
-          <p class="sidebar-subtitle" id="health-line"></p>
+          <p class="sidebar-subtitle health-line" id="health-line"></p>
           <nav id="nav" aria-label="Pages"></nav>
           <p class="sidebar-foot" id="console-foot"></p>
         </div>
@@ -2945,7 +2951,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   function renderHealth() {
     const st = S.stats;
     const paused = S.sphere.paused;
-    a11yDraw($('#health-line'), `<span class="status"><span class="status-dot is-${paused ? 'paused' : 'healthy'}"></span></span>${paused ? 'Paused by an admin' : 'Healthy'} · ${S.sphere.policy?.sealed ? 'Sealed' : 'Not sealed'}${transportWords()}${stateWords()}`); // (Overview said it before)
+    a11yDraw($('#health-line'), `<span class="health-row"><span class="status"><span class="status-dot is-${paused ? 'paused' : 'healthy'}"></span></span>${paused ? 'Paused by an admin' : 'Healthy'} · ${S.sphere.policy?.sealed ? 'Sealed' : 'Not sealed'}</span>${transportWords()}${stateWords()}`); // (Overview said it before)
     // the Sphere's version and how long it has been up: nothing else
     $('#console-foot').textContent = [versionWords(S.sphere.version), st ? `up ${upFor(st.uptimeMs)}` : ''].filter(Boolean).join(' · ');
   }
@@ -2955,7 +2961,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const t = CONSOLE && CONSOLE.transport;
     if (!t || typeof t.group !== 'string') return '';
     const tip = t.hybrid ? `Your Oby's connection to the Sphere uses ${t.group}, a post-quantum key exchange.` : `Your Oby's connection to the Sphere uses ${t.group}, a classical key exchange: what crosses it could be read later by whoever records it now and one day has a quantum computer.${t.required ? ' Your settings require a post-quantum one, so your Oby refuses it.' : ' Whoever runs the Sphere can offer X25519MLKEM768.'}`;
-    return ` · <span class="transport" title="${esc(tip)}">${t.hybrid ? 'Post-quantum' : 'Classical'} connection</span>`;
+    return `<span class="health-row transport" title="${esc(tip)}">${t.hybrid ? 'Post-quantum' : 'Classical'} connection</span>`;
   }
   // the Sphere's state check (#272): records in its store that don't match what its admin key wrote,
   // changed there rather than through the Sphere. Reported only in this release: nothing is refused
@@ -2963,7 +2969,7 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     const n = S.sphere?.stateCheck?.failing;
     if (!Number.isSafeInteger(n) || n < 1) return '';
     const tip = `${n === 1 ? "One of this Sphere's records doesn't" : `${n} of this Sphere's records don't`} match what its admin key wrote: changed in its store, not through the Sphere. Its admins see which in the Audit log (state events). Reported only: nothing is refused.`;
-    return ` · <span class="state-bad" title="${esc(tip)}">${n === 1 ? '1 record' : `${n} records`} changed in the store</span>`;
+    return `<span class="health-row state-bad" title="${esc(tip)}">${n === 1 ? '1 record' : `${n} records`} changed in the store</span>`;
   }
   // "obysphere/0.3" → "v0.3"; a full version stays whole ("obysphere/0.3.1" → "v0.3.1")
   const versionWords = (v) => { const m = /(\d+(?:\.\d+){1,2}(?:-[0-9A-Za-z.-]+)?)/.exec(String(v || '')); return m ? `v${m[1]}` : ''; };

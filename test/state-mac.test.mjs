@@ -520,12 +520,12 @@ describe("the console's side panel", () => {
     vm.runInContext(`${fnSource('stateWords')}\nthis.out = stateWords();`, ctx);
     return ctx.out;
   };
-  test('beside Sealed: how many records changed in the store, with why in its title; nothing when none', () => {
+  test('a row under Sealed: how many records changed in the store, with why in its title; nothing when none', () => {
     assert.match(fnSource('renderHealth'), /\$\{transportWords\(\)\}\$\{stateWords\(\)\}/, 'after the connection');
     assert.equal(words(undefined), '', 'an older relay says nothing');
     assert.equal(words({ mode: 'report', adopted: 2, failing: 0 }), '');
     assert.equal(words({ failing: 'many' }), '');
-    assert.match(words({ mode: 'report', adopted: 2, failing: 1 }), /^ · <span class="state-bad" title="One of this Sphere&#39;s records doesn&#39;t match what its admin key wrote: changed in its store, not through the Sphere\. Its admins see which in the Audit log \(state events\)\. Reported only: nothing is refused\.">1 record changed in the store<\/span>$/);
+    assert.match(words({ mode: 'report', adopted: 2, failing: 1 }), /^<span class="health-row state-bad" title="One of this Sphere&#39;s records doesn&#39;t match what its admin key wrote: changed in its store, not through the Sphere\. Its admins see which in the Audit log \(state events\)\. Reported only: nothing is refused\.">1 record changed in the store<\/span>$/);
     assert.match(words({ mode: 'report', adopted: 2, failing: 3 }), />3 records changed in the store<\/span>$/);
   });
   test('the live `sphere` event carries the count, and the panel shows it at once', () => {

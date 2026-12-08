@@ -158,6 +158,12 @@ if (!chromium) {
             await until(async () => new URL(page.url()).hash === '', 'the key out of the address bar');
             const joinCmd = page.locator('pre').filter({ hasText: /^obysphere join "/ });
             assert.ok((await joinCmd.textContent()).includes(`#key=${sphere.key}`), 'the join carries the link');
+            // one way to join at a time: the terminal's steps wait behind their tab, and arrows move between them
+            assert.equal(await joinCmd.isVisible(), false, 'Claude Code’s way first');
+            await page.getByRole('tab', { name: 'With Claude Code' }).focus();
+            await page.keyboard.press('ArrowRight');
+            await joinCmd.waitFor();
+            assert.equal(await page.getByRole('tab', { name: 'In a terminal' }).getAttribute('aria-selected'), 'true');
             await page.getByRole('heading', { name: 'Already a member?', level: 2 }).waitFor();
             for (const gone of ['Overview', 'Members', 'Traffic', 'Audit log', 'Carol Test', '@carol', 'Admin sign-in']) assert.equal(await page.getByText(gone, { exact: false }).count(), 0, `no ${gone}`);
             await noSidewaysScroll(page, vp, 'the front door');
