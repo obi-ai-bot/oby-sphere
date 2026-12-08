@@ -245,7 +245,8 @@ if (!purges.length && before.classical) problems.push(`no purge event, with ${fm
 if (purges.length === 1 && purges[0].n !== before.classical) problems.push(`the purge says ${fmt(purges[0].n)}, the copy held ${fmt(before.classical)} sealed before v3${added.expire ? ` (the start also cut messages: ${added.expire} expire event${added.expire > 1 ? 's' : ''}; a cut takes what it takes before the purge)` : ''}`);
 if (relayVerified !== true) problems.push("the relay's check of the audit chain fails");
 if (!here.ok) problems.push(`the audit chain doesn't verify here under this admin key, from event #${here.at}${here.at === 1 ? ': is it this Sphere\'s admin key?' : ''}`);
-if (floorNow !== '0.8.0') problems.push(`the floor is ${floorNow}, not 0.8.0`);
+// the purge's floor (#256) is 0.8.0; a later relay raises it further (0.9.0: state records' MACs, #272)
+if (!floorNow || floorNow.localeCompare('0.8.0', 'en', { numeric: true }) < 0) problems.push(`the floor is ${floorNow}, not 0.8.0 or later`);
 if (lasting.length) problems.push(`still classical after ${waitS} s: ${lasting.map(named).join(', ')}`);
 const report = {
   snapshot: { file: path.basename(argv[0]), at: dump.at ?? null, prefix, keys: before.keys, notLoaded: skipped, expired: gone },

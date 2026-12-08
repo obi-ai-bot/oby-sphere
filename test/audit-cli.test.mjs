@@ -550,10 +550,17 @@ describe('audit export and verify on the fs store', () => {
     await tampered(
       () => fs.writeFileSync(AUDIT(), fs.readFileSync(AUDIT(), 'utf8').split('\n').slice(0, olderLast.seq - 5).join('\n') + '\n'),
       async () => {
+        // the relay saw the cut at its start too (#272): a record marked past the chain's head, and a
+        // member whose keys the cut chain no longer holds, each reported in a `state` event, which is
+        // all the log holds after the cut
+        const after = (await call(relay.base, 'GET', `/api/audit?after=${olderLast.seq - 5}&limit=1000`, { admin: ADMIN })).events;
+        assert.ok(after.length > 0 && after.every((e) => e.type === 'state'), JSON.stringify(after));
+        assert.ok(after.some((e) => /past the audit chain's head \(#[\d,]+\): the chain was cut back/.test(e.detail)), JSON.stringify(after));
+        const ends = olderLast.seq - 5 + after.length;
         let c = await verifyJson(m, ['--profile', 'alice']);
         assert.equal(c.code, 1, c.out);
         assert.equal(c.j.failure.kind, 'kept-head');
-        assert.match(c.j.failure.message, new RegExp(`this log checked up to #${keptNow.seq.toLocaleString('en-US')}, but now it ends at #${(olderLast.seq - 5).toLocaleString('en-US')}: events were cut off\\.`));
+        assert.match(c.j.failure.message, new RegExp(`this log checked up to #${keptNow.seq.toLocaleString('en-US')}, but now it ends at #${ends.toLocaleString('en-US')}: events were cut off\\.`));
         const said = await m.rep(['admin', 'audit', 'verify', '--profile', 'alice'], { OBYSPHERE_ADMIN_KEY: ADMIN });
         assert.match(said.stdout, /Only if this Sphere was started afresh on purpose: delete .*alice\/audit-heads\.json/);
         // dave's own check kept a head before the cut too

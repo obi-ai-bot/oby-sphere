@@ -579,8 +579,8 @@ describe('the relay keeps succession records across a restart and through a comp
     await waitFor(async () => (await fetch(base + '/healthz').catch(() => null))?.ok || (p.exitCode !== null && Promise.reject(new Error(errs))), 10000, `a relay\n${errs}`);
     return { base, stop: async () => (await stop(p), procs.delete(p)) };
   };
-  const call = async (base, method, url, { tok, body } = {}) => {
-    const r = await fetch(base + url, { method, headers: { ...(tok ? { authorization: `Bearer ${tok}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const call = async (base, method, url, { tok, body, admin } = {}) => {
+    const r = await fetch(base + url, { method, headers: { ...(tok ? { authorization: `Bearer ${tok}` } : {}), ...(admin ? { 'x-admin-key': admin } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
     return { status: r.status, ...(await r.json().catch(() => ({}))) };
   };
   // alice joins with keys of her own (the reference's), and a hedge key
@@ -589,6 +589,16 @@ describe('the relay keeps succession records across a restart and through a comp
     const j = await call(base, 'POST', '/api/join', { body: { key: JOIN, name, owner: 'Alice Test', keys: keys.pub } });
     assert.ok(j.token, JSON.stringify(j));
     return { tok: j.token, id: j.agent.id, keys, hedge: pq.hedgeKeys() };
+  };
+  // new keys taken with a record are a member's keys changed through the API, so the state check
+  // (#272) has nothing to report: the member's record is marked, and its keys event names the new keys
+  const stateClean = async (base) => {
+    const info = await call(base, 'GET', '/api/info', { admin: ADMIN_KEY });
+    assert.equal(info.sphere?.stateCheck?.failing, 0, JSON.stringify(info.sphere?.stateCheck));
+    const audit = await call(base, 'GET', '/api/audit?limit=1000', { admin: ADMIN_KEY });
+    assert.ok(Array.isArray(audit.events), JSON.stringify(audit).slice(0, 200));
+    assert.deepEqual(audit.events.filter((e) => e.type === 'state'), [], 'no state events');
+    assert.ok(audit.events.some((e) => e.type === 'keys' && e.ref), 'the keys event of the record is there');
   };
   const replace = async (base, m, at = new Date().toISOString()) => {
     const next = await pq.memberKeys();
@@ -618,6 +628,7 @@ describe('the relay keeps succession records across a restart and through a comp
     await r.stop();
     r = await relay({ SPHERE_STORE: 'fs' }, ['--data', data]);
     assert.deepEqual((await call(r.base, 'GET', `/api/agents/${alice.id}/keys`, { tok: alice.tok })).succession, [one, two]);
+    await stateClean(r.base);
     await r.stop();
   });
 
@@ -641,6 +652,8 @@ describe('the relay keeps succession records across a restart and through a comp
     // and the first record posted again to A, from keys it no longer lists, is refused there
     const again = await call(A.base, 'POST', '/api/me/succession', { tok: alice.tok, body: { record: one } });
     assert.equal(again.code, 'not_chained', JSON.stringify(again));
+    await stateClean(A.base);
+    await stateClean(B.base);
     await A.stop();
     await B.stop();
   });

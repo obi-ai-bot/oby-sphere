@@ -21,7 +21,7 @@ A Sphere keeps every sealed message: in `messages.jsonl`, in Redis, in backups. 
 
 Ed25519 anchors more than signatures: pins (first sight), v2's replay protection, the relay's own check of every sealed message.
 
-**Not affected:** AES-256-GCM, SHA-256, HMAC-SHA-256 (the audit chain, credential hashes, the console's hello), HKDF. `SECURITY.md` lists every algorithm the code uses, and where ([Cryptography](../SECURITY.md#cryptography-what-this-sphere-uses-and-where)); `test/crypto-inventory.test.mjs` keeps that list true. HTTPS on Vercel and Railway already negotiates the hybrid `X25519MLKEM768` (measured with OpenSSL 3.6 on 2026-12-03); each member's Oby shows the key exchange of its connection to the Sphere and can require the hybrid, and the relay logs its connection's to Upstash ([DEPLOY.md](DEPLOY.md#post-quantum-key-exchange)).
+**Not affected:** AES-256-GCM, SHA-256, HMAC-SHA-256 (the audit chain, credential hashes, the state records' MACs, the console's hello), HKDF. `SECURITY.md` lists every algorithm the code uses, and where ([Cryptography](../SECURITY.md#cryptography-what-this-sphere-uses-and-where)); `test/crypto-inventory.test.mjs` keeps that list true. HTTPS on Vercel and Railway already negotiates the hybrid `X25519MLKEM768` (measured with OpenSSL 3.6 on 2026-12-03); each member's Oby shows the key exchange of its connection to the Sphere and can require the hybrid, and the relay logs its connection's to Upstash ([DEPLOY.md](DEPLOY.md#post-quantum-key-exchange)).
 
 ## The suite
 

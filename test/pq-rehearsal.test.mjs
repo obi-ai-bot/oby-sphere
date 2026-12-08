@@ -69,13 +69,13 @@ after(async () => {
 });
 
 describe('the purge rehearsal tool, on a synthetic snapshot (#256)', () => {
-  test('it purges the copy and says so: 300 purged, the floor at 0.8.0, the chain verified both ways, nothing classical left; no key printed, the snapshot untouched', { timeout: 120000 }, async () => {
+  test('it purges the copy and says so: 300 purged, the floor at 0.9.0 (as this relay raises it: 0.8.0 or later, as the purge needs), the chain verified both ways, nothing classical left; no key printed, the snapshot untouched', { timeout: 120000 }, async () => {
     need();
     const r = await rehearse([file]);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /before {4}\S+ keys; 300 messages sealed before v3; floor 0\.7\.0/);
     assert.match(r.out, /purge {5}300 messages, one purge event \(#\d+\)/);
-    assert.match(r.out, /floor {5}0\.8\.0/);
+    assert.match(r.out, /floor {5}0\.9\.0/);
     assert.match(r.out, /chain {5}verified by the relay; verified here under the admin key/);
     assert.match(r.out, /left {6}nothing classical/);
     assert.match(r.out, /not loaded \(not the relay's\): 1 hash/);
@@ -92,7 +92,7 @@ describe('the purge rehearsal tool, on a synthetic snapshot (#256)', () => {
     assert.equal(j.before.classical, 300);
     assert.deepEqual(j.purge.events, 1);
     assert.equal(j.purge.purged, 300);
-    assert.equal(j.floor, '0.8.0');
+    assert.equal(j.floor, '0.9.0');
     assert.deepEqual([j.chain.relay, j.chain.here], [true, true]);
     assert.deepEqual(j.left.lasting, []);
     assert.deepEqual(j.problems, []);

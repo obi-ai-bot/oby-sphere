@@ -179,9 +179,9 @@ for (const [cut, at] of [
       await up?.close();
     });
 
-    test('the cut came where it was meant to, and the store takes relays of 0.8.0 or later already', () => {
+    test('the cut came where it was meant to, and the store takes relays of 0.8.0 or later already (as this relay raises it: 0.9.0)', () => {
       assert.equal(seen.on, false, 'the start was cut short there');
-      assert.deepEqual(up.kv.get(prefix + 'floor')?.v, ['0.7.0', '0.8.0'], 'the floor went up before the purge wrote anything');
+      assert.deepEqual(up.kv.get(prefix + 'floor')?.v, ['0.7.0', '0.9.0'], 'the floor went up before the purge wrote anything');
     });
 
     test('the next start purges the rest: every message once, and one purge event with the whole count', { timeout: 60000 }, async () => {
