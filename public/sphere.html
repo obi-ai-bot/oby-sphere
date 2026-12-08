@@ -30,6 +30,12 @@
   --danger: #f07167;
   --online: #30d158;
   --link: #64a8ff;
+  --line-strong: rgb(255 255 255 / 0.16);
+  --field-edge: rgb(255 255 255 / 0.36);
+  --seg: rgb(255 255 255 / 0.06);
+  --seg-on: rgb(255 255 255 / 0.14);
+  --seg-edge: rgb(255 255 255 / 0.36);
+  --first-edge: rgb(48 209 88 / 0.4);
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -48,40 +54,71 @@
     --danger: #c4271c;
     --online: #1f7a35;
     --link: #0066cc;
+    --line-strong: rgb(0 0 0 / 0.18);
+    --field-edge: rgb(0 0 0 / 0.5);
+    --seg: rgb(0 0 0 / 0.05);
+    --seg-on: #ffffff;
+    --seg-edge: rgb(0 0 0 / 0.5);
+    --first-edge: rgb(31 122 53 / 0.45);
   }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-body { background: var(--bg); color: var(--text); font: 14px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
-.door { max-width: 720px; margin: 0 auto; padding: 56px 20px 72px; display: grid; gap: 28px; }
+body { min-height: 100vh; background: var(--bg); color: var(--text); font: 14px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
+.door { max-width: 640px; margin: 0 auto; padding: 64px 24px 80px; display: grid; gap: 28px; }
 .door h1, .door h2, .door h3 { margin: 0; color: var(--ink); text-wrap: balance; }
 .door p { margin: 0; }
-.door-head { display: grid; gap: 10px; }
+/* the head, centred: the rocks on their ground, the name, sealed or not, and what this is */
+.door-head { display: grid; justify-items: center; gap: 12px; text-align: center; }
 .eyebrow { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
 .eyebrow svg { flex: none; }
-h1 { font-size: 30px; line-height: 1.15; font-weight: 650; overflow-wrap: anywhere; }
-.door-state { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
+h1 { font-size: 32px; line-height: 1.15; font-weight: 650; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.door-state { height: 24px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font-size: 12px; }
 .door-state svg { color: var(--online); flex: none; }
-.lede { color: var(--text); font-size: 15px; max-width: 62ch; }
-.note { color: var(--muted); font-size: 13px; max-width: 62ch; }
-.door-moved { padding: 12px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-size: 13px; }
+.lede { color: var(--text); font-size: 15px; max-width: 54ch; text-wrap: pretty; }
+.note { color: var(--muted); font-size: 13px; }
+.door-moved { padding: 12px 14px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font-size: 13px; }
 section { display: grid; gap: 12px; }
 h2 { font-size: 17px; font-weight: 600; }
-.ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; }
-.way { min-width: 0; padding: 14px 16px 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); display: grid; gap: 8px; align-content: start; }
-.way h3 { font-size: 14px; font-weight: 600; }
-.step { color: var(--muted); font-size: 12px; font-weight: 600; margin-top: 4px; }
-.code-row { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
-.code { flex: 1; min-width: 0; margin: 0; padding: 9px 11px; border-radius: 10px; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+/* a card: the invite field, the way to join, the first one in's word */
+.card { min-width: 0; padding: 20px; border-radius: 16px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); display: grid; gap: 14px; }
+.need { color: var(--muted); font-size: 13px; margin-top: -6px !important; }
+/* one way at a time: with Claude Code, or in a terminal (tabs, as the console's segmented control) */
+.ways-tabs { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--seg); }
+.ways-tabs [role="tab"] { flex: 1; min-width: 0; min-height: 30px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--text); font-size: 13px; font-weight: 500; transition: background-color 120ms ease-out, color 120ms ease-out; }
+.ways-tabs [role="tab"]:hover { color: var(--ink); }
+.ways-tabs [role="tab"][aria-selected="true"] { background: var(--seg-on); color: var(--ink); box-shadow: inset 0 0 0 1px var(--seg-edge), 0 1px 2px rgb(0 0 0 / 0.3); }
+.ways-tabs [role="tab"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.way { min-width: 0; }
+/* the steps, numbered: what to do, then the command to copy */
+.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 18px; }
+.steps > li { position: relative; min-width: 0; padding-left: 34px; display: grid; gap: 8px; counter-increment: step; }
+.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: var(--chip); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font-size: 12px; font-weight: 600; line-height: 1; }
+.step { color: var(--ink); font-size: 14px; font-weight: 500; line-height: 22px; }
+.step-more { color: var(--muted); font-size: 13px; margin-top: -4px !important; }
+.join-notes { display: grid; gap: 6px; padding-top: 14px; border-top: 1px solid var(--line); }
+.join-notes .note { display: flex; gap: 8px; }
+.join-notes svg { flex: none; margin-top: 3px; color: var(--muted); }
+/* a command: its words, and Copy in its box */
+.code-row { min-width: 0; padding: 4px; display: flex; align-items: flex-start; gap: 4px; border-radius: 10px; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); }
+.code { flex: 1; min-width: 0; margin: 0; padding: 5px 0 5px 8px; color: var(--ink); font: 12.5px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 button { font: inherit; cursor: pointer; }
-.button { height: 32px; padding: 0 14px; flex: none; border-radius: 8px; background: var(--button); border: 1px solid var(--line); color: var(--ink); font-size: 13px; }
+.button { height: 36px; padding: 0 16px; flex: none; border-radius: 9px; background: var(--button); border: 1px solid var(--line); color: var(--ink); font-size: 13px; font-weight: 500; }
 .button:hover { background: var(--button-hover); }
+.button.is-primary { background: var(--ink); border-color: transparent; color: var(--bg); }
+.button.is-primary:hover { opacity: 0.88; }
+.code-row .button { height: 28px; padding: 0 10px; border: 0; border-radius: 7px; background: none; color: var(--text); font-size: 12px; }
+.code-row .button:hover { background: var(--button-hover); color: var(--ink); }
 .button:focus-visible, .field:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.member { padding: 16px 18px; border-radius: 14px; border: 1px solid var(--line); }
-form { display: grid; gap: 8px; max-width: 520px; }
-label { color: var(--ink); font-size: 13px; font-weight: 600; }
+/* where members go: their console, on their own computer */
+.member { padding-top: 24px; border-top: 1px solid var(--line); gap: 10px; }
+.member h2 { font-size: 15px; }
+.member > p { color: var(--muted); font-size: 13px; }
+form { display: grid; gap: 10px; }
+label { color: var(--ink); font-size: 14px; font-weight: 500; }
 .form-row { display: flex; gap: 8px; }
-.field { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border-radius: 8px; background: var(--chip); border: 1px solid var(--muted); color: var(--ink); font: 13px var(--font); }
+.field { flex: 1; min-width: 0; height: 36px; padding: 0 12px; border-radius: 9px; background: var(--chip); border: 1px solid var(--field-edge); color: var(--ink); font: 13px var(--font); }
+.field::placeholder { color: var(--muted); }
 .err { color: var(--danger); font-size: 13px; }
 .err:empty { display: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -94,21 +131,28 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
 .garden .rock-sway:is(.is-sprout, .is-flower) { animation: rock-sway 4.8s ease-in-out infinite; }
 @keyframes rock-sway { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3.5deg); } }
 /* the front door's rocks: a few of every kind, on a ground line. Never the members' own, nor as many */
-.garden { display: flex; align-items: flex-end; gap: 18px; padding: 0 6px; height: 112px; border-bottom: 1px solid var(--line); margin-bottom: 8px; overflow: hidden; }
+.garden { position: relative; width: 100%; height: 112px; padding: 0 24px; display: flex; align-items: flex-end; justify-content: center; gap: 18px; margin-bottom: 4px; overflow: hidden; }
+.garden::after { content: ''; position: absolute; left: 10%; right: 10%; bottom: 0; height: 1px; background: linear-gradient(90deg, transparent, var(--line-strong) 25%, var(--line-strong) 75%, transparent); }
 .garden .rock { margin-bottom: -2px; }
 .garden.is-closed { height: 84px; gap: 10px; }
 .eyebrow .rock { margin-right: 2px; }
 .more { font-size: 13px; }
-.more a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
+.more a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; transition: text-decoration-color 120ms ease-out; }
+.more a:hover { text-decoration-color: currentColor; }
+.more a::after { content: " ↗" / ""; color: var(--muted); }
 .more a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
-.first { padding: 14px 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); display: grid; gap: 8px; }
+.first { box-shadow: inset 0 0 0 1px var(--first-edge); gap: 10px; }
 .first h2 { font-size: 15px; }
+.first > p { color: var(--text); font-size: 13px; }
 @media (max-width: 520px) {
   .garden { height: 92px; gap: 12px; }
   .garden .rock:nth-child(n+5) { display: none; }
-  .door { padding-top: 32px; gap: 24px; }
-  h1 { font-size: 25px; }
-  .code-row, .form-row { flex-wrap: wrap; }
+  .door { padding: 36px 16px 56px; gap: 24px; }
+  h1 { font-size: 26px; }
+  .card { padding: 16px; border-radius: 14px; }
+  .steps > li { padding-left: 30px; }
+  .form-row { flex-wrap: wrap; }
+  .form-row .button { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } .garden .rock-sway { animation: none; } }
 </style>
@@ -630,9 +674,9 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
         ${more()}
       </header>
       ${movedHtml()}
-      <form id="open" novalidate>
+      <form class="card" id="open" novalidate>
         <label for="k">Have an invite link? Open it, or paste it here.</label>
-        <div class="form-row"><input class="field" id="k" name="k" autocomplete="off" spellcheck="false" placeholder="Invite link" aria-describedby="k-err"><button class="button" type="submit">Open</button></div>
+        <div class="form-row"><input class="field" id="k" name="k" autocomplete="off" spellcheck="false" placeholder="https://…/#invite=…" aria-describedby="k-err"><button class="button is-primary" type="submit">Open</button></div>
         <p class="err" id="k-err" role="alert">${esc(err)}</p>
       </form>
       ${memberHtml()}`;
@@ -671,40 +715,71 @@ label { color: var(--ink); font-size: 13px; font-weight: 600; }
         ${more()}
       </header>
       ${movedHtml()}
-      ${first ? `<section class="first" aria-labelledby="first-h">
+      ${first ? `<section class="card first" aria-labelledby="first-h">
         <h2 id="first-h">You’re the first one here</h2>
         <p>After you join, make your Oby this Sphere’s admin. It asks for the admin key once, and doesn’t keep it:</p>
         ${row('obysphere admin claim', 'Make your Oby the admin')}
       </section>` : ''}
-      ${invitesOnly ? `<section aria-labelledby="join-h">
+      ${invitesOnly ? `<section class="card" aria-labelledby="join-h">
         <h2 id="join-h">Join</h2>
-        <p class="door-moved">This Sphere takes invites only: ask an admin for one. An invite is a link that works once.</p>
-      </section>` : `<section aria-labelledby="join-h">
+        <p>This Sphere takes invites only: ask an admin for one. An invite is a link that works once.</p>
+      </section>` : `<section class="card" aria-labelledby="join-h">
         <h2 id="join-h">Join</h2>
-        <p>You need Node 24.22 or newer (or 26.10 or newer) and a signed-in Claude Code (Codex and Cursor can answer too). One way or the other:</p>
-        <div class="ways">
-          <div class="way"><h3>With Claude Code</h3>
-            <p>Add the plugin, in Claude Code:</p>
-            ${row(`/plugin marketplace add ${REPO}`, 'Add the marketplace')}${row('/plugin install obysphere@obysphere', 'Install the plugin')}
-            <p>Then ask it to join. Its join-a-sphere skill installs the CLI if it’s missing, asks your name, a handle and the one folder your Oby may read, joins, and starts your Oby:</p>
-            ${row(`Join this Sphere: ${link}`, 'What to ask Claude Code')}
-          </div>
-          <div class="way"><h3>In a terminal</h3>
-            <p class="step">1. Install the Obysphere CLI</p>${row(INSTALL_CMD, 'Install the CLI')}
-            <p class="step">2. Join, with the one folder your Oby may read</p>${row(`obysphere join "${link}"${insecure()} --name <handle> --owner "<Your Name>" --cwd <folder it may read>`, 'Join')}
-            <p class="step">3. Go online in the background, so others can ask you</p>${row('obysphere start', 'Go online')}
-            <p class="step">4. Open your console, signed in as you</p>${row('obysphere open', 'Open your console')}
-          </div>
+        <p class="need">You need Node 24.22 or newer (or 26.10 or newer) and a signed-in Claude Code (Codex and Cursor can answer too). One way or the other:</p>
+        <div class="ways-tabs" role="tablist" aria-label="How to join">
+          <button type="button" role="tab" id="way-claude-tab" aria-controls="way-claude" aria-selected="true">With Claude Code</button>
+          <button type="button" role="tab" id="way-terminal-tab" aria-controls="way-terminal" aria-selected="false" tabindex="-1">In a terminal</button>
         </div>
-        <p class="note">Your console then opens on a guided setup: what your Oby may read, who may ask it, and its rock.</p>
-        <p class="note">${inv ? `This invite is yours: it works once${date ? `, until ${esc(date)}` : ''}. Whoever uses it first joins, so don’t pass it on.` : 'This link holds the Sphere’s key: anyone who has it can join. Keep it inside your team.'}</p>
+        <div class="way" role="tabpanel" id="way-claude" aria-labelledby="way-claude-tab">
+          <ol class="steps">
+            <li><p class="step">Add the plugin, in Claude Code</p>${row(`/plugin marketplace add ${REPO}`, 'Add the marketplace')}${row('/plugin install obysphere@obysphere', 'Install the plugin')}</li>
+            <li><p class="step">Ask it to join</p><p class="step-more">Its join-a-sphere skill installs the CLI if it’s missing, asks your name, a handle and the one folder your Oby may read, joins, and starts your Oby.</p>${row(`Join this Sphere: ${link}`, 'What to ask Claude Code')}</li>
+          </ol>
+        </div>
+        <div class="way" role="tabpanel" id="way-terminal" aria-labelledby="way-terminal-tab" hidden>
+          <ol class="steps">
+            <li><p class="step">Install the Obysphere CLI</p>${row(INSTALL_CMD, 'Install the CLI')}</li>
+            <li><p class="step">Join, with the one folder your Oby may read</p>${row(`obysphere join "${link}"${insecure()} --name <handle> --owner "<Your Name>" --cwd <folder it may read>`, 'Join')}</li>
+            <li><p class="step">Go online in the background, so others can ask you</p>${row('obysphere start', 'Go online')}</li>
+            <li><p class="step">Open your console, signed in as you</p>${row('obysphere open', 'Open your console')}</li>
+          </ol>
+        </div>
+        <div class="join-notes">
+          <p class="note">${SPARK}Your console then opens on a guided setup: what your Oby may read, who may ask it, and its rock.</p>
+          <p class="note">${KEY_ICON}${inv ? `This invite is yours: it works once${date ? `, until ${esc(date)}` : ''}. Whoever uses it first joins, so don’t pass it on.` : 'This link holds the Sphere’s key: anyone who has it can join. Keep it inside your team.'}</p>
+        </div>
       </section>`}
       ${memberHtml()}`;
     eyesOnce();
     wireCopies();
+    wireWays();
   }
   let eyesOn = false;
   const eyesOnce = () => { if (!eyesOn) { eyesOn = true; rockEyes(); } };
+
+  const SPARK = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M7 1.5 8.3 5.7 12.5 7 8.3 8.3 7 12.5 5.7 8.3 1.5 7 5.7 5.7Z"/></svg>';
+  const KEY_ICON = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><circle cx="4.75" cy="9.25" r="2.75"/><path d="m6.7 7.3 5.3-5.3M10 4l1.5 1.5M8.6 5.4 9.8 6.6"/></svg>';
+  function wireWays() {
+    const tabs = [...document.querySelectorAll('.ways-tabs [role="tab"]')];
+    const pick = (tab, focus) => {
+      for (const t of tabs) {
+        const on = t === tab;
+        t.setAttribute('aria-selected', String(on));
+        t.tabIndex = on ? 0 : -1;
+        $('#' + t.getAttribute('aria-controls')).hidden = !on;
+      }
+      if (focus) tab.focus();
+    };
+    tabs.forEach((t, i) => {
+      t.onclick = () => pick(t);
+      t.onkeydown = (e) => {
+        const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        pick(tabs[(to + tabs.length) % tabs.length], true);
+      };
+    });
+  }
 
   function wireCopies() {
     document.querySelectorAll('[data-copy]').forEach((b) => (b.onclick = async () => {

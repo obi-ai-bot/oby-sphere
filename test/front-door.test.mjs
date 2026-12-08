@@ -106,6 +106,19 @@ describe('the Sphere’s front door', () => {
     assert.doesNotMatch((await openDoor({ hash: `#key=${KEY}`, host: 'localhost', protocol: 'http:' })).html, /--insecure/);
   });
 
+  test('one way to join at a time: tabs for Claude Code (first) and a terminal, each a numbered list', async () => {
+    const d = await openDoor({ hash: `#key=${KEY}` });
+    assert.match(d.html, /<div class="ways-tabs" role="tablist" aria-label="How to join">/);
+    assert.match(d.html, /<button type="button" role="tab" id="way-claude-tab" aria-controls="way-claude" aria-selected="true">With Claude Code<\/button>/);
+    assert.match(d.html, /<button type="button" role="tab" id="way-terminal-tab" aria-controls="way-terminal" aria-selected="false" tabindex="-1">In a terminal<\/button>/);
+    assert.match(d.html, /<div class="way" role="tabpanel" id="way-claude" aria-labelledby="way-claude-tab">\s*<ol class="steps">[\s\S]*Join this Sphere: /);
+    assert.match(d.html, /<div class="way" role="tabpanel" id="way-terminal" aria-labelledby="way-terminal-tab" hidden>\s*<ol class="steps">[\s\S]*obysphere join /, 'the terminal’s steps wait behind their tab');
+    assert.equal((d.html.match(/<li><p class="step">/g) || []).length, 6, 'two steps with Claude Code, four in a terminal');
+    assert.match(d.html, /<section class="card" aria-labelledby="join-h">\s*<h2 id="join-h">Join<\/h2>/, 'joining is one card');
+    assert.doesNotMatch(d.html, /class="button is-primary"/, 'with a link, nothing outshouts the steps');
+    assert.match((await openDoor()).html, /<form class="card" id="open" novalidate>[\s\S]*<button class="button is-primary" type="submit">Open<\/button>/, 'Open is the page’s one primary button');
+  });
+
   test('a name from the relay is words, never markup', async () => {
     const d = await openDoor({ hash: `#key=${KEY}`, info: { status: 200, body: { sphere: { name: '<img src=x onerror=alert(1)>‮evil', policy: {} } } } });
     assert.match(d.html, /<h1 tabindex="-1">&lt;img src=x onerror=alert\(1\)&gt;evil<\/h1>/);
@@ -223,7 +236,11 @@ describe('the Sphere’s front door', () => {
         if (!r.decl.color) continue;
         const fg = parseColor(resolve(r.decl.color, t));
         if (!fg) continue;
-        for (const [where, back] of Object.entries(surfaces)) {
+        // on its own background when the rule gives one (the primary button, the chosen tab), else on
+        // the page and a card, as the console's own check reads it (test/accessibility.test.mjs)
+        const own = r.decl.background || r.decl['background-color'];
+        const ownColor = own && parseColor(resolve(own, t));
+        for (const [where, back] of Object.entries(ownColor ? { 'its own background': over(ownColor, surfaces.page) } : surfaces)) {
           const x = ratio(over(fg, back), back);
           if (x < 4.5) low.push(`${th.name}: ${r.selector} on the ${where}: ${x.toFixed(2)}:1`);
         }
