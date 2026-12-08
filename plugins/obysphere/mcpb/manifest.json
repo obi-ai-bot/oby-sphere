@@ -1,0 +1,39 @@
+{
+  "manifest_version": "0.3",
+  "name": "obysphere",
+  "display_name": "Obysphere",
+  "version": "0.4.0",
+  "description": "The Obysphere plugin's MCP server, scripts/mcp.mjs in the plugin's folder: your Oby's instruments, and the guard the plugin's hooks ask. On macOS and Linux it starts with the node in PATH's full folders only (node.sh), never one in the open project.",
+  "author": {
+    "name": "Obysphere",
+    "url": "https://github.com/obi-ai-bot/oby-sphere"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/obi-ai-bot/oby-sphere"
+  },
+  "homepage": "https://github.com/obi-ai-bot/oby-sphere",
+  "license": "Apache-2.0",
+  "server": {
+    "type": "node",
+    "entry_point": "node.sh",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/mcp.mjs"],
+      "platform_overrides": {
+        "darwin": {
+          "command": "/bin/sh",
+          "args": ["${__dirname}/node.sh", "${CLAUDE_PLUGIN_ROOT}/scripts/mcp.mjs"]
+        },
+        "linux": {
+          "command": "/bin/sh",
+          "args": ["${__dirname}/node.sh", "${CLAUDE_PLUGIN_ROOT}/scripts/mcp.mjs"]
+        },
+        "win32": {
+          "command": "node",
+          "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/mcp.mjs"]
+        }
+      }
+    }
+  }
+}

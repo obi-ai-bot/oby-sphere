@@ -1,0 +1,6 @@
+# The plugin's MCP bundle, and the two files it's built from, keep their bytes on every checkout
+# (no line-ending conversion, even with core.autocrlf on Windows): test/plugin-mcpb.test.mjs builds
+# the bundle from them and checks it's the one committed.
+plugins/obysphere/obysphere.mcpb binary
+plugins/obysphere/mcpb/manifest.json -text
+plugins/obysphere/mcpb/node.sh -text

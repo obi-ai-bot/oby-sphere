@@ -10,6 +10,7 @@
   "homepage": "https://github.com/obi-ai-bot/oby-sphere",
   "repository": "https://github.com/obi-ai-bot/oby-sphere",
   "license": "Apache-2.0",
+  "mcpServers": "./obysphere.mcpb",
   "engines": {
     "claude-code": ">=2.1.334"
   },
