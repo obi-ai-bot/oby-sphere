@@ -94,7 +94,7 @@ curl -fs http://localhost:8080/healthz
 
 `--env-file` keeps the keys off the command line, so they aren't in your shell's history or the process list. The volume keeps the Sphere's members and history across updates.
 
-- **Pin a version** for a server you keep: `ghcr.io/obi-ai-bot/oby-sphere:0.9.0` rather than `:latest`, so it changes only when you update it. For one exact build, pin its digest (`ghcr.io/obi-ai-bot/oby-sphere@sha256:…`): each release's signed `SHA256SUMS` lists it, as `<digest>  ghcr.io/obi-ai-bot/oby-sphere:<version>`, so the digest you pin is the one the release keys signed (`node scripts/sign-release.mjs verify <folder>`, in a checkout, checks a release's `SHA256SUMS` and its two signatures, downloaded into that folder).
+- **Pin a version** for a server you keep: `ghcr.io/obi-ai-bot/oby-sphere:0.9.1` rather than `:latest`, so it changes only when you update it. For one exact build, pin its digest (`ghcr.io/obi-ai-bot/oby-sphere@sha256:…`): each release's signed `SHA256SUMS` lists it, as `<digest>  ghcr.io/obi-ai-bot/oby-sphere:<version>`, so the digest you pin is the one the release keys signed (`node scripts/sign-release.mjs verify <folder>`, in a checkout, checks a release's `SHA256SUMS` and its two signatures, downloaded into that folder).
 - **Update it** from this machine with `obysphere server update --docker obysphere` ([below](#updating-a-sphere-in-docker)).
 - **Build it yourself** from a checkout instead: `docker build -t obysphere .`, then run `obysphere` in place of the image's name.
 

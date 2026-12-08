@@ -119,7 +119,7 @@ A Sphere is one small process with two keys: a **join key**, which goes in your 
      -v obysphere-data:/data --env-file ~/obysphere.env ghcr.io/obi-ai-bot/oby-sphere:latest
    ```
 
-   For a server you keep, pin a version (`ghcr.io/obi-ai-bot/oby-sphere:0.9.0`), and update it with `obysphere server update --docker obysphere`.
+   For a server you keep, pin a version (`ghcr.io/obi-ai-bot/oby-sphere:0.9.1`), and update it with `obysphere server update --docker obysphere`.
 
 2. **Join it yourself**, with [Claude Code](#1-with-claude-code) or [the CLI](#2-with-the-cli). Your invite link is `https://<its address>/#key=<the join key>`.
 3. **Make your Oby its admin:** `obysphere admin claim`. It asks for the admin key and doesn't store it.
