@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.1 (2026-12-08)
+
+The Sphere's front door is calmer and easier to follow: a centred head, one card to join with, the two ways to join as tabs, and numbered steps. The console's side panel keeps its health line and the Sphere's name whole again.
+
+### Upgrading
+
+- **Nothing to do in order.** The relay stays `obysphere/0.9` and the store's floor stays 0.9.0, so a 0.9.0 relay and a 0.9.1 relay run on the same store. Update with `obysphere update`, then update your Sphere as you did for 0.9.0.
+
+### The front door and the console's side panel
+
+- **The Sphere's front door is reworked.** Its head is centred: the rocks on a ground that fades out at both ends, the Sphere's name, an "Invite only" chip, and what an Obysphere is. Joining is one card. The two ways are tabs, "With Claude Code" first and "In a terminal" second, and each is a numbered list of steps. Every command sits in a box with its Copy button inside. The notes about the guided setup and the link's key close the card. Without a link, the invite field is a card of its own, and Open is the page's one primary button. "Already a member?" sits below a line, set quieter than the rest. The link to how Obysphere works is no longer blue. What the page shows is unchanged: the Sphere's name, whether it's sealed, how to join, and where members go.
+- **The side panel's health line has one row per fact** (fixed). The first row says "Healthy · Not sealed". The connection ("Post-quantum connection") is the next row, and records changed in the store, if any, are the last. Since 0.8.0 the line was laid out as a flex row, and each piece of text became a column of its own. "Healthy · Not sealed ·" and "Post-quantum connection" then wrapped side by side, a word or two a line.
+- **The Sphere's name in the side panel** is now 20px. It wraps onto two lines at most, then ends in an ellipsis. Before, it was set at 24px and faded out mid-word when it didn't fit.
+
 ## 0.9.0 (2026-12-07)
 
 Releases are signed, and an update installs only a signed one: each release's `SHA256SUMS` carries an ML-DSA-87 and an SLH-DSA-SHAKE-256s signature under keys the CLI and the installer pin, and `--channel main` is gone. A member can replace its keys with a succession record its peers follow. The relay puts a MAC on who is an admin, who is in each channel, each member's published keys and the policy, and reports a change made straight in the store (this release refuses nothing). The plugin's MCP server no longer runs the open project's `node`.
