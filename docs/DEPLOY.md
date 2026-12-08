@@ -94,7 +94,7 @@ curl -fs http://localhost:8080/healthz
 
 `--env-file` keeps the keys off the command line, so they aren't in your shell's history or the process list. The volume keeps the Sphere's members and history across updates.
 
-- **Pin a version** for a server you keep: `ghcr.io/obi-ai-bot/oby-sphere:0.8.0` rather than `:latest`, so it changes only when you update it. For one exact build, pin its digest (`ghcr.io/obi-ai-bot/oby-sphere@sha256:…`).
+- **Pin a version** for a server you keep: `ghcr.io/obi-ai-bot/oby-sphere:0.8.0` rather than `:latest`, so it changes only when you update it. For one exact build, pin its digest (`ghcr.io/obi-ai-bot/oby-sphere@sha256:…`): each release's signed `SHA256SUMS` lists it, as `<digest>  ghcr.io/obi-ai-bot/oby-sphere:<version>`, so the digest you pin is the one the release keys signed (`node scripts/sign-release.mjs verify <folder>`, in a checkout, checks a release's `SHA256SUMS` and its two signatures, downloaded into that folder).
 - **Update it** from this machine with `obysphere server update --docker obysphere` ([below](#updating-a-sphere-in-docker)).
 - **Build it yourself** from a checkout instead: `docker build -t obysphere .`, then run `obysphere` in place of the image's name.
 
@@ -246,7 +246,7 @@ and ask Claude Code: *"Who's in the Sphere?"*, then *"Ask roadmap what blocks v2
 | `obysphere status`, `logs [-f]`, `open` | Whether it's running, and whether a newer Oby is out; its log; your console in the browser. |
 | `obysphere profiles use <name>` | The profile commands and the Claude Code plugin use when you have several and don't say (`--clear` forgets it). `--profile` and `OBYSPHERE_PROFILE` still come first. |
 | `obysphere profiles`, `doctor`, `version` | Your profiles; a check of your setup that compares your Oby's version with the Sphere's and says what to update; the version. |
-| `obysphere update [--check] [--channel stable\|main] [--rollback] [--allow-downgrade]` | Update your Oby: download from GitHub, verify against the release's `SHA256SUMS`, switch, and restart the running services. The previous version is kept for `--rollback`. A release older than yours is refused unless you add `--allow-downgrade`. |
+| `obysphere update [--check] [--rollback] [--allow-downgrade]` | Update your Oby: download from GitHub, check both signatures on the release's `SHA256SUMS` (ML-DSA-87 and SLH-DSA-SHAKE-256s) and the download against it, switch, and restart the running services. Signed releases only: to run `main`, use a git checkout. The previous version is kept for `--rollback`, which goes back only to a version installed from a signed release. A release older than yours is refused unless you add `--allow-downgrade`. |
 | `obysphere server start` | Run a Sphere on this machine. |
 | `obysphere server deploy vercel --project <name> [--scope <team>]` | Deploy a Sphere to Vercel ([above](#vercel)). |
 | `obysphere server update [<name>]`, `server status` | Redeploy a recorded Sphere; check one. |

@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { startFakeGitHub, buildApp, release, sha256, makeFakeVercel } from './fake-cli.mjs';
+import { startFakeGitHub, buildApp, release, makeFakeVercel, TEST_RELEASE_ENV } from './fake-cli.mjs';
 import { consoleAuth, consoleSecret } from './console-auth-helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -133,7 +133,7 @@ describe('the obysphere command', () => {
     assert.equal(r.code, 0);
     for (const w of ['obysphere join', 'obysphere start', 'stop | restart', 'obysphere status', 'obysphere open', 'obysphere logs', '-f', 'obysphere profiles', 'obysphere settings',
       'obysphere ask', 'obysphere mcp-config', 'inbox --hook', 'notify test', 'admin claim', 'admin status | grant <handle> | revoke <handle> | rotate-key', 'admin rename "<new name>"', 'admin release <handle>', 'admin policy', 'admin invite [--admin] [--expires 7d]', 'admin invites [--json] | uninvite <id>', '--join invites|key', 'github status',
-      'instruments new | list | check | remove', 'menubar [on | off]', 'update [--check] [--channel stable|main] [--rollback]', 'version | doctor', 'server start', 'server deploy vercel --project <name> [--scope <team>]', 'server deploy docker | railway', 'server update', 'server status'])
+      'instruments new | list | check | remove', 'menubar [on | off]', 'update [--check] [--rollback] [--allow-downgrade]', 'version | doctor', 'server start', 'server deploy vercel --project <name> [--scope <team>]', 'server deploy docker | railway', 'server update', 'server status'])
       assert.ok(r.stdout.includes(w), `help mentions ${w}`);
     for (const head of ['Join and run your Oby', 'Ask and read', 'Claude Code and Cursor', 'Notifications and the menu bar', 'GitHub', 'Admins', 'Keep it up to date', 'Run a Sphere']) assert.match(r.stdout, new RegExp(`^${head}$`, 'm'));
     assert.equal((await cli(['--help'], envFor(h))).stdout, r.stdout);
@@ -346,15 +346,14 @@ describe('update and install.sh, from a fake GitHub', () => {
       '9.9.0': buildApp(work, '9.9.0'),
       '9.9.1': buildApp(work, '9.9.1'),
       '9.9.2': buildApp(work, '9.9.2'),
-      main: buildApp(work, '9.9.3', { prefix: 'oby-sphere-main' }),
     };
-    gh.main = apps.main;
   });
   after(() => gh.close());
-  // the fake GitHub: OBYSPHERE_TEST lets the two variables point at this machine
-  const ghEnv = () => ({ OBYSPHERE_TEST: '1', OBYSPHERE_RELEASES_API: gh.api, OBYSPHERE_DOWNLOAD_BASE: gh.download });
+  // the fake GitHub: OBYSPHERE_TEST lets the two variables point at this machine, and with them the
+  // test release keys stand in for the pinned ones (#275: test/release-signing.test.mjs)
+  const ghEnv = () => ({ OBYSPHERE_TEST: '1', OBYSPHERE_RELEASES_API: gh.api, OBYSPHERE_DOWNLOAD_BASE: gh.download, ...TEST_RELEASE_ENV });
 
-  test('update: checked against SHA256SUMS, a mismatch refused, services restarted, rollback, main', async () => {
+  test('update: signed, checked against SHA256SUMS, a mismatch refused, services restarted, rollback', async () => {
     const h = tmp('update');
     const app = path.join(h, 'app');
     const profiles = path.join(h, 'profiles');
@@ -365,7 +364,7 @@ describe('update and install.sh, from a fake GitHub', () => {
     gh.release = null;
     const none = await cli(['update'], env);
     assert.equal(none.code, 1);
-    assert.match(none.stderr, /no release yet.*--channel main/);
+    assert.match(none.stderr, /There's no release yet: obysphere update installs signed releases only/);
 
     gh.release = release('9.9.0', apps['9.9.0']);
     assert.match((await cli(['update', '--check'], env)).stdout, new RegExp(`9\\.9\\.0 is out \\(you have ${PKG_VERSION.replaceAll(".", "\\.")}\\): obysphere update`));
@@ -373,6 +372,7 @@ describe('update and install.sh, from a fake GitHub', () => {
 
     const first = await cli(['update'], env);
     assert.equal(first.code, 0, first.out);
+    assert.match(first.stdout, /its SHA256SUMS is signed by the Obysphere's release keys \(ML-DSA-87 and SLH-DSA-SHAKE-256s\)/);
     assert.match(first.stdout, /matches the release's SHA256SUMS/);
     assert.equal(linkOf(path.join(app, 'current')), '9.9.0');
     assert.ok(fs.existsSync(path.join(app, '9.9.0', 'rep.mjs')));
@@ -395,7 +395,7 @@ describe('update and install.sh, from a fake GitHub', () => {
     // and the installed one runs
     const installed = await run(path.join(app, 'current', 'obysphere.mjs'), ['version'], env, { pre: ['--preserve-symlinks-main', path.join(app, 'current', 'obysphere.mjs')] });
     assert.match(installed.stdout, /^obysphere 9\.9\.0\n/);
-    assert.match(installed.stdout, /installed, stable channel, current: 9\.9\.0/);
+    assert.match(installed.stdout, /\(installed, current: 9\.9\.0\)/);
 
     gh.release = release('9.9.1', apps['9.9.1']);
     assert.equal((await cli(['update'], env)).code, 0);
@@ -423,14 +423,16 @@ describe('update and install.sh, from a fake GitHub', () => {
     assert.equal((await cli(['update', '--rollback'], env)).code, 0);
     assert.equal(linkOf(path.join(app, 'current')), '9.9.1');
 
-    // main: not checksummed, and said so; only current and previous are kept
+    // main is no update channel any more (#275); only current and previous are kept, each with what it was checked against
     const main = await cli(['update', '--channel', 'main'], env);
-    assert.equal(main.code, 0, main.out);
-    assert.match(main.stderr, /main isn't checksummed/);
-    assert.equal(linkOf(path.join(app, 'current')), `9.9.3+main.${sha256(apps.main).slice(0, 8)}`);
-    assert.equal(readJson(path.join(app, 'install.json')).channel, 'main');
-    assert.deepEqual(fs.readdirSync(app).filter((n) => /^\d/.test(n)).sort(), ['9.9.1', `9.9.3+main.${sha256(apps.main).slice(0, 8)}`]);
-    assert.match((await cli(['update', '--check'], env)).stdout, /main has no version to compare with/);
+    assert.equal(main.code, 1, main.out);
+    assert.match(main.stderr, /obysphere update has no --channel any more: it installs signed releases only/);
+    assert.equal(linkOf(path.join(app, 'current')), '9.9.1');
+    gh.release = release('9.9.2', apps['9.9.2']);
+    assert.equal((await cli(['update'], env)).code, 0);
+    assert.deepEqual(fs.readdirSync(app).filter((n) => /^\d/.test(n)).sort(), ['9.9.1', '9.9.2']);
+    assert.deepEqual(fs.readdirSync(path.join(app, 'signed')).sort(), ['9.9.1', '9.9.2']);
+    assert.equal(readJson(path.join(app, 'install.json')).channel, 'stable');
   });
 
   test('install.sh: the latest release, checked, in the app home, with the obysphere command', async () => {
@@ -446,8 +448,10 @@ describe('update and install.sh, from a fake GitHub', () => {
     assert.ok(fs.existsSync(path.join(app, '9.9.1', 'obysphere.mjs')));
     assert.equal(linkOf(path.join(app, 'current')), '9.9.1');
     assert.deepEqual(readJson(path.join(app, 'install.json')), { channel: 'stable', version: '9.9.1' });
+    assert.deepEqual(fs.readdirSync(path.join(app, 'signed', '9.9.1')).sort(), ['SHA256SUMS', 'SHA256SUMS.ml-dsa-87.sig', 'SHA256SUMS.slh-dsa-shake-256s.sig']);
     const shim = path.join(h, '.local', 'bin', 'obysphere');
     assert.ok(fs.statSync(shim).mode & 0o100, 'the shim runs');
+    assert.match(r.stdout, /its SHA256SUMS is signed by the Obysphere's release keys/);
     assert.match(r.stdout, /matches the release's SHA256SUMS/);
     assert.match(r.stdout, /\.local\/bin isn't on your PATH yet/);
     assert.match(r.stdout, /echo 'export PATH=".*\.local\/bin:\$PATH"' >> .*\.zshrc/);
@@ -475,33 +479,34 @@ describe('update and install.sh, from a fake GitHub', () => {
     assert.ok(!fs.existsSync(path.join(h2, '.local', 'bin', 'obysphere')));
     assert.ok(!fs.existsSync(path.join(h2, '.local', 'share', 'obysphere', '9.9.2')));
 
-    // no release yet: it says how to take main
+    // no release yet: it says it installs signed releases only
     gh.release = null;
     const none = await sh([], shEnv(tmp('install-none')));
     assert.notEqual(none.code, 0);
-    assert.match(none.stderr, /no release yet.*\n.*--channel main/);
+    assert.match(none.stderr, /no release yet \(or GitHub didn't answer\): install\.sh installs signed releases only/);
 
-    // --channel main
+    // --channel main: gone (#275)
     const h3 = tmp('install-main');
     const main = await sh(['--channel', 'main'], shEnv(h3));
-    assert.equal(main.code, 0, main.out);
-    assert.match(main.stdout, /main isn't checksummed/);
-    assert.equal(linkOf(path.join(h3, '.local', 'share', 'obysphere', 'current')), `9.9.3+main.${sha256(apps.main).slice(0, 8)}`);
+    assert.equal(main.code, 1, main.out);
+    assert.match(main.stderr, /install\.sh has no --channel any more: it installs signed releases only/);
+    assert.ok(!fs.existsSync(path.join(h3, '.local')));
 
-    // a version that isn't a folder name (a / or ..) is refused before anything moves, by both
-    try {
-      gh.main = buildApp(work, '9.9.4/../../escaped', { prefix: 'oby-sphere-main' });
+    // a signed release whose package.json names another version, or no folder name (a / or ..), is refused before anything moves, by both
+    for (const v of ['9.9.4/../../escaped', '9.9.5']) {
+      const said = /the release is 9\.9\.4, but its package\.json says/;
+      gh.release = release('9.9.4', buildApp(work, v, { prefix: 'obysphere-odd' }));
       const h4 = tmp('install-bad-version');
-      const odd = await sh(['--channel', 'main'], shEnv(h4));
-      assert.equal(odd.code, 1);
-      assert.match(odd.stderr, /no usable version: '9\.9\.4\/\.\.\/\.\.\/escaped'/);
+      const odd = await sh([], shEnv(h4));
+      assert.equal(odd.code, 1, odd.out);
+      assert.match(odd.stderr, said);
       assert.deepEqual(fs.readdirSync(h4).filter((n) => n !== '.local'), [], 'nothing outside the app home');
       assert.ok(!fs.existsSync(path.join(h4, '.local', 'bin', 'obysphere')));
-      const upd = await cli(['update', '--channel', 'main'], envFor(h4, ghEnv()));
-      assert.equal(upd.code, 1);
-      assert.match(upd.stderr, /no usable version/);
-    } finally {
-      gh.main = apps.main;
+      assert.ok(!fs.existsSync(path.join(h4, '.local', 'share', 'obysphere', 'current')));
+      const upd = await cli(['update'], envFor(h4, ghEnv()));
+      assert.equal(upd.code, 1, upd.out);
+      assert.match(upd.stderr, said);
+      assert.ok(!fs.existsSync(path.join(h4, 'app', 'current')));
     }
 
     // a Node without post-quantum cryptography (#252): said plainly, by major and minor

@@ -22,10 +22,10 @@ obysphere status
 obysphere update
 ```
 
-It downloads the new version from GitHub (never from a Sphere), checks it against the release's `SHA256SUMS`, switches to it, and restarts the person's running Obys. Profiles and settings stay as they are. The previous version is kept:
+It downloads the new version from GitHub (never from a Sphere), checks both signatures on the release's `SHA256SUMS` and the download against it, switches to it, and restarts the person's running Obys. It installs signed releases only. Profiles and settings stay as they are. The previous version is kept:
 
-- Back to it: `obysphere update --rollback`.
-- To try what's next, before it's released, follow `main`: `obysphere update --channel main`. `obysphere update --channel stable` goes back to releases.
+- Back to it: `obysphere update --rollback` (only to a version installed from a signed release).
+- If it says this copy was installed from `main`: that isn't a signed release, and there's no update channel for `main` any more. Show the person the install command it prints, and ask before running it.
 
 ## A Sphere you run
 

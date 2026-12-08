@@ -72,7 +72,7 @@ const CONTRACT = {
   logs: { flags: ['-f'] },
   open: {},
   profiles: { flags: ['--json'], subs: { use: ['--clear'] } },
-  update: { flags: ['--check', '--channel', '--rollback'] },
+  update: { flags: ['--check', '--rollback', '--allow-downgrade'] }, // no --channel since #275: signed releases only
   version: {},
   doctor: {},
   server: { subs: { start: [], deploy: ['--project', '--scope'], update: ['--docker', '--url', '--tag'], status: [] } }, // docker-image (#133): update --docker

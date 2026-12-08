@@ -1,13 +1,20 @@
-# A release, when someone pushes a v* tag (git tag v0.3.0 && git push origin v0.3.0):
-# the tests, in a job that can only read the repository, then obysphere-<version>.tar.gz
-# (the tracked files, from git archive) and its SHA256SUMS, attached to a GitHub release
-# by a job that runs none of the repository's code. install.sh and `obysphere update` take
-# the latest release and check it against SHA256SUMS. Then the Docker image,
-# ghcr.io/obi-ai-bot/oby-sphere:<version> (and :latest, unless it's a pre-release like
-# v0.4.0-rc.1), for linux/amd64 and linux/arm64. Nothing runs on other pushes or on
-# pull requests: CI only builds the image and checks it starts. The Claude Code plugin's
-# marketplace entry (.claude-plugin/marketplace.json) takes the plugin from a release's tag:
-# a release sets its ref to its own tag with package.json's version, and the tests check both.
+# A release, when someone pushes a v* tag (git tag v0.3.0 && git push origin v0.3.0): the tests, in
+# a job that can only read the repository; then a check that the release keys in the secret are the
+# ones obysphere.mjs and install.sh pin, before anything is published; then the Docker image,
+# ghcr.io/obi-ai-bot/oby-sphere:<version> (and :latest, unless it's a pre-release like v0.4.0-rc.1),
+# for linux/amd64 and linux/arm64; then obysphere-<version>.tar.gz (the tracked files, from git
+# archive) and SHA256SUMS, which lists the tarball and the image's digest, signed with ML-DSA-87 and
+# SLH-DSA-SHAKE-256s (#275) in a job that holds the release keys and can only read; and last the
+# GitHub release, made by a job that runs none of the repository's code. install.sh and `obysphere
+# update` take the latest release only when both signatures verify under the keys they pin, and the
+# tarball matches SHA256SUMS. Nothing runs on other pushes or on pull requests: CI only builds the
+# image and checks it starts. The Claude Code plugin's marketplace entry
+# (.claude-plugin/marketplace.json) takes the plugin from a release's tag: a release sets its ref to
+# its own tag with package.json's version, and the tests check both.
+#
+# The release keys: the GitHub Actions secret OBYSPHERE_RELEASE_KEYS (one line of JSON, made with
+# `node scripts/sign-release.mjs keygen <file>`), read only by the keys and sign jobs, each of which
+# runs in the `release` environment, so the secret can be kept there and limited to v* tags.
 name: Release
 
 on:
@@ -70,47 +77,43 @@ jobs:
       - run: npm run check
       - run: npm test
 
-  # the only job that writes to the repository: it runs git, sha256sum and gh, nothing of the
-  # repository's own, so a test can never reach its token
-  release:
-    name: Release ${{ github.ref_name }}
+  # the release keys are there, and they're the ones the tagged obysphere.mjs and install.sh pin (and
+  # not the test keys): checked before the image is pushed, so a release that couldn't be signed
+  # publishes nothing
+  keys:
+    name: Release keys ${{ github.ref_name }}
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    environment: release
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Build the tarball and SHA256SUMS
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          git archive --format=tar.gz --prefix="obysphere-$version/" -o "obysphere-$version.tar.gz" "$GITHUB_SHA"
-          sha256sum "obysphere-$version.tar.gz" > SHA256SUMS
-          cat SHA256SUMS
-      - name: Create the release
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - name: The release keys are the ones obysphere.mjs and install.sh pin
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          # a pre-release (0.4.0-rc.1) is marked so: install.sh, obysphere update and the image's
-          # :latest all stay on the last release
-          pre=()
-          case "$version" in *-*) pre=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" "obysphere-$version.tar.gz" SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag "${pre[@]}"
+          OBYSPHERE_RELEASE_KEYS: ${{ secrets.OBYSPHERE_RELEASE_KEYS }}
+        run: node scripts/sign-release.mjs check
 
-  # ===== docker-image: the published image, after the tests and the release above
+  # ===== docker-image: the published image, after the tests and the release keys' check above; its
+  # digest goes into the signed SHA256SUMS, so the signing comes after it
   image:
     name: Docker image ${{ github.ref_name }}
-    needs: release
+    needs: keys
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # only this job may write packages; it reads the code and nothing else
     permissions:
       contents: read
       packages: write
+    # the pushed image's digest (its index, for both platforms), for the signed SHA256SUMS
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -158,6 +161,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push, linux/amd64 and linux/arm64
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -181,3 +185,85 @@ jobs:
           # how it was built (the workflow, the commit) and what it holds, attached to the image
           provenance: mode=max
           sbom: true
+
+  # SHA256SUMS, with the tarball and the image's digest, signed with both release keys. This job holds
+  # the keys (in the step that signs, nowhere else), runs the repository's signing script and nothing
+  # else of it, and can only read
+  sign:
+    name: Sign ${{ github.ref_name }}
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - name: Build the tarball and SHA256SUMS, with the image's digest
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          case "$DIGEST" in
+            sha256:*) hex="${DIGEST#sha256:}" ;;
+            *) hex="" ;;
+          esac
+          if [ "${#hex}" -ne 64 ] || [ -n "$(printf '%s' "$hex" | tr -d 0-9a-f)" ]; then
+            echo "The image job gave no digest (sha256:<64 hex digits>) to sign: '$DIGEST'." >&2
+            exit 1
+          fi
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          mkdir release
+          git archive --format=tar.gz --prefix="obysphere-$version/" -o "release/obysphere-$version.tar.gz" "$GITHUB_SHA"
+          (cd release && sha256sum "obysphere-$version.tar.gz") > release/SHA256SUMS
+          # the image as `docker pull <image>@sha256:<digest>` takes it: its index's SHA-256
+          printf '%s  %s:%s\n' "$hex" "$image" "$version" >> release/SHA256SUMS
+          cat release/SHA256SUMS
+      - name: Sign SHA256SUMS with ML-DSA-87 and SLH-DSA-SHAKE-256s
+        env:
+          OBYSPHERE_RELEASE_KEYS: ${{ secrets.OBYSPHERE_RELEASE_KEYS }}
+        run: node scripts/sign-release.mjs sign release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 1
+
+  # the only job that writes to the repository: it runs sha256sum and gh, nothing of the repository's
+  # own (it doesn't even check it out), so neither a test nor the signing script can reach its token
+  release:
+    name: Release ${{ github.ref_name }}
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release
+          path: release
+      - name: The tarball is the one the signed SHA256SUMS lists
+        working-directory: release
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -E "^[0-9a-f]{64}  obysphere-$version\.tar\.gz\$" SHA256SUMS | sha256sum -c --strict -
+          for f in SHA256SUMS.ml-dsa-87.sig SHA256SUMS.slh-dsa-shake-256s.sig; do [ -s "$f" ] || { echo "no $f" >&2; exit 1; }; done
+      - name: Create the release
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # a pre-release (0.4.0-rc.1) is marked so: install.sh, obysphere update and the image's
+          # :latest all stay on the last release
+          pre=()
+          case "$version" in *-*) pre=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" "obysphere-$version.tar.gz" SHA256SUMS SHA256SUMS.ml-dsa-87.sig SHA256SUMS.slh-dsa-shake-256s.sig \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag "${pre[@]}"

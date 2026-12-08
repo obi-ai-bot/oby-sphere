@@ -2,10 +2,11 @@
 # Install the obysphere command for this user: no sudo, nothing outside your home folder.
 #
 #   curl -fsSL https://raw.githubusercontent.com/obi-ai-bot/oby-sphere/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/obi-ai-bot/oby-sphere/main/install.sh | sh -s -- --channel main
 #
-# stable (the default): the latest GitHub release, checked against its SHA256SUMS.
-# main: the code on main as it is now, ahead of the latest release. It isn't checksummed.
+# It installs the latest GitHub release, and only a signed one (#275): the release's SHA256SUMS must
+# carry both its signatures, ML-DSA-87 and SLH-DSA-SHAKE-256s, and both must verify under the public
+# keys below (RELEASE_KEYS, the same line as obysphere.mjs's), checked with the node it requires; then
+# the download must match SHA256SUMS. The code on main isn't installed: run it from a git checkout.
 #
 # It puts the app in ~/.local/share/obysphere/<version>/ (OBYSPHERE_APP_HOME), points
 # `current` at it, and adds ~/.local/bin/obysphere (OBYSPHERE_BIN_DIR). It never creates
@@ -23,21 +24,22 @@ APP_HOME="${OBYSPHERE_APP_HOME:-$HOME/.local/share/obysphere}"
 BIN_DIR="${OBYSPHERE_BIN_DIR:-$HOME/.local/bin}"
 RELEASES_API="https://api.github.com/repos/$REPO"
 DOWNLOAD_BASE="https://github.com/$REPO"
-MAIN_TARBALL="https://codeload.github.com/$REPO/tar.gz/refs/heads/main"
+# The release keys' public halves (#275), as obysphere.mjs pins them on its own RELEASE_KEYS line: the
+# Release workflow signs each release's SHA256SUMS with their private halves (scripts/sign-release.mjs)
+RELEASE_KEYS='{"ml-dsa-87":"GSRwwNHBhiRxy5YU5Ufv0doTb3zpItWHnykolx2K7yPZ-anEkDGgNCbyOJlEjJymsFGqBD79mCERWdxbt-72f2d50XglAFmcxp_c-gM3EE4z4j0y1Z2Ku8x-9odAhH0kW30QqnspaC2YEd8vti4hfelYQniiRioz1gQSwjmeuaEIH3aeYsIgNtn0qxqOUnQu75xVFDAi5miFPgBLnC-hGml7lWri-IfTeqJXA458sjwzS2Do0rzvEvbDow-GX09ApkyDK-wj4MjQ_haOD0yZ5uovTbKRTg_XbSYCXSy0cyDFqP3BT3evdWA6FmPOrltCq4uStdSr9wBgO3StYNxxaJtN87KM4u3qqzZY5MYl7jyy0T9I9E0Ki5lHufHiuxlKCVQZGoBD07ij6OJlSTzTvOW1WbpDnn89zdFM9vRH6ZnNyYZh8C7LXe6g6_I9uO9J8XnK1jzdfV_pJPnMvDT0icQsEn3UTWG7Z4mNbTR2mdlJlV_MpbSv7yzpvk4NnMLAZLQ-DrYU-9B0uKjaAGne_pEpTRNF6Lbj0ORN815pciwdLY3qwGx4RtCfMyejckwzi20YVYXVIRwl9rRJjl2pnfWtHowR0lInAxhFe5PcvGrokMhfNA-AN9LziD6iVtl6cCq4jss30klFfnMPUCbcndpTPFqh4P6fw73YpsEy_XMRlyhbHvsGlS8MXVcssE6SwSjI0JyVCRvUE6j7bbfRPZQzVn6_L_Dwpuwttv5VvGngD-wvvMf6WxFAbcpcOV0U0N-RZAIISLc3dFtiXZReix61Hl77rgSnpri_fWLhcMxTAe2jN4vWLaekR7hjwjvUAjuxdZsA2tjbi_dfbIV1yVUF80CCYgqsV2-ewt66Qio7WP80xl94PPTAQYdriajvxjzMogoxZfM--0sZVFeR-w6qcQrLGREIPgrIPfQ4oIv04NtsZVw01W1FhcrtxghF7H_aefKQ4v25c-EsyPFj3lLFloKx2Hmj99hMJxz4FFM8Kn41o-k1h29j6CQ-teHU5BYXpCLmKR-COQLrs_fSWR9Ndah7V6wqSElaBzxNP6eIkNJgHxbRxG2RYrjLdqqd730L0veTIFNKU3awPATxCihY2LhgVsRadzDaor3OLcEqwJk9x_hUgtw1gus0KrQVU9RytMPq0I5sR1xzDRPv6OSlmRt_c1m6t5PE0PcFhUJGiCseRaYjRbcV490qaW1mUiFBtCVWZlBsrJc9DqsN-YwJE1PxvMJIZUQdx_e2AnpMAFnNWsJHqfkrUR3axJvTxi8wOdaNQu45PmnA4VLk72xAbNXqE0My0-g6BYQPxD2_RO9cPWNxDBV5J2CR8wmhgB1nwadbU9Tc64C7Vtd1oU5z0wmI9Q8CEC1UvFpgDHNaovI5t1-pN1HfnGGAKSkI3HN3wp2D4pMfilpObFFCPko4mZ7kF2z5n5JOqc8UYJjGGFPx-eVvM_s3VjBYo2gOBl9LnnS13i58wkrOMH2gKLX7dKbxKhzeJSdbVsnHBk1PyhQD_A1hULi_ds7V9bgWTj7GkT79bFvH8FD7w2coHcEaQGo7z-zPuO94-p31LDXO-66affU1vK8luy9lPnvOYAKpYQBmAc9As3ZbxoLJqe-8Qd9BXkRxp7_MRoEa81sh8CkQJrDvyolHlLbpIaeC-ZxVo0ijJeZ4jCtYfxYqygrm578s0ro4RI8VIxvyqs8lBBWtgNcURIGS6iiVO72zUexs9fX4o3_7h8RggmDu84Jfv78neh3BGQ0xva_rBHgcpMyv9FTe0kXwKDsjWF4io4TvKapu8WJSl7vUnUmqJOmINq_-rYFC1oqJpgOo2CAXA5Pm0dj7i73QBQziuy2_Ig3b21oUyAwHNB0ZiCVmn6q2Bvcuh22zAA6TI6hTlQdcMTkA_5lsGaAUdfCiXPCbPXYCL5A05p9f5UrIzqOAn4cbE2Eu7wohBQJ3pFY6RomOO63NyGZhMBDGksN6FXkiOVGm4zy2nvDJbOlHbw8QIXwAG-ufgOEqdlnmdvGcvIkXBpYfgJpxiLDCNY_pI6S8-n9e98Yx4txZH1KLus07BLS8eI_z1SzA649fRHh8KMop8WRyp44P-5nIQ-rFLGBHyVaNeWbMhh3eety-5mjpkokTrTqTl47DYOE9yNCT9QcjAWNChXysrNBT0pPwkTTsX6fq_GxYosPRIl0YtN_UPWjs3sQgMs8Ru3c0LEhJBtrO9Ukd_8cz0vdLwOxOmHyA7pibUx1KI_a7V1jVPf1XSrzzUF1m2igMFGcIijkplY5h2DFYUpE9v4TA2RHb00ITNJpW9xcXX-7Ez2TLKoPeusPOi7hBqSFRhcEocjDUx0f4M0qomUu4gsGVUF_qs6VSJ1ZORnxvN6y4aPfn3LelumXxxCjE82vxusbq0GuB8IvWphr4_Ytu1UJSQkxlrb87f3_X0c3greqRq4xLbgoFogjGVAJ6SWg0ib25h8SlqqN99uQRYw7wuNWEeyEV8T7t4ydifh3WtudjnCgV6cLuVnestorOf0_6TFaI9FFLYmMecHXXt-uh3vh4bLWmzjDT1C_stJoO89Jmgyp5yRqlbqxv8qhlJGeAW2RefXO_YQEgOTnp5RfYe5tDw8trnsMrxvGmDEQ_3L_s0gzO0d_JHR0QHxre23VdeNoE80wCJbM6mkWFKU57pPxqUs7JYEh_W5WdYKkX51APGr_djr9QaiEr9VaALsSMqnSepCeZHV_xqIOF9sxIEEueoC-PggU1_K-9alxvsbTNORUGqIdYG9L3u-h_k6vzFvdFr8YWhmscFbnS3Tw3ZmwXaZllhnB0GUYx8aXk0SfAkZBEmtTJ_HRh_eKdXjPrXiw3c-9wTuRJ81jjlABdc-9AZmqluKDkw08f-0Rp-Hn-E8pQb3Gq7t0BmP1qXdRtzUWhNuIxP2N7e7O4nWux-a0cTGG9JBVNCpitkeDJrK8erAm7Wn8MwOExJh8oiDibJogYzL1X6SP3IYGAV95vsFxtZZmJNZegzl6p5WfOnNPba46eriJ5WftdCgaD_FjTnXyAj6ISnZnCl6CXKKssAfgflIk54utBQDdrY3tqXunCAyAcu3NzpQXPBvJJGVjtkuNx5dPIQYDZu94Eqf2thCWwxF1AHriyKMbSEhNEZmtfUvBH3jjrS_CIr7-N2b__WrYuFvETpE8YnEerjwRTrCLFJWlviDUn_0x5i3vlgBKVMVQVvia1-uNl-eiuvKMKour9HnCNMqDScpuKmtt6C2SgPVXcTFOa18m44o9y9bFay5noznq1_0r8vPvCYxcTdggvtA0nsoYFHQ56mJrD5pDhmLemfPIrBUPIdzCfHOsZ674Oz8Nsi9E3zDWIG9eBD_nMCJXKAIC0SkMYFpWPyaZvljanIuNp5ppYxoavIOE0i6nBpsQkcP1uLVZ3aWYBZ63qepNZ4LWaCQdkkcvjyIWL8b8iPITp","slh-dsa-shake-256s":"YcL04Iv0gdEaXuN9nzS3xMq45dzp4f_W7UmvwdREKh7YtugEgQMtqiY1-kd2L0dXlzRd3NmNKmnrGQkFUm1mtA"}'
 
 # The code comes from GitHub over https. For tests only, with OBYSPHERE_TEST=1,
 # OBYSPHERE_RELEASES_API and OBYSPHERE_DOWNLOAD_BASE send it to a server on this machine (plain
-# http), both of them, and nowhere else; without it they're refused, wherever they were set.
+# http), both of them, and nowhere else; without it they're refused, wherever they were set. Only then,
+# OBYSPHERE_TEST_RELEASE_KEYS takes the place of RELEASE_KEYS (a release from GitHub never meets it).
 if [ -n "${OBYSPHERE_RELEASES_API:-}${OBYSPHERE_DOWNLOAD_BASE:-}" ]; then
   case "${OBYSPHERE_TEST:-}" in
     1|true|yes|on) ;;
     *) fail "OBYSPHERE_RELEASES_API and OBYSPHERE_DOWNLOAD_BASE are for tests only (with OBYSPHERE_TEST=1, and a server on this machine), so nothing was installed. Unset them, and the app comes from GitHub." ;;
   esac
   RELEASES_API="${OBYSPHERE_RELEASES_API:-$RELEASES_API}"
-  if [ -n "${OBYSPHERE_DOWNLOAD_BASE:-}" ]; then
-    DOWNLOAD_BASE="$OBYSPHERE_DOWNLOAD_BASE"
-    MAIN_TARBALL="$DOWNLOAD_BASE/archive/refs/heads/main.tar.gz"
-  fi
+  DOWNLOAD_BASE="${OBYSPHERE_DOWNLOAD_BASE:-$DOWNLOAD_BASE}"
+  [ -z "${OBYSPHERE_TEST_RELEASE_KEYS:-}" ] || RELEASE_KEYS="$OBYSPHERE_TEST_RELEASE_KEYS"
   # http://127.0.0.1:<port> or http://localhost:<port>, then a plain path: nothing curl would read as
   # a user name before another host (http://localhost:x@elsewhere), nor a query or a fragment
   for u in "$RELEASES_API" "$DOWNLOAD_BASE"; do
@@ -54,21 +56,17 @@ else
   testing=0
 fi
 
-channel=stable
 while [ $# -gt 0 ]; do
   case "$1" in
-    --channel) [ $# -ge 2 ] || fail "--channel needs stable or main"; channel="$2"; shift 2 ;;
-    --channel=*) channel="${1#--channel=}"; shift ;;
     -h|--help)
-      say "install.sh [--channel stable|main]: installs the obysphere command for this user."
-      say "  stable (the default): the latest release, checked against its SHA256SUMS."
-      say "  main: the code on main as it is now (not checksummed)."
+      say "install.sh: installs the obysphere command for this user, from the latest signed release:"
+      say "  its SHA256SUMS signed with ML-DSA-87 and SLH-DSA-SHAKE-256s (both checked), the download checked against it."
       say "  OBYSPHERE_APP_HOME (default ~/.local/share/obysphere) and OBYSPHERE_BIN_DIR (default ~/.local/bin) move them."
       exit 0 ;;
-    *) fail "unknown option: $1 (try --channel main)" ;;
+    --channel|--channel=*) fail "install.sh has no --channel any more: it installs signed releases only. To run the code on main, use a git checkout of the repository." ;;
+    *) fail "unknown option: $1 (install.sh takes none but --help)" ;;
   esac
 done
-case "$channel" in stable|main) ;; *) fail "--channel is stable or main" ;; esac
 
 # ---- programs from PATH's full folders only, as obysphere and rep.mjs run them: never one in the
 # folder this runs in, or found through an empty, `.` or other relative entry (node_modules/.bin)
@@ -126,7 +124,7 @@ from_github() {
     return 0
   fi
   case "$1" in
-    https://github.com/*|https://api.github.com/*|https://codeload.github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*|https://github-releases.githubusercontent.com/*) return 0 ;;
+    https://github.com/*|https://api.github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*|https://github-releases.githubusercontent.com/*) return 0 ;;
   esac
   return 1
 }
@@ -165,31 +163,49 @@ stage=""
 trap 'rm -rf "$tmp" ${stage:+"$stage"}' EXIT
 trap 'exit 1' INT TERM
 
-# ---- download (and check)
-if [ "$channel" = stable ]; then
-  fetch "$RELEASES_API/releases/latest" "$tmp/release.json" 2>/dev/null || fail "there's no release yet (or GitHub didn't answer).
-  For the newest code on main:  curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh -s -- --channel main"
-  tag="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/release.json" | head -n 1)"
-  version="${tag#v}"
-  case "$version" in
-    ''|*[!0-9A-Za-z.+-]*) fail "the latest release's tag isn't a version: '$tag'" ;;
-  esac
-  file="obysphere-$version.tar.gz"
-  say "Downloading the Obysphere $version…"
-  fetch "$DOWNLOAD_BASE/releases/download/$tag/$file" "$tmp/$file" || fail "couldn't download $file"
-  fetch "$DOWNLOAD_BASE/releases/download/$tag/SHA256SUMS" "$tmp/SHA256SUMS" || fail "couldn't download the release's SHA256SUMS"
-  want="$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1; exit }' "$tmp/SHA256SUMS")"
-  [ -n "$want" ] || fail "the release's SHA256SUMS has no line for $file, so it can't be checked. Nothing was installed."
-  got="$(sha256 "$tmp/$file")"
-  [ "$got" = "$want" ] || fail "$file doesn't match the release's SHA256SUMS (expected $want, got $got). Nothing was installed."
-  say "✓ it matches the release's SHA256SUMS"
-  tarball="$tmp/$file"
-else
-  say "Downloading the code on main…"
-  say "  (main isn't checksummed: you get the code on main as it is now, from GitHub)"
-  fetch "$MAIN_TARBALL" "$tmp/main.tar.gz" || fail "couldn't download the code on main"
-  tarball="$tmp/main.tar.gz"
+# ---- download (and check): the signatures first, then the download against the signed SHA256SUMS
+# Both signatures over SHA256SUMS, checked by node under RELEASE_KEYS: it prints nothing when both
+# verify, else the name of the first that doesn't (missing, the wrong size, or not by that key).
+# The same check as obysphere.mjs's releaseUnverified (test/release-signing.test.mjs runs both)
+verify_js='
+const fs = require("fs"), crypto = require("crypto");
+const dir = process.argv[1];
+let keys = null;
+try { keys = JSON.parse(process.env.OBYSPHERE_PINNED_RELEASE_KEYS); } catch {}
+const sums = fs.readFileSync(dir + "/SHA256SUMS");
+for (const [alg, name, pub, size] of [["ml-dsa-87", "ML-DSA-87", 2592, 4627], ["slh-dsa-shake-256s", "SLH-DSA-SHAKE-256s", 64, 29792]]) {
+  let ok = false;
+  try {
+    const key = Buffer.from(typeof keys[alg] === "string" ? keys[alg] : "", "base64url");
+    const sig = fs.readFileSync(dir + "/SHA256SUMS." + alg + ".sig");
+    ok = key.length === pub && sig.length === size && crypto.verify(null, sums, { key: crypto.createPublicKey({ key, format: "raw-public", asymmetricKeyType: alg }), context: Buffer.from("obysphere/release/v1") }, sig);
+  } catch {}
+  if (!ok) { process.stdout.write(name); process.exit(1); }
+}
+'
+fetch "$RELEASES_API/releases/latest" "$tmp/release.json" 2>/dev/null || fail "there's no release yet (or GitHub didn't answer): install.sh installs signed releases only."
+tag="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/release.json" | head -n 1)"
+version="${tag#v}"
+case "$version" in
+  ''|*[!0-9A-Za-z.+-]*) fail "the latest release's tag isn't a version: '$tag'" ;;
+esac
+file="obysphere-$version.tar.gz"
+say "Downloading the Obysphere $version…"
+for f in SHA256SUMS SHA256SUMS.ml-dsa-87.sig SHA256SUMS.slh-dsa-shake-256s.sig; do
+  fetch "$DOWNLOAD_BASE/releases/download/$tag/$f" "$tmp/$f" || fail "couldn't download the release's $f, so it can't be checked: install.sh installs signed releases only. Nothing was installed."
+done
+if ! bad="$(OBYSPHERE_PINNED_RELEASE_KEYS="$RELEASE_KEYS" node -e "$verify_js" -- "$tmp")"; then
+  [ -n "$bad" ] || bad="ML-DSA-87 or SLH-DSA-SHAKE-256s"
+  fail "the release's SHA256SUMS isn't signed by the Obysphere's release keys (its $bad signature doesn't verify), so it isn't installed. Nothing was installed."
 fi
+say "✓ its SHA256SUMS is signed by the Obysphere's release keys (ML-DSA-87 and SLH-DSA-SHAKE-256s)"
+want="$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1; exit }' "$tmp/SHA256SUMS")"
+[ -n "$want" ] || fail "the release's signed SHA256SUMS has no line for $file, so it can't be checked. Nothing was installed."
+fetch "$DOWNLOAD_BASE/releases/download/$tag/$file" "$tmp/$file" || fail "couldn't download $file"
+got="$(sha256 "$tmp/$file")"
+[ "$got" = "$want" ] || fail "$file doesn't match the release's SHA256SUMS (expected $want, got $got). Nothing was installed."
+say "✓ it matches the release's SHA256SUMS"
+tarball="$tmp/$file"
 
 # ---- unpack into the app home, next to the versions already there
 mkdir -p "$APP_HOME"
@@ -208,11 +224,7 @@ for f in obysphere.mjs rep.mjs server.mjs package.json public/index.html; do
   [ -f "$top/$f" ] || fail "the download has no $f"
 done
 pkg_version="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$top/package.json" | head -n 1)"
-if [ "$channel" = stable ]; then
-  [ "$pkg_version" = "$version" ] || fail "the release is $version, but its package.json says '$pkg_version'"
-else
-  version="$pkg_version+main.$(sha256 "$tarball" | cut -c 1-8)"
-fi
+[ "$pkg_version" = "$version" ] || fail "the release is $version, but its package.json says '$pkg_version'"
 # a folder name: digits first, then letters, digits, . + and - only (never a / or ..)
 case "$version" in
   *[!0-9A-Za-z.+-]*|*..*) fail "its package.json has no usable version: '$pkg_version'" ;;
@@ -227,6 +239,11 @@ else
   mv "$top" "$APP_HOME/$version"
 fi
 chmod 755 "$APP_HOME/$version/obysphere.mjs" 2>/dev/null || true
+# what it was checked against, beside it: SHA256SUMS and both signatures (obysphere update --rollback
+# checks them again before it goes back to this version)
+rm -rf "${APP_HOME:?}/signed/$version"
+mkdir -p "$APP_HOME/signed/$version"
+mv -f "$tmp/SHA256SUMS" "$tmp/SHA256SUMS.ml-dsa-87.sig" "$tmp/SHA256SUMS.slh-dsa-shake-256s.sig" "$APP_HOME/signed/$version/"
 
 # current -> this version; what it pointed at before stays as previous (obysphere update --rollback)
 before="$(readlink "$APP_HOME/current" 2>/dev/null || true)"
@@ -236,7 +253,7 @@ if [ "$before" != "$version" ]; then
   if [ -n "$before" ] && [ -d "$APP_HOME/$before" ]; then ln -sfn "$before" "$APP_HOME/previous"; fi
 fi
 umask 077
-printf '{\n  "channel": "%s",\n  "version": "%s"\n}\n' "$channel" "$version" > "$APP_HOME/install.json"
+printf '{\n  "channel": "stable",\n  "version": "%s"\n}\n' "$version" > "$APP_HOME/install.json"
 umask 022
 
 # ---- the obysphere command: ours is a plain file with the mark on its second line (never a

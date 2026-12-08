@@ -440,15 +440,18 @@ describe('the release workflow publishes the image', () => {
   const at = (pred) => steps.findIndex(pred);
   const act = (u) => String(u || '').split('@')[0];
 
-  test('only on a v* tag, after the tests and the release, with packages: write for that job alone', () => {
+  test('only on a v* tag, after the tests and the release keys\' check, before the signing and the release, with packages: write for that job alone', () => {
     assert.deepEqual(wf.on, { push: { tags: ['v*'] } }, 'never on a pull request or a push to a branch');
     assert.deepEqual(wf.permissions, { contents: 'read' }, 'a job reads, unless it says otherwise');
     assert.equal(wf.jobs.test.permissions, undefined, 'the tests can only read');
     assert.deepEqual(wf.jobs.release.permissions, { contents: 'write' }, 'only the release job writes the release');
-    assert.equal(wf.jobs.release.needs, 'test', 'the release, after the tests');
+    // tests, the release keys (#275), the image, SHA256SUMS signed with its digest, the release
+    assert.equal(wf.jobs.keys.needs, 'test', 'the release keys are checked after the tests');
+    assert.equal(wf.jobs.sign.needs, 'image', 'signed after the image is pushed: its digest is in SHA256SUMS');
+    assert.equal(wf.jobs.release.needs, 'sign', 'the release, after it is signed');
     assert.equal(read('.github/workflows/release.yml').match(/packages: write/g).length, 1, 'no other job writes packages');
     assert.deepEqual(job.permissions, { contents: 'read', packages: 'write' });
-    assert.equal(job.needs, 'release', 'after the tests and the release');
+    assert.equal(job.needs, 'keys', 'after the tests and the release keys\' check, so a release that could not be signed pushes no image');
     assert.match(wf.jobs.test.steps.map((s) => s.run || '').join('\n'), /npm test/);
     const releaseRuns = wf.jobs.release.steps.map((s) => s.run || '').join('\n');
     assert.doesNotMatch(releaseRuns, /npm|docker/);
@@ -517,7 +520,7 @@ describe('the release workflow publishes the image', () => {
       return fs.readFileSync(args, 'utf8').trim().split('\n');
     };
     const rel = runCreate('v0.4.0');
-    assert.deepEqual(rel.slice(0, 5), ['release', 'create', 'v0.4.0', 'obysphere-0.4.0.tar.gz', 'SHA256SUMS']);
+    assert.deepEqual(rel.slice(0, 7), ['release', 'create', 'v0.4.0', 'obysphere-0.4.0.tar.gz', 'SHA256SUMS', 'SHA256SUMS.ml-dsa-87.sig', 'SHA256SUMS.slh-dsa-shake-256s.sig']);
     assert.ok(!rel.includes('--prerelease'), 'a release is the latest');
     assert.ok(runCreate('v0.4.0-rc.1').includes('--prerelease'), 'a pre-release is marked so: GitHub\'s latest, which they ask for, stays on the last release');
   });

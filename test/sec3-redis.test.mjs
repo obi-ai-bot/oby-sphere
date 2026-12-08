@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { relay, call, members, listen, sleep, until, tempDir, KEY, ADMIN } from './relay-hardening-helpers.mjs';
 import { startFakeUpstash } from './fake-upstash.mjs';
-import { startFakeGitHub, buildApp, release } from './fake-cli.mjs';
+import { startFakeGitHub, buildApp, release, TEST_RELEASE_ENV } from './fake-cli.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = fs.realpathSync(path.join(HERE, '..'));
@@ -511,6 +511,7 @@ test('a Sphere run with `obysphere server start` keeps its members across `obysp
     OBYSPHERE_NOTIFY_LOG: path.join(home, 'notify.log'),
     OBYSPHERE_RELEASES_API: gh.api,
     OBYSPHERE_DOWNLOAD_BASE: gh.download,
+    ...TEST_RELEASE_ENV,
   };
   const installed = path.join(home, 'app', 'current', 'obysphere.mjs');
   const obysphere = (args) => runCli(['--preserve-symlinks-main', installed, ...args], env); // as ~/.local/bin/obysphere runs it
@@ -565,6 +566,7 @@ test('a Sphere an older `obysphere server start` kept in a version folder outliv
     OBYSPHERE_NOTIFY_LOG: path.join(home, 'notify.log'),
     OBYSPHERE_RELEASES_API: gh.api,
     OBYSPHERE_DOWNLOAD_BASE: gh.download,
+    ...TEST_RELEASE_ENV,
   };
   const installed = path.join(app, 'current', 'obysphere.mjs');
   const obysphere = (args) => runCli(['--preserve-symlinks-main', installed, ...args], env);

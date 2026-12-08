@@ -8,10 +8,11 @@
 // Every other command (join, ask, settings, mcp, admin, notify, github, ...) goes to
 // rep.mjs beside this file as it is: `obysphere join …` runs `node rep.mjs join …`.
 //
-// The app comes from GitHub only: a release, checked against its SHA256SUMS, or the
-// tarball of main. Never from a Sphere. No key is printed, put on a command line or
-// in a URL: a new Sphere's keys stay in a file only you can read, and reach the
-// Vercel CLI on stdin.
+// The app comes from GitHub only, and only as a signed release: its SHA256SUMS signed with
+// ML-DSA-87 and SLH-DSA-SHAKE-256s under the keys pinned below (RELEASE_KEYS), and the download
+// checked against it. Never from a Sphere, and never main (run main from a git checkout). No key is
+// printed, put on a command line or in a URL: a new Sphere's keys stay in a file only you can read,
+// and reach the Vercel CLI on stdin.
 //
 // Zero dependencies. Node 24.22 or later, or 26.10 or later.
 
@@ -21,7 +22,7 @@ import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
 import tls from 'node:tls';
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 // Windows looks for a program in the folder you're in before PATH, unless this says not to. Every
@@ -44,13 +45,12 @@ const BIN_DIR = path.resolve(process.env.OBYSPHERE_BIN_DIR || path.join(os.homed
 const TEST = /^(1|true|yes|on)$/i.test(process.env.OBYSPHERE_TEST || '');
 const RELEASES_API = trimSlash(process.env.OBYSPHERE_RELEASES_API || `https://api.github.com/repos/${REPO}`);
 const DOWNLOAD_BASE = trimSlash(process.env.OBYSPHERE_DOWNLOAD_BASE || `https://github.com/${REPO}`);
-const MAIN_TARBALL = process.env.OBYSPHERE_DOWNLOAD_BASE ? `${DOWNLOAD_BASE}/archive/refs/heads/main.tar.gz` : `https://codeload.github.com/${REPO}/tar.gz/refs/heads/main`;
 const TEST_SERVER = !!(process.env.OBYSPHERE_RELEASES_API || process.env.OBYSPHERE_DOWNLOAD_BASE);
 const NOT_FOR_YOU = TEST_SERVER && !TEST
   ? 'OBYSPHERE_RELEASES_API and OBYSPHERE_DOWNLOAD_BASE are for tests only (with OBYSPHERE_TEST=1, and a server on this machine), so nothing was downloaded. Unset them, and the app comes from GitHub.'
   : null;
 // where the app may come from: GitHub, over https (tests: this machine too)
-const GITHUB_HOSTS = new Set(['github.com', 'api.github.com', 'codeload.github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'github-releases.githubusercontent.com']);
+const GITHUB_HOSTS = new Set(['github.com', 'api.github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'github-releases.githubusercontent.com']);
 // for tests only: OBYSPHERE_SERVICE_PLATFORM (darwin, linux or win32) says which system's service
 // to write, whatever this one is; OBYSPHERE_SERVICE_DRYRUN writes down the launchctl, systemctl,
 // schtasks and open commands instead of running them
@@ -161,7 +161,8 @@ Admins
                                    check it on this machine, with the admin key (never sent anywhere)
 
 Keep it up to date
-  obysphere update [--check] [--channel stable|main] [--rollback] [--allow-downgrade]
+  obysphere update [--check] [--rollback] [--allow-downgrade]
+                                   signed releases only: both signatures on SHA256SUMS checked
   obysphere version | doctor
 
 Run a Sphere
@@ -952,8 +953,8 @@ function menuOf(all, { update = null, now = new Date() } = {}) {
     items.push({ kind: 'line', title: 'No profile here yet: obysphere join', dot: 'off' });
   }
   items.push({ kind: 'separator' });
-  // the release it names, whichever channel you installed from (main isn't checksummed)
-  if (update) items.push({ kind: 'run', title: `Update to ${update}`, args: ['update', '--channel', 'stable'], busy: `Updating to ${update}…` });
+  // the release it names: a signed release, the only kind obysphere update installs
+  if (update) items.push({ kind: 'run', title: `Update to ${update}`, args: ['update'], busy: `Updating to ${update}…` });
   items.push({ kind: 'run', title: 'Hide this icon', args: ['menubar', 'off'], confirm: { title: 'Hide the Obysphere icon?', text: 'Your Oby keeps running. obysphere menubar on brings the icon back.', button: 'Hide' } });
   const state = states.includes('away') ? 'away' : states.includes('on') ? 'on' : 'off';
   const say = rows.length > 1 ? `${states.filter((s) => s !== 'off').length} of ${rows.length} Obys running` : items.find((i) => i.kind === 'line').title;
@@ -1503,9 +1504,9 @@ async function status() {
 
 function version() {
   const cur = linkName(path.join(APP_HOME, 'current'));
-  const channel = readJson(path.join(APP_HOME, 'install.json'), {}).channel === 'main' ? 'main' : 'stable';
+  const main = installedFromMain();
   say(`obysphere ${VERSION}`);
-  say(dim(`  app       ${APP_DIR}${runsInstalled() ? ` (installed, ${channel} channel${cur ? `, current: ${cur}` : ''})` : ' (not the installed app)'}`));
+  say(dim(`  app       ${APP_DIR}${runsInstalled() ? ` (installed${main ? ` from ${fromWords(main)}, not a signed release` : ''}${cur ? `, current: ${cur}` : ''})` : ' (not the installed app)'}`));
   say(dim(`  node      ${process.versions.node}`));
   say(dim(`  profiles  ${HOME}`));
 }
@@ -1527,6 +1528,8 @@ async function doctor() {
   const cur = linkName(path.join(APP_HOME, 'current'));
   if (cur && fs.existsSync(path.join(APP_HOME, cur, 'rep.mjs'))) {
     ok(`installed: ${cur}`, path.join(APP_HOME, 'current'));
+    const main = installedFromMain();
+    if (main) no(`installed from ${fromWords(main)}, not a signed release: obysphere update installs signed releases only`, `To move to the latest one, install it again: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh`);
     const shim = path.join(BIN_DIR, 'obysphere');
     if (!fs.existsSync(shim)) note(`no obysphere command in ${BIN_DIR}`, `obysphere update puts it back, or run: node ${path.join(APP_HOME, 'current', 'obysphere.mjs')}`);
     else if (!which('obysphere')) note(`${BIN_DIR} isn't on your PATH`, `Add it: echo 'export PATH="${BIN_DIR}:$PATH"' >> ~/.zshrc (or ~/.bashrc), then open a new terminal.`);
@@ -1634,11 +1637,14 @@ async function get(u, { timeoutMs = 60e3, accept } = {}) {
 }
 // read as it comes, and stopped at 64 MB (the app is far smaller): never held whole first
 const DOWNLOAD_MAX = 64 * 1024 * 1024;
-async function download(u) {
+async function download(u, max = DOWNLOAD_MAX) {
   const r = await get(u);
-  if (!r.ok) throw new Error(`${u} answered ${r.status}`);
+  if (!r.ok) {
+    await r.body?.cancel().catch(() => {});
+    throw Object.assign(new Error(`${u} answered ${r.status}`), { status: r.status });
+  }
   const big = () => new Error(`${u} is larger than expected`);
-  if (Number(r.headers.get('content-length')) > DOWNLOAD_MAX) {
+  if (Number(r.headers.get('content-length')) > max) {
     await r.body?.cancel().catch(() => {});
     throw big();
   }
@@ -1646,15 +1652,113 @@ async function download(u) {
   let size = 0;
   for await (const part of r.body || []) {
     size += part.length;
-    if (size > DOWNLOAD_MAX) throw big(); // leaving the loop cancels the rest
+    if (size > max) throw big(); // leaving the loop cancels the rest
     parts.push(part);
   }
   return Buffer.concat(parts);
 }
+
+// ---- signed releases (#275)
+// Every release's SHA256SUMS carries two detached signatures over its exact bytes, ML-DSA-87 (FIPS 204)
+// and SLH-DSA-SHAKE-256s (FIPS 205), both under the context "obysphere/release/v1": the Release workflow
+// makes them (scripts/sign-release.mjs) with keys kept in a GitHub Actions secret. An update, a
+// downgrade and a rollback take a release only when BOTH verify under the public keys below and its
+// SHA256SUMS lists the tarball. install.sh pins the same line (test/release-signing.test.mjs checks they
+// agree), and the Release workflow refuses to sign with keys other than these, or while these are the
+// test keys of test/fixtures/release-test-keys.mjs.
+const RELEASE_KEYS = '{"ml-dsa-87":"GSRwwNHBhiRxy5YU5Ufv0doTb3zpItWHnykolx2K7yPZ-anEkDGgNCbyOJlEjJymsFGqBD79mCERWdxbt-72f2d50XglAFmcxp_c-gM3EE4z4j0y1Z2Ku8x-9odAhH0kW30QqnspaC2YEd8vti4hfelYQniiRioz1gQSwjmeuaEIH3aeYsIgNtn0qxqOUnQu75xVFDAi5miFPgBLnC-hGml7lWri-IfTeqJXA458sjwzS2Do0rzvEvbDow-GX09ApkyDK-wj4MjQ_haOD0yZ5uovTbKRTg_XbSYCXSy0cyDFqP3BT3evdWA6FmPOrltCq4uStdSr9wBgO3StYNxxaJtN87KM4u3qqzZY5MYl7jyy0T9I9E0Ki5lHufHiuxlKCVQZGoBD07ij6OJlSTzTvOW1WbpDnn89zdFM9vRH6ZnNyYZh8C7LXe6g6_I9uO9J8XnK1jzdfV_pJPnMvDT0icQsEn3UTWG7Z4mNbTR2mdlJlV_MpbSv7yzpvk4NnMLAZLQ-DrYU-9B0uKjaAGne_pEpTRNF6Lbj0ORN815pciwdLY3qwGx4RtCfMyejckwzi20YVYXVIRwl9rRJjl2pnfWtHowR0lInAxhFe5PcvGrokMhfNA-AN9LziD6iVtl6cCq4jss30klFfnMPUCbcndpTPFqh4P6fw73YpsEy_XMRlyhbHvsGlS8MXVcssE6SwSjI0JyVCRvUE6j7bbfRPZQzVn6_L_Dwpuwttv5VvGngD-wvvMf6WxFAbcpcOV0U0N-RZAIISLc3dFtiXZReix61Hl77rgSnpri_fWLhcMxTAe2jN4vWLaekR7hjwjvUAjuxdZsA2tjbi_dfbIV1yVUF80CCYgqsV2-ewt66Qio7WP80xl94PPTAQYdriajvxjzMogoxZfM--0sZVFeR-w6qcQrLGREIPgrIPfQ4oIv04NtsZVw01W1FhcrtxghF7H_aefKQ4v25c-EsyPFj3lLFloKx2Hmj99hMJxz4FFM8Kn41o-k1h29j6CQ-teHU5BYXpCLmKR-COQLrs_fSWR9Ndah7V6wqSElaBzxNP6eIkNJgHxbRxG2RYrjLdqqd730L0veTIFNKU3awPATxCihY2LhgVsRadzDaor3OLcEqwJk9x_hUgtw1gus0KrQVU9RytMPq0I5sR1xzDRPv6OSlmRt_c1m6t5PE0PcFhUJGiCseRaYjRbcV490qaW1mUiFBtCVWZlBsrJc9DqsN-YwJE1PxvMJIZUQdx_e2AnpMAFnNWsJHqfkrUR3axJvTxi8wOdaNQu45PmnA4VLk72xAbNXqE0My0-g6BYQPxD2_RO9cPWNxDBV5J2CR8wmhgB1nwadbU9Tc64C7Vtd1oU5z0wmI9Q8CEC1UvFpgDHNaovI5t1-pN1HfnGGAKSkI3HN3wp2D4pMfilpObFFCPko4mZ7kF2z5n5JOqc8UYJjGGFPx-eVvM_s3VjBYo2gOBl9LnnS13i58wkrOMH2gKLX7dKbxKhzeJSdbVsnHBk1PyhQD_A1hULi_ds7V9bgWTj7GkT79bFvH8FD7w2coHcEaQGo7z-zPuO94-p31LDXO-66affU1vK8luy9lPnvOYAKpYQBmAc9As3ZbxoLJqe-8Qd9BXkRxp7_MRoEa81sh8CkQJrDvyolHlLbpIaeC-ZxVo0ijJeZ4jCtYfxYqygrm578s0ro4RI8VIxvyqs8lBBWtgNcURIGS6iiVO72zUexs9fX4o3_7h8RggmDu84Jfv78neh3BGQ0xva_rBHgcpMyv9FTe0kXwKDsjWF4io4TvKapu8WJSl7vUnUmqJOmINq_-rYFC1oqJpgOo2CAXA5Pm0dj7i73QBQziuy2_Ig3b21oUyAwHNB0ZiCVmn6q2Bvcuh22zAA6TI6hTlQdcMTkA_5lsGaAUdfCiXPCbPXYCL5A05p9f5UrIzqOAn4cbE2Eu7wohBQJ3pFY6RomOO63NyGZhMBDGksN6FXkiOVGm4zy2nvDJbOlHbw8QIXwAG-ufgOEqdlnmdvGcvIkXBpYfgJpxiLDCNY_pI6S8-n9e98Yx4txZH1KLus07BLS8eI_z1SzA649fRHh8KMop8WRyp44P-5nIQ-rFLGBHyVaNeWbMhh3eety-5mjpkokTrTqTl47DYOE9yNCT9QcjAWNChXysrNBT0pPwkTTsX6fq_GxYosPRIl0YtN_UPWjs3sQgMs8Ru3c0LEhJBtrO9Ukd_8cz0vdLwOxOmHyA7pibUx1KI_a7V1jVPf1XSrzzUF1m2igMFGcIijkplY5h2DFYUpE9v4TA2RHb00ITNJpW9xcXX-7Ez2TLKoPeusPOi7hBqSFRhcEocjDUx0f4M0qomUu4gsGVUF_qs6VSJ1ZORnxvN6y4aPfn3LelumXxxCjE82vxusbq0GuB8IvWphr4_Ytu1UJSQkxlrb87f3_X0c3greqRq4xLbgoFogjGVAJ6SWg0ib25h8SlqqN99uQRYw7wuNWEeyEV8T7t4ydifh3WtudjnCgV6cLuVnestorOf0_6TFaI9FFLYmMecHXXt-uh3vh4bLWmzjDT1C_stJoO89Jmgyp5yRqlbqxv8qhlJGeAW2RefXO_YQEgOTnp5RfYe5tDw8trnsMrxvGmDEQ_3L_s0gzO0d_JHR0QHxre23VdeNoE80wCJbM6mkWFKU57pPxqUs7JYEh_W5WdYKkX51APGr_djr9QaiEr9VaALsSMqnSepCeZHV_xqIOF9sxIEEueoC-PggU1_K-9alxvsbTNORUGqIdYG9L3u-h_k6vzFvdFr8YWhmscFbnS3Tw3ZmwXaZllhnB0GUYx8aXk0SfAkZBEmtTJ_HRh_eKdXjPrXiw3c-9wTuRJ81jjlABdc-9AZmqluKDkw08f-0Rp-Hn-E8pQb3Gq7t0BmP1qXdRtzUWhNuIxP2N7e7O4nWux-a0cTGG9JBVNCpitkeDJrK8erAm7Wn8MwOExJh8oiDibJogYzL1X6SP3IYGAV95vsFxtZZmJNZegzl6p5WfOnNPba46eriJ5WftdCgaD_FjTnXyAj6ISnZnCl6CXKKssAfgflIk54utBQDdrY3tqXunCAyAcu3NzpQXPBvJJGVjtkuNx5dPIQYDZu94Eqf2thCWwxF1AHriyKMbSEhNEZmtfUvBH3jjrS_CIr7-N2b__WrYuFvETpE8YnEerjwRTrCLFJWlviDUn_0x5i3vlgBKVMVQVvia1-uNl-eiuvKMKour9HnCNMqDScpuKmtt6C2SgPVXcTFOa18m44o9y9bFay5noznq1_0r8vPvCYxcTdggvtA0nsoYFHQ56mJrD5pDhmLemfPIrBUPIdzCfHOsZ674Oz8Nsi9E3zDWIG9eBD_nMCJXKAIC0SkMYFpWPyaZvljanIuNp5ppYxoavIOE0i6nBpsQkcP1uLVZ3aWYBZ63qepNZ4LWaCQdkkcvjyIWL8b8iPITp","slh-dsa-shake-256s":"YcL04Iv0gdEaXuN9nzS3xMq45dzp4f_W7UmvwdREKh7YtugEgQMtqiY1-kd2L0dXlzRd3NmNKmnrGQkFUm1mtA"}';
+const RELEASE_CONTEXT = Buffer.from('obysphere/release/v1', 'ascii');
+const RELEASE_HALVES = [
+  { alg: 'ml-dsa-87', name: 'ML-DSA-87', file: 'SHA256SUMS.ml-dsa-87.sig', pub: 2592, sig: 4627 },
+  { alg: 'slh-dsa-shake-256s', name: 'SLH-DSA-SHAKE-256s', file: 'SHA256SUMS.slh-dsa-shake-256s.sig', pub: 64, sig: 29792 },
+];
+const SUMS_MAX = 64 * 1024; // SHA256SUMS and each signature: a few lines, 29,792 bytes at most
+// the keys a release is checked against: the pinned ones. For tests only, with OBYSPHERE_TEST=1 and the
+// downloads sent to a server on this machine (never GitHub), OBYSPHERE_TEST_RELEASE_KEYS in their place
+function releaseKeys() {
+  const text = TEST && TEST_SERVER && process.env.OBYSPHERE_TEST_RELEASE_KEYS ? process.env.OBYSPHERE_TEST_RELEASE_KEYS : RELEASE_KEYS;
+  let o = null;
+  try {
+    o = JSON.parse(text);
+  } catch {}
+  try {
+    return RELEASE_HALVES.map((h) => {
+      const b = Buffer.from(typeof o?.[h.alg] === 'string' ? o[h.alg] : '', 'base64url');
+      if (b.length !== h.pub) throw new Error('size');
+      return createPublicKey({ key: b, format: 'raw-public', asymmetricKeyType: h.alg });
+    });
+  } catch {
+    throw new Error("This copy's release keys don't parse, so no release can be checked: nothing was changed. Install it again: curl -fsSL https://raw.githubusercontent.com/" + REPO + '/main/install.sh | sh');
+  }
+}
+// null when both signatures over `sums` verify under the release keys, else the name of the first that
+// doesn't (missing, the wrong size, or not a signature of these bytes by that key)
+function releaseUnverified(sums, sigs) {
+  const keys = releaseKeys();
+  for (const [i, h] of RELEASE_HALVES.entries()) {
+    let ok = false;
+    try {
+      ok = Buffer.isBuffer(sigs[i]) && sigs[i].length === h.sig && verify(null, sums, { key: keys[i], context: RELEASE_CONTEXT }, sigs[i]);
+    } catch {}
+    if (!ok) return h.name;
+  }
+  return null;
+}
+// a release's SHA256SUMS and both its signatures, checked: the SHA-256 it lists for `file`, or die
+async function signedSum(at, file) {
+  const fetchOne = (name) =>
+    download(`${at}/${name}`, SUMS_MAX).catch((e) => {
+      if (e.status === 404) die(`The release has no ${name}, so it can't be checked: obysphere update installs signed releases only. Nothing was changed.`);
+      throw e;
+    });
+  const [sums, ...sigs] = await Promise.all(['SHA256SUMS', ...RELEASE_HALVES.map((h) => h.file)].map(fetchOne));
+  const bad = releaseUnverified(sums, sigs);
+  if (bad) die(`The release's SHA256SUMS isn't signed by the Obysphere's release keys (its ${bad} signature doesn't verify), so it isn't installed. Nothing was changed.`);
+  const want = sumFor(sums.toString('utf8'), file);
+  if (!want) die(`The release's signed SHA256SUMS has no line for ${file}, so it can't be checked. Nothing was changed.`);
+  return { want, sums, sigs };
+}
+// beside each version installed from a release, what it was checked against: SHA256SUMS and both its
+// signatures, in <app home>/signed/<version>/. --rollback checks them again before it switches
+const signedDir = (version) => path.join(APP_HOME, 'signed', version);
+function keepSigned(version, sums, sigs) {
+  const dir = signedDir(version);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'SHA256SUMS'), sums, { mode: 0o644 });
+  for (const [i, h] of RELEASE_HALVES.entries()) fs.writeFileSync(path.join(dir, h.file), sigs[i], { mode: 0o644 });
+}
+// null when <version> was installed from a release whose signatures verify now, under this copy's keys,
+// and whose SHA256SUMS lists it; else why not
+function signedRelease(version) {
+  const read = (f) => {
+    try {
+      return fs.readFileSync(path.join(signedDir(version), f));
+    } catch {
+      return null;
+    }
+  };
+  const sums = read('SHA256SUMS');
+  if (!sums) return "wasn't installed from a signed release (a version from before releases were signed, or from main)";
+  const bad = releaseUnverified(sums, RELEASE_HALVES.map((h) => read(h.file)));
+  if (bad) return `was installed from a release whose ${bad} signature doesn't verify under this version's release keys`;
+  if (!sumFor(sums.toString('utf8'), `obysphere-${version}.tar.gz`)) return "isn't listed in the signed SHA256SUMS kept beside it";
+  return null;
+}
+// install.json's channel: anything but "stable" (main, before #275) was installed from code that isn't a
+// signed release, and obysphere update doesn't take it from there
+function installedFromMain() {
+  const channel = readJson(path.join(APP_HOME, 'install.json'), {}).channel;
+  return channel !== undefined && channel !== 'stable' ? String(channel) : null;
+}
+const fromWords = (channel) => (channel === 'main' ? 'main' : `the channel ${JSON.stringify(clean(channel, 20))}`);
+const FROM_MAIN = (channel) =>
+  `This copy was installed from ${fromWords(channel)}, which isn't a signed release, and obysphere update installs signed releases only (main is no longer an update channel: run main from a git checkout). Nothing was changed. To move to the latest signed release, install it again (your profiles stay as they are):\n  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh`;
+
 async function latestRelease() {
   const r = await get(`${RELEASES_API}/releases/latest`, { timeoutMs: 10e3, accept: 'application/vnd.github+json' });
   if (r.status === 404) {
-    const e = new Error(`There's no release yet. For the newest code on main: obysphere update --channel main`);
+    const e = new Error(`There's no release yet: obysphere update installs signed releases only.`);
     e.noRelease = true;
     throw e;
   }
@@ -1694,7 +1798,7 @@ function link(version, at) {
 }
 
 // the download, unpacked with the system's tar into <app home>/<version>/
-function unpack(bytes, { expect = null, main = null } = {}) {
+function unpack(bytes, { expect }) {
   fs.mkdirSync(APP_HOME, { recursive: true, mode: 0o755 });
   const stage = fs.mkdtempSync(path.join(APP_HOME, '.unpack-'));
   try {
@@ -1711,10 +1815,9 @@ function unpack(bytes, { expect = null, main = null } = {}) {
     const top = path.join(x, tops[0].name);
     for (const f of ['obysphere.mjs', 'rep.mjs', 'server.mjs', 'package.json', path.join('public', 'index.html')])
       if (!fs.existsSync(path.join(top, f))) throw new Error(`the download has no ${f}`);
-    const v = String(readJson(path.join(top, 'package.json'), {}).version || '');
-    if (expect && v !== expect) throw new Error(`the release is ${expect}, but its package.json says ${JSON.stringify(clean(v, 40))}`);
-    const version = main ? `${v}+main.${main}` : v;
-    if (!VER.test(version)) throw new Error(`its package.json has no usable version: ${JSON.stringify(clean(v, 40))}`);
+    const version = String(readJson(path.join(top, 'package.json'), {}).version || '');
+    if (version !== expect) throw new Error(`the release is ${expect}, but its package.json says ${JSON.stringify(clean(version, 40))}`);
+    if (!VER.test(version)) throw new Error(`its package.json has no usable version: ${JSON.stringify(clean(version, 40))}`);
     const dest = path.join(APP_HOME, version);
     if (!fs.existsSync(path.join(dest, 'rep.mjs'))) {
       fs.rmSync(dest, { recursive: true, force: true });
@@ -1755,10 +1858,10 @@ function ensureShim() {
 }
 
 // current -> version (and previous -> what current was), then the services again
-async function activate(version, channel) {
+async function activate(version) {
   const cur = path.join(APP_HOME, 'current');
   const before = linkName(cur);
-  writeSecret(path.join(APP_HOME, 'install.json'), { channel, version, at: new Date().toISOString() });
+  writeSecret(path.join(APP_HOME, 'install.json'), { channel: 'stable', version, at: new Date().toISOString() });
   ensureShim();
   if (before === version) return say(`You have it already: ${version}.`);
   link(version, cur);
@@ -1769,27 +1872,26 @@ async function activate(version, channel) {
 }
 
 // only current and previous are kept, and a version folder that holds a Sphere's data (its own
-// server.mjs started there): an update never removes a Sphere
+// server.mjs started there): an update never removes a Sphere. What a version was checked against
+// (signed/<version>) goes with it
 function prune() {
   const keep = new Set([linkName(path.join(APP_HOME, 'current')), linkName(path.join(APP_HOME, 'previous'))].filter(Boolean));
   for (const d of fs.readdirSync(APP_HOME, { withFileTypes: true }))
     if (d.isDirectory() && VER.test(d.name) && !keep.has(d.name) && !fs.existsSync(path.join(APP_HOME, d.name, 'data'))) fs.rmSync(path.join(APP_HOME, d.name), { recursive: true, force: true });
+  let signed = [];
+  try {
+    signed = fs.readdirSync(path.join(APP_HOME, 'signed'), { withFileTypes: true });
+  } catch {}
+  for (const d of signed) if (!fs.existsSync(path.join(APP_HOME, d.name, 'rep.mjs'))) fs.rmSync(path.join(APP_HOME, 'signed', d.name), { recursive: true, force: true });
 }
 
 async function update() {
+  if (opt.channel !== undefined) die('obysphere update has no --channel any more: it installs signed releases only. To run the code on main, use a git checkout of the repository.');
   if (opt.rollback) return rollback();
-  const state = readJson(path.join(APP_HOME, 'install.json'), {});
-  const channel = typeof opt.channel === 'string' ? opt.channel : state.channel === 'main' ? 'main' : 'stable';
-  if (channel !== 'stable' && channel !== 'main') die('--channel is stable or main');
+  const main = installedFromMain();
+  if (main) die(FROM_MAIN(main));
   const cur = linkName(path.join(APP_HOME, 'current'));
   const have = cur ? String(readJson(path.join(APP_HOME, cur, 'package.json'), {}).version || VERSION) : VERSION;
-
-  if (channel === 'main') {
-    if (opt.check) return say(`main has no version to compare with: obysphere update --channel main takes the newest code on main (you have ${cur || VERSION}).`);
-    warn(`${yellow('!')} main isn't checksummed: you get the code on main as it is now, from GitHub.`);
-    const bytes = await download(MAIN_TARBALL);
-    return activate(unpack(bytes, { main: sha256(bytes).slice(0, 8) }), 'main');
-  }
 
   let rel;
   try {
@@ -1800,28 +1902,35 @@ async function update() {
   }
   saveCache(rel.version);
   if (opt.check) return say(cmpVersion(rel.version, have) > 0 ? `${rel.version} is out (you have ${have}): obysphere update` : `You have the newest release (${have}).`);
-  if (cur === rel.version) return activate(rel.version, 'stable');
+  if (cur === rel.version) return activate(rel.version);
   // an older release is never taken by surprise (one made latest again by mistake, or by someone who shouldn't)
   if (cmpVersion(rel.version, have) < 0 && !opt['allow-downgrade'])
     die(`The latest release is ${rel.version}, older than the ${have} you have: nothing changed. To go back to it on purpose: obysphere update --allow-downgrade`);
   const file = `obysphere-${rel.version}.tar.gz`;
   const at = `${DOWNLOAD_BASE}/releases/download/${rel.tag}`;
   say(dim(`Downloading ${rel.version} from ${new URL(at).host}…`));
-  const [bytes, sums] = await Promise.all([download(`${at}/${file}`), download(`${at}/SHA256SUMS`)]);
-  const want = sumFor(sums.toString('utf8'), file);
-  if (!want) die(`The release's SHA256SUMS has no line for ${file}, so it can't be checked. Nothing was changed.`);
+  // the signatures first: nothing else is read from a release whose SHA256SUMS isn't signed
+  const { want, sums, sigs } = await signedSum(at, file);
+  say(`${green('✓')} its SHA256SUMS is signed by the Obysphere's release keys (ML-DSA-87 and SLH-DSA-SHAKE-256s)`);
+  const bytes = await download(`${at}/${file}`);
   const got = sha256(bytes);
   if (got !== want) die(`${file} doesn't match the release's SHA256SUMS (expected ${want}, got ${got}). Nothing was changed.`);
   say(`${green('✓')} it matches the release's SHA256SUMS`);
-  await activate(unpack(bytes, { expect: rel.version }), 'stable');
+  const version = unpack(bytes, { expect: rel.version });
+  keepSigned(version, sums, sigs);
+  await activate(version);
 }
 
+// back to `previous`, only when it was installed from a signed release that still verifies
 async function rollback() {
   const prev = linkName(path.join(APP_HOME, 'previous'));
   if (!prev || !fs.existsSync(path.join(APP_HOME, prev, 'rep.mjs'))) die('There is no earlier version to go back to.');
+  const why = VER.test(prev) ? signedRelease(prev) : "isn't a version";
+  if (why) die(`${prev} ${why}, so it isn't switched to: obysphere update installs and goes back to signed releases only. Nothing was changed.`);
   const cur = linkName(path.join(APP_HOME, 'current'));
   link(prev, path.join(APP_HOME, 'current'));
   if (cur) link(cur, path.join(APP_HOME, 'previous'));
+  writeSecret(path.join(APP_HOME, 'install.json'), { channel: 'stable', version: prev, at: new Date().toISOString() });
   say(`${green('✓')} back to ${bold(prev)}${cur ? dim(` (${cur} is kept: obysphere update --rollback switches again)`) : ''}`);
   await restartServices();
 }
