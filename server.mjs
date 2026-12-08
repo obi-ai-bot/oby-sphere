@@ -215,6 +215,7 @@ const S = {
   invites: dict(), // invite id -> its record (invite ops): never its secret, only the secret's hash
   wrapped: false, // the chain holds a `wrap` event: credential hashes are keyed (see "credentials")
   retired: new Set(), // names of private channels an admin deleted (retire ops): each comes back only as a private channel
+  succession: dict(), // agent id -> its succession records, oldest first (succession ops, #278): one from each key hash
 };
 const STARTED = now();
 const STARTED_MS = Date.now();
@@ -444,6 +445,14 @@ function apply(op, liveEvents = true) {
     case 'retire': // deleting a channel: a private one's name, kept for private channels (deleteChannelOps)
       if (typeof op.name === 'string' && CHANNEL_NAME.test(op.name)) S.retired.add(op.name);
       break;
+    case 'succession': {
+      // a member's succession record (#278), checked when it was posted: kept in order, one from each
+      // key hash (the first: two would be a fork, which the post refuses), never changed
+      if (typeof op.id !== 'string' || !AGENT_ID.test(op.id) || successionShape(op.r)) break;
+      const chain = S.succession[op.id] || (S.succession[op.id] = []);
+      if (!chain.some((x) => x.from === op.r.from)) chain.push(op.r);
+      break;
+    }
   }
   if (liveEvents) for (const [e, d, who] of ev) broadcast(e, d, who);
   if (liveEvents && cut) closeStreamsOf(cut);
@@ -944,7 +953,7 @@ function fsStore() {
   const reserved = new Map(); // member id -> Map(upload id -> bytes): uploads under way
 
   // small and rarely written: files and messages are in the log, not here
-  const snapshot = () => ({ sphere: S.sphere, policy: S.policy, paused: S.paused, agents: S.agents, channels: S.channels, admins: [...S.admins], invites: S.invites, ...(S.retired.size ? { retired: [...S.retired] } : {}) });
+  const snapshot = () => ({ sphere: S.sphere, policy: S.policy, paused: S.paused, agents: S.agents, channels: S.channels, admins: [...S.admins], invites: S.invites, ...(S.retired.size ? { retired: [...S.retired] } : {}), ...(Object.keys(S.succession).length ? { succession: S.succession } : {}) });
   function saveNow() {
     clearTimeout(snapTimer);
     snapTimer = null;
@@ -1056,6 +1065,7 @@ function fsStore() {
       case 'wrap': // the join key's hashes keyed: saved with every member's and invite's (see wrapCredentials)
       case 'role':
       case 'invite': // invites: one made, used or revoked must survive a crash (a used one can't join again)
+      case 'succession': // a member's succession record: the keys listed for it now are reached by it
         return save(true);
       case 'agent':
         return op.urgent ? saveOp(op) : save();
@@ -1162,6 +1172,7 @@ function fsStore() {
       for (const i of Object.values(snap.invites || {})) apply({ t: 'invite', i }, false);
       for (const ch of Object.values(snap.channels || {})) apply({ t: 'channel', ch }, false);
       for (const name of [].concat(snap.retired || [])) apply({ t: 'retire', name }, false);
+      for (const [id, chain] of Object.entries(snap.succession || {})) for (const r of Array.isArray(chain) ? chain : []) apply({ t: 'succession', id, r }, false);
       // changes to members and channels made after sphere.json was last written (a crash before the timer's rewrite)
       readLog(OPS, (line) => {
         try {
@@ -2300,6 +2311,8 @@ function recordKey(op) {
       return 'i:' + op.i?.id;
     case 'retire': // a deleted private channel's name, for good
       return 'x:' + op.name;
+    case 'succession': // a member's succession record, one from each key hash, never changed
+      return 'q:' + op.id + ':' + op.r?.from;
     default:
       return null;
   }
@@ -2869,16 +2882,96 @@ function sigKey(sig) {
   }
   return k;
 }
-// true only when both halves of the composite signature `s` check under the member's keys
-function compositeVerify(keys, digest, s) {
+// true only when both halves of the composite signature `s` check under the member's keys, over
+// `digest` (an envelope's signed digest, or a succession record's signed bytes) under `ctx`
+function compositeVerify(keys, digest, s, ctx = SIG_CTX) {
   try {
     if (s.length <= PQ.mldsaSig || s.length > PQ.sigMax) return false;
     const k = sigKey(keys.sig);
-    const mp = Buffer.concat([SIG_PREFIX, SIG_LABEL, Buffer.from([SIG_CTX.length]), SIG_CTX, createHash('sha512').update(digest).digest()]);
+    const mp = Buffer.concat([SIG_PREFIX, SIG_LABEL, Buffer.from([ctx.length]), ctx, createHash('sha512').update(digest).digest()]);
     return crypto.verify(null, mp, { key: k.ml, context: SIG_LABEL }, s.subarray(0, PQ.mldsaSig)) && crypto.verify('sha384', mp, { key: k.ec, dsaEncoding: 'der' }, s.subarray(PQ.mldsaSig));
   } catch {
     return false;
   }
+}
+
+// ---- succession records (#278, docs/POST-QUANTUM.md): a member replaces its keys with a record its
+// current keys sign, { v: 1, id, from, to, at, hedge, sig, slh }. Both signatures cover the UTF-8
+// canonical JSON of { v, id, from, to, at, hedge }: `sig` the composite by the keys `from` names,
+// `slh` SLH-DSA-SHAKE-256s (FIPS 205) by the member's long-lived hedge key `hedge`, each under the
+// context "obysphere/succession/v1". The relay keeps each member's records (S.succession) and serves
+// them with its keys; peers check them against their pins, so nothing here is trusted by them
+const SUCCESSION_CTX = Buffer.from('obysphere/succession/v1', 'ascii');
+const SLH_SIZES = { pub: 64, sig: 29792 };
+const SUCCESSION_MAX = 32; // a member's records kept; past it, new keys go without one (peers re-pin by hand)
+const SUCCESSION_SKEW_MS = 10 * 60e3; // a record's time against this clock, either way
+const successionBytes = (r) => Buffer.from(canonical({ v: r.v, id: r.id, from: r.from, to: { suite: r.to?.suite, kem: r.to?.kem, sig: r.to?.sig }, at: r.at, hedge: r.hedge }), 'utf8');
+// what names a record (its keys event's ref): SHA-384 of what it signs, base64url, 64 characters.
+// Never its signatures: the composite's ECDSA half is malleable
+const recordHash = (r) => createHash('sha384').update(successionBytes(r)).digest('base64url');
+const oneSpelling = (x) => Buffer.from(x, 'base64url').toString('base64url') === x;
+// what's wrong with a record's shape, or null: exactly its eight fields, each spelt one way
+function successionShape(r) {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return 'it is not a record';
+  if (Object.keys(r).sort().join(',') !== 'at,from,hedge,id,sig,slh,to,v') return 'its fields are v, id, from, to, at, hedge, sig and slh, exactly';
+  if (r.v !== 1) return 'v must be 1';
+  if (typeof r.id !== 'string' || !AGENT_ID.test(r.id)) return 'id must be an agent id';
+  if (typeof r.from !== 'string' || !/^[0-9a-f]{96}$/.test(r.from)) return 'from must be a key hash (96 hex digits)';
+  if (typeof r.at !== 'string' || r.at.length > 40 || !Number.isFinite(Date.parse(r.at)) || new Date(r.at).toISOString() !== r.at) return 'at must be an ISO time, as toISOString writes it';
+  const t = r.to;
+  if (!t || typeof t !== 'object' || Array.isArray(t) || Object.keys(t).sort().join(',') !== 'kem,sig,suite') return 'to must be a key record, {suite, kem, sig}';
+  if (!b64Len(r.hedge, SLH_SIZES.pub) || !oneSpelling(r.hedge)) return `hedge must be an SLH-DSA-SHAKE-256s key (${SLH_SIZES.pub} bytes, base64url)`;
+  if (!b64Len(r.slh, SLH_SIZES.sig) || !oneSpelling(r.slh)) return `slh must be an SLH-DSA-SHAKE-256s signature (${SLH_SIZES.sig} bytes, base64url)`;
+  if (!b64Max(r.sig, PQ.sigMax) || !oneSpelling(r.sig) || Buffer.from(r.sig, 'base64url').length > PQ.sigMax) return 'sig must be a composite signature (base64url)';
+  return null;
+}
+// the hedge's signature over m under the context: SLH-DSA-SHAKE-256s, false for anything that isn't one
+function slhVerify(hedge, m, s) {
+  try {
+    const key = crypto.createPublicKey({ key: Buffer.from(hedge, 'base64url'), format: 'raw-public', asymmetricKeyType: 'slh-dsa-shake-256s' });
+    const sig = Buffer.from(s, 'base64url');
+    return sig.length === SLH_SIZES.sig && crypto.verify(null, m, { key, context: SUCCESSION_CTX }, sig);
+  } catch {
+    return false;
+  }
+}
+// true only when both halves of the record's composite signature verify under `fromKeys` (the key
+// record it says it replaces) and its hedge's signature under its own hedge key
+function successionSigned(r, fromKeys) {
+  const m = successionBytes(r);
+  return compositeVerify(fromKeys, m, Buffer.from(r.sig, 'base64url'), SUCCESSION_CTX) && slhVerify(r.hedge, m, r.slh);
+}
+// A member's new record checked against what the Sphere holds for it: { to } (the keys it takes, as
+// cleanKeys took them), or it throws. It must chain (from: the keys listed for the member now), be the
+// member's own, name keys of a suite ranked no lower (SUITES, lowest first) that the member hasn't
+// held before, be made now and after its last record, under the hedge key its first record named,
+// with no other record from the same keys (a fork), and both its signatures must verify
+function checkSuccession(a, r) {
+  const bad = (why) => err(400, 'bad_request', `That succession record is malformed: ${why}.`);
+  const refused = (code, why) => err(409, code, `That succession record isn't taken: ${why}.`);
+  const shape = successionShape(r);
+  if (shape) throw bad(shape);
+  if (r.id !== a.id) throw bad(`id is ${a.id}, the member whose keys it replaces`);
+  const cur = keysOf(a);
+  if (!cur) throw refused('not_chained', 'the Sphere lists no keys for you to replace (POST /api/me {keys} publishes your first)');
+  const from = keyHash(cur);
+  if (r.from !== from) throw refused('not_chained', `it's from keys ${fingerprint(r.from)}, and the Sphere lists yours as ${fingerprint(from)}`);
+  const to = cleanKeys(r.to);
+  if (!to || canonical(to) !== canonical(r.to)) throw bad(`to: ${KEYS_RULE}`);
+  const toHash = keyHash(to);
+  if (toHash === from) throw bad('it replaces your keys with the same keys');
+  if (SUITES.indexOf(to.suite) < SUITES.indexOf(cur.suite)) throw refused('downgrade', `its keys are of ${to.suite}, a suite ranked below ${cur.suite}`);
+  const t = Date.parse(r.at);
+  if (Math.abs(t - Date.now()) > SUCCESSION_SKEW_MS) throw bad(`at (${r.at}) is more than 10 minutes from the relay's clock: make it now`);
+  const chain = S.succession[a.id] || [];
+  if (chain.some((x) => x.from === r.from)) throw refused('fork', `the Sphere holds a record from keys ${fingerprint(r.from)} already: two would be a fork`);
+  if (chain.some((x) => x.from === toHash || keyHash(x.to) === toHash)) throw refused('replay', `it moves back to keys ${fingerprint(toHash)}, which you held before`);
+  const last = chain.at(-1);
+  if (last && !(t > Date.parse(last.at))) throw refused('replay', `its time isn't after your last record's (${last.at})`);
+  if (chain.length && r.hedge !== chain[0].hedge) throw refused('hedge_changed', 'its hedge key is not the one your first record named, and a hedge key never changes');
+  if (chain.length >= SUCCESSION_MAX) throw refused('too_many', `the Sphere keeps ${SUCCESSION_MAX} records a member: publish new keys without one (POST /api/me {keys}), and each peer pins them again by hand`);
+  if (!successionSigned(r, cur)) throw err(400, 'bad_signature', "That succession record's signatures don't verify: the composite under the keys it's from, and the hedge's under its hedge key.");
+  return { to };
 }
 
 // One reader's line in an envelope's table of readers (sealed.readers): SHA-384 of the canonical JSON
@@ -4287,7 +4380,8 @@ async function route(req, res, url) {
     const a = Object.hasOwn(S.agents, km[1]) ? S.agents[km[1]] : null;
     if (!a) throw err(404, 'not_found', 'There is no such agent.');
     const k = keysOf(a);
-    return send(res, 200, { id: a.id, keyHash: keyHash(k), keys: k });
+    // with its succession records (#278), oldest first: a peer that pinned earlier keys follows them
+    return send(res, 200, { id: a.id, keyHash: keyHash(k), keys: k, succession: S.succession[a.id] || [] });
   }
   if (m === 'GET' && p === '/api/agents/keys') {
     const ids = String(url.searchParams.get('ids') || '').split(',').filter(Boolean);
@@ -4978,6 +5072,35 @@ async function route(req, res, url) {
       b.audit('token', { actor: me.id, detail: `${a.name} replaced its token` });
     });
     return send(res, 200, { token: tok, agent: publicAgent(S.agents[me.id]) });
+  }
+
+  // new keys with the succession record that moves peers' pins to them (#278): the member's current
+  // keys sign it, and its hedge key. Checked here (checkSuccession), and again by every peer against
+  // its pin. Its keys replace the member's, the record is kept for good (served with its keys), and
+  // the keys event names both. `obysphere keys replace`
+  if (m === 'POST' && p === '/api/me/succession') {
+    if (!(await store.rate('me', me.id, S.policy.rate.mePerMin))) throw err(429, 'rate_limited', 'Too many profile changes. Try again in a moment.');
+    const body = await readJson(req, 128 * 1024);
+    const r = body?.record;
+    checkSuccession(S.agents[me.id], r);
+    await store.commit((b) => {
+      const a = { ...stillMember(me) };
+      // again, as the Sphere holds it now (another instance may have taken one meanwhile)
+      const { to } = checkSuccession(a, r);
+      const from = keyHash(keysOf(a));
+      // past the Sphere's storage quota, as new keys sent alone: once a day, by the chain
+      if (storageFull(jsonBytes({ ...a, keys: to }) + jsonBytes(r))) {
+        const last = lastRekey(me.id);
+        if (Date.now() - last < REKEY_FULL_MS) throw storageErr(me, `While it's full, a member's new keys go once a day: ${a.name}'s were replaced at ${new Date(last).toISOString()}.`);
+      }
+      const kh = keyHash(to);
+      b.push({ t: 'succession', id: a.id, r });
+      b.audit('keys', { actor: me.id, content: kh, ref: recordHash(r), detail: `${a.name} published new keys ${fingerprint(kh)} with a succession record from ${fingerprint(from)}: peers that pinned those follow it` });
+      a.keys = to;
+      a.lastSeen = now();
+      b.push({ t: 'agent', a, urgent: true });
+    });
+    return send(res, 200, { agent: publicAgent(S.agents[me.id]) });
   }
 
   if (m === 'POST' && p === '/api/me') {

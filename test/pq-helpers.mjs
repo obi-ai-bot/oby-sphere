@@ -232,3 +232,139 @@ export function breakHalf(sigB64, half) {
   else out[out.length - 5] ^= 0xff;
   return b64(out);
 }
+
+// ---------------------------------------------------------------- succession records (#278)
+
+// A member replaces its keys with a record its current keys sign:
+//   { v: 1, id, from, to: { suite, kem, sig }, at, hedge, sig, slh }
+// `from` is the key hash of the keys it replaces, `to` the key record that replaces them, `at` the
+// time it was made (toISOString), `hedge` the member's long-lived SLH-DSA-SHAKE-256s public key (64
+// bytes). The bytes both signatures cover are the UTF-8 canonical JSON of { v, id, from, to, at, hedge }
+// (successionBytes): `sig` the composite by the keys `from` names, `slh` SLH-DSA-SHAKE-256s (FIPS 205,
+// pure, 29,792 bytes) by `hedge`, each under the context "obysphere/succession/v1". A peer pins the
+// hedge key with the first record it follows, and takes a later one only under the same hedge key.
+export const SUCCESSION_CTX = Buffer.from('obysphere/succession/v1', 'ascii');
+export const SLH = 'slh-dsa-shake-256s';
+Object.assign(SIZES, { slhPub: 64, slhSig: 29792, slhPriv: 128 });
+// how far ahead of this clock a record's time may be
+export const SUCCESSION_SKEW_MS = 10 * 60e3;
+
+// SLH-DSA-SHAKE-256s in node:crypto (Node 24.8 and later): a key made, and its raw public key 64 bytes
+export function slhReady() {
+  try {
+    const { publicKey } = crypto.generateKeyPairSync(SLH);
+    return publicKey.asymmetricKeyType === SLH && publicKey.export({ format: 'raw-public' }).length === SIZES.slhPub;
+  } catch {
+    return false;
+  }
+}
+
+// a hedge key: a fresh one, or the one a 128-byte raw private key holds (SK.seed, SK.prf, PK.seed, PK.root)
+export function hedgeKeys(raw = null) {
+  const priv = raw ? crypto.createPrivateKey({ key: Buffer.from(raw), format: 'raw-private', asymmetricKeyType: SLH }) : crypto.generateKeyPairSync(SLH).privateKey;
+  return { raw: priv.export({ format: 'raw-private' }), pub: crypto.createPublicKey(priv).export({ format: 'raw-public' }), _priv: priv };
+}
+export const successionBytes = (r) => Buffer.from(canonical({ v: r.v, id: r.id, from: r.from, to: { suite: r.to?.suite, kem: r.to?.kem, sig: r.to?.sig }, at: r.at, hedge: r.hedge }), 'utf8');
+// what names a record (the audit event's ref): SHA-384 of what it signs, base64url (64 characters).
+// Never its signatures, which aren't unique (the composite's ECDSA half is malleable)
+export const recordHash = (r) => b64(crypto.createHash('sha384').update(successionBytes(r)).digest());
+
+// fromKeys: the key record being replaced; sig: its composite private key (sigKeys); to: the new key
+// record; hedge: hedgeKeys()
+export function successionRecord({ id, fromKeys, sig, to, hedge, at = new Date().toISOString() }) {
+  const r = { v: 1, id, from: keyHash(fromKeys), to: { suite: to.suite, kem: to.kem, sig: to.sig }, at, hedge: b64(hedge.pub) };
+  const m = successionBytes(r);
+  r.sig = b64(compositeSign(sig, m, SUCCESSION_CTX));
+  r.slh = b64(crypto.sign(null, m, { key: hedge._priv, context: SUCCESSION_CTX }));
+  return r;
+}
+
+const one = (x, bytes) => typeof x === 'string' && /^[A-Za-z0-9_-]+$/.test(x) && unb64(x).length === bytes && b64(unb64(x)) === x;
+const canonB64 = (x, max) => typeof x === 'string' && /^[A-Za-z0-9_-]+$/.test(x) && unb64(x).length <= max && b64(unb64(x)) === x;
+// a record's shape: exactly its eight fields, each spelt one way (base64url with no padding, the time
+// as toISOString writes it, `to` exactly { suite, kem, sig } of their sizes)
+export function successionShape(r) {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
+  const keys = Object.keys(r).sort().join(',');
+  if (keys !== 'at,from,hedge,id,sig,slh,to,v') return false;
+  if (r.v !== 1 || typeof r.id !== 'string' || !/^a_[A-Za-z0-9_-]{1,32}$/.test(r.id) || typeof r.from !== 'string' || !/^[0-9a-f]{96}$/.test(r.from)) return false;
+  if (typeof r.at !== 'string' || r.at.length > 40 || !Number.isFinite(Date.parse(r.at)) || new Date(r.at).toISOString() !== r.at) return false;
+  const t = r.to;
+  if (!t || typeof t !== 'object' || Array.isArray(t) || Object.keys(t).sort().join(',') !== 'kem,sig,suite' || typeof t.suite !== 'string' || t.suite.length > 100) return false;
+  if (!one(t.kem, SIZES.kem) || !one(t.sig, SIZES.sig)) return false;
+  if (!one(r.hedge, SIZES.slhPub) || !one(r.slh, SIZES.slhSig) || !canonB64(r.sig, SIZES.sigMax)) return false;
+  return unb64(r.sig).length > SIZES.mldsaSig;
+}
+// the hedge's signature alone: SLH-DSA-SHAKE-256s under `hedge`, with the context
+export function slhVerify(hedgePub, m, s) {
+  try {
+    const key = crypto.createPublicKey({ key: Buffer.from(hedgePub), format: 'raw-public', asymmetricKeyType: SLH });
+    return Buffer.from(s).length === SIZES.slhSig && crypto.verify(null, m, { key, context: SUCCESSION_CTX }, Buffer.from(s));
+  } catch {
+    return false;
+  }
+}
+// true only when the record has its shape, both halves of `sig` verify under fromSig (the composite
+// key `from` names), and `slh` verifies under the record's own hedge key
+export function successionVerify(r, fromSig) {
+  if (!successionShape(r)) return false;
+  const m = successionBytes(r);
+  return compositeVerify(fromSig, m, unb64(r.sig), SUCCESSION_CTX) && slhVerify(unb64(r.hedge), m, unb64(r.slh));
+}
+
+// where a listed suite stands to the pinned one, in `ranks` (lowest first): 'same', 'up', 'down', 'unknown'
+export function suiteStep(pinned, listed, ranks = [SUITE]) {
+  const a = ranks.indexOf(pinned);
+  const b = ranks.indexOf(listed);
+  if (a < 0 || b < 0) return 'unknown';
+  return a === b ? 'same' : b > a ? 'up' : 'down';
+}
+
+// A peer's rule. pin: { suite, kem, sig, hedge?, earlier?: [{ suite, kem, sig, until }], succession?:
+// [records followed] }; records: what the relay serves for the member; listed: the key record the
+// relay lists now. From the pinned keys, each step takes the one record whose `from` is the keys
+// held now and that verifies under them (two that verify with different signed bytes: a fork), of
+// the member's id, to a suite ranked no lower, under the pinned hedge key once one is, to keys the
+// pin never held, at a time after the last step's and not ahead of this clock. Until the listed
+// keys are reached: { ok: true, steps, keys, hedge }; else { ok: false, kind } (kind: 'unchained',
+// 'unsigned', 'fork', 'downgrade', 'suite', 'hedge', 'replay', 'ahead', 'long'). rep.mjs's is the
+// same, and also refuses keys that don't parse (keysParse: kind 'suite'), which this one leaves to
+// the relay and the tests that make them
+export function followChain(pin, records, listed, { id, ranks = [SUITE], now = Date.now(), max = 64 } = {}) {
+  const want = keyHash(listed);
+  let cur = { suite: pin.suite, kem: pin.kem, sig: pin.sig };
+  const followed = (Array.isArray(pin.succession) ? pin.succession : []).filter(successionShape);
+  // the hedge key pinned, or (a pin whose hedge went missing) the one its first record named
+  let hedge = typeof pin.hedge === 'string' ? pin.hedge : (followed[0]?.hedge ?? null);
+  let at = null;
+  for (const r of followed) if (at === null || Date.parse(r.at) > Date.parse(at)) at = r.at;
+  const held = new Set([keyHash(cur), ...(Array.isArray(pin.earlier) ? pin.earlier : []).filter((k) => k && typeof k === 'object').map((k) => keyHash(k))]);
+  const list = Array.isArray(records) ? records.slice(0, max) : [];
+  const steps = [];
+  while (keyHash(cur) !== want) {
+    if (steps.length >= max) return { ok: false, kind: 'long' };
+    const from = keyHash(cur);
+    const good = new Map();
+    let bad = 0;
+    for (const r of list) {
+      if (!r || typeof r !== 'object' || r.from !== from) continue;
+      if (r.id === id && successionVerify(r, unb64(cur.sig))) good.set(recordHash(r), r);
+      else bad++;
+    }
+    if (!good.size) return { ok: false, kind: bad ? 'unsigned' : 'unchained' };
+    if (good.size > 1) return { ok: false, kind: 'fork' };
+    const r = [...good.values()][0];
+    const step = suiteStep(cur.suite, r.to.suite, ranks);
+    if (step === 'down') return { ok: false, kind: 'downgrade' };
+    if (step === 'unknown') return { ok: false, kind: 'suite' };
+    if (hedge !== null && r.hedge !== hedge) return { ok: false, kind: 'hedge' };
+    if (held.has(keyHash(r.to)) || (at !== null && !(Date.parse(r.at) > Date.parse(at)))) return { ok: false, kind: 'replay' };
+    if (Date.parse(r.at) > now + SUCCESSION_SKEW_MS) return { ok: false, kind: 'ahead' };
+    steps.push(r);
+    held.add(keyHash(r.to));
+    hedge = r.hedge;
+    at = r.at;
+    cur = { suite: r.to.suite, kem: r.to.kem, sig: r.to.sig };
+  }
+  return { ok: true, steps, keys: cur, hedge };
+}

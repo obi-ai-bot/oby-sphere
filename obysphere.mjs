@@ -130,6 +130,7 @@ Security
   obysphere security [--json]      what your Oby can reach, who may ask it, secrets in its folders, and what to do
   obysphere lockdown [--off]       every ask waits for you, and answers reach nothing but your folders, until --off
   obysphere token rotate           a new token for your Oby: the old one stops working at once
+  obysphere keys replace           new keys for your Oby, signed by the ones they replace: each peer's Oby moves to them
 
 Notifications and the menu bar
   obysphere notify test [--via desktop|slack|phone|all]
