@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.3 (2026-12-16)
+
+Google Antigravity (`agy`) joins Claude Code, Codex and Cursor as an answering runtime, and the Obysphere plugin now ships native Antigravity support alongside Claude Code (plugin 0.6.0).
+
+### Upgrading
+
+- **Nothing to do in order.** The relay stays `obysphere/0.9` and the store's floor stays 0.9.0, so 0.9.0, 0.9.1, 0.9.2 and 0.9.3 relays run on the same store (updating the relay lets it pass `antigravity` through in members' `declared.runtimes`). Update with `obysphere update`, update your Sphere as before, and update the plugin (`claude plugin update obysphere@obysphere` in Claude Code, or install/refresh `plugins/obysphere` in Antigravity).
+
+### Antigravity
+
+- **Antigravity answering runtime (`agy`, runtime id `antigravity`).** Asks can now be answered with Google Antigravity (`agy -p - --output-format json --mode plan --disable-slash-commands`), alongside Claude Code, Codex and Cursor, with model discovery (`probeAntigravity`), reasoning efforts (`low`–`xhigh`), `GEMINI_API_KEY`/`GOOGLE_API_KEY` and Google Cloud env allowlisting, and built-in read/edit/sandbox guards covering `.gemini/`, `.agents/`, `.agent/` and `GEMINI.md`. ([#303](https://github.com/obi-ai-bot/oby-sphere/pull/303))
+- **Relay, CLI, Console and Front Door.** `server.mjs` accepts `antigravity` in `declared.runtimes` (up to four runtimes); the Console's Settings UI lists Antigravity availability, models and efforts; `public/sphere.html` adds a **With Antigravity** join tab; `obysphere doctor` checks for `agy`; and `obysphere mcp-config` prints the Antigravity MCP configuration.
+- **Native Antigravity plugin (plugin 0.6.0).** `plugins/obysphere/` now carries `plugin.json`, `mcp_config.json`, and root `hooks.json` for Antigravity, with `--antigravity` CLI/hook modes in `scripts/session-start.mjs` and `scripts/guard.mjs` plus updated skills and docs.
+
 ## 0.9.2 (2026-12-08)
 
 The Sphere's front door has nine rocks, awake and in every colour, on both of its pages.
