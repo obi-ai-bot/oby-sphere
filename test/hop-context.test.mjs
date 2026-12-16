@@ -248,7 +248,7 @@ describe("an answer to a hop sees what anyone may, not what the Oby that passed 
     ids = Object.fromEntries(['alice', 'bob', 'carol'].map((n) => [n, profile(n).agent.id]));
     // bob and carol answer with the fakes; bob's answers may ask others, carol takes passed-on asks
     for (const n of ['bob', 'carol']) {
-      fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profile(n), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+      fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profile(n), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
       fs.writeFileSync(
         path.join(home, n, 'settings.json'),
         JSON.stringify({

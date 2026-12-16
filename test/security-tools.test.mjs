@@ -124,7 +124,7 @@ describe("the owner's security tools, end to end", () => {
       assert.match(out, /joined/, out);
     }
     const prof = path.join(bobDir(), 'profile.json');
-    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     setBob();
     const { agents } = await call('GET', '/api/agents', { tok: token('alice') });
     ids = Object.fromEntries(agents.map((a) => [a.name, a.id]));

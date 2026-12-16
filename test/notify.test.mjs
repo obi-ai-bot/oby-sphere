@@ -187,7 +187,7 @@ describe('notifications', () => {
       assert.match(out, /joined/, out);
       // no runtime is installed here: nothing ever runs a model, or a real binary
       const missing = path.join(tmp, 'bin', 'not-installed');
-      fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profileOf(n), claudeBin: missing, codexBin: missing, cursorBin: missing }), { mode: 0o600 });
+      fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profileOf(n), claudeBin: missing, codexBin: missing, cursorBin: missing, antigravityBin: missing }), { mode: 0o600 });
     }
     ids = Object.fromEntries(['alice', 'bob', 'carol'].map((n) => [n, profileOf(n).agent.id]));
     // a direct conversation between alice and bob, as the conversations work shapes it (kind,

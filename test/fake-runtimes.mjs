@@ -1,4 +1,4 @@
-// Fake `claude`, `codex` and `cursor-agent` binaries for the settings tests: no model, no
+// Fake `claude`, `codex`, `cursor-agent` and `agy` binaries for the settings tests: no model, no
 // network. Each answer run records what it was given (argv, folder, environment names,
 // the prompt on stdin, and the --settings / --mcp-config / system prompt files' contents,
 // read while they exist) to calls.jsonl beside it, then answers like the real one. The
@@ -14,6 +14,8 @@
 //   cursorSignedIn, cursorSleepMs; cursorModels 'current': the model in use isn't Cursor's default
 //   codexLogin               'chatgpt' (default), 'apikey' or 'none'; codexModels 'ok', 'bundled', 'flagged' (the
 //                            catalog flags its second model as the default) or 'fail'; codexSleepMs; codexMissing
+//   antigravityLogin         'google' (default), 'apikey' or 'none'; antigravityModels 'ok', 'text' or 'fail';
+//                            antigravitySleepMs; antigravityMissing
 //   fail, failNext           an answer run fails as the real runtime does, instead of answering: fail
 //                            { claude: 'limit' } every run, failNext { claude: ['rate', 'rate'] } the next runs, one
 //                            each. limit (resetInSec from now, an hour by default), limit-noreset, rate, overloaded,
@@ -215,7 +217,58 @@ if (argv[0] === 'exec') {
 process.exit(2);
 `;
 
-// writes ./claude, ./codex and ./cursor-agent into dir; returns their paths and log readers
+const AGY = `${COMMON}
+if (argv[0] === '--version') { if (control.antigravityMissing) process.exit(127); console.log('agy 1.4.0'); process.exit(0); }
+if (argv[0] === 'login' && argv.includes('--status')) {
+  const l = control.antigravityLogin || 'google';
+  if (l === 'none') { console.log('Not logged in'); process.exit(1); }
+  console.log(l === 'apikey' ? 'Signed in with Gemini API key' : 'Signed in with Google (Pro) · never-shown@example.com');
+  process.exit(0);
+}
+if (argv[0] === 'models') {
+  const m = control.antigravityModels || 'ok';
+  if (m === 'fail') process.exit(1);
+  if (m === 'text') {
+    console.log('gemini-4-neon - Gemini 4 Neon (default)\\ngemini-4-carbon - Gemini 4 Carbon\\ngemini-4-hydrogen - Gemini 4 Hydrogen');
+  } else {
+    console.log(JSON.stringify({ models: [
+      { slug: 'gemini-4-neon', display_name: 'Gemini 4 Neon', description: 'flagship reasoning model', supported_efforts: ['low', 'medium', 'high', 'xhigh'], default_effort: 'medium', is_default: true },
+      { slug: 'gemini-4-carbon', display_name: 'Gemini 4 Carbon', description: 'frontier Gemini model', supported_efforts: ['low', 'medium', 'high'], default_effort: 'medium' },
+      { slug: 'gemini-4-hydrogen', display_name: 'Gemini 4 Hydrogen', description: 'fast Gemini model', supported_efforts: ['low', 'medium', 'high', 'xhigh'], default_effort: 'medium' },
+      { slug: 'hidden-model', hidden: true },
+    ] }));
+  }
+  process.exit(0);
+}
+if (argv[0] === '-p') {
+  stdin((prompt) => {
+    record('calls.jsonl', { bin: 'antigravity', prompt });
+    const failed = failure('antigravity');
+    if (failed) {
+      const words = {
+        limit: () => "You've hit your usage limit. Try again at " + clock(resetAt()) + '.',
+        'limit-noreset': () => "You've hit your plan limit.",
+        rate: () => 'API error: 429 RESOURCE_EXHAUSTED: rate limit exceeded',
+        overloaded: () => 'The model is overloaded (529). Please try again.',
+        credit: () => 'Quota exceeded: check your billing details.',
+        auth: () => 'Not logged in. Please run "agy login" first.',
+        other: () => 'Execution failed in ' + process.cwd(),
+      }[failed]();
+      out({ conversation_id: 'agy-conv-' + Date.now(), status: 'ERROR', error: { message: words } });
+      process.exit(1);
+    }
+    const model = flag('--model') || 'gemini-4-neon';
+    const conv = flag('--conversation') || 'agy-conv-' + Date.now();
+    const answer = () => out({ conversation_id: conv, status: 'SUCCESS', response: 'antigravity answer from ' + model, num_turns: 1, duration_seconds: 0.2 });
+    if (control.antigravitySleepMs) setTimeout(answer, control.antigravitySleepMs);
+    else answer();
+  });
+  return;
+}
+process.exit(2);
+`;
+
+// writes ./claude, ./codex, ./cursor-agent and ./agy into dir; returns their paths and log readers
 export function makeFakeRuntimes(dir, node = process.execPath) {
   fs.mkdirSync(dir, { recursive: true });
   const write = (name, body) => {
@@ -232,6 +285,7 @@ export function makeFakeRuntimes(dir, node = process.execPath) {
     claude: write('claude', CLAUDE),
     codex: write('codex', CODEX),
     cursor: write('cursor-agent', CURSOR),
+    antigravity: write('agy', AGY),
     control: (o) => fs.writeFileSync(path.join(dir, 'control.json'), JSON.stringify(o)),
     calls: () => lines('calls.jsonl'),
     classifications: () => lines('classify.jsonl'),

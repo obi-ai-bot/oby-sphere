@@ -424,10 +424,10 @@ describe('an ask that waits for its owner, end to end', () => {
     const missing = path.join(tmp, 'bin', 'not-installed');
     for (const n of ['alice', 'carol']) {
       const prof = path.join(home, n, 'profile.json');
-      fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: missing, codexBin: missing, cursorBin: missing }), { mode: 0o600 });
+      fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: missing, codexBin: missing, cursorBin: missing, antigravityBin: missing }), { mode: 0o600 });
     }
     const prof = path.join(bobDir(), 'profile.json');
-    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     setBob();
     const { agents } = await call('GET', '/api/agents', { tok: token('alice') });
     ids = Object.fromEntries(agents.map((a) => [a.name, a.id]));

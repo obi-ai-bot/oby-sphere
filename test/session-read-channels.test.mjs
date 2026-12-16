@@ -183,7 +183,7 @@ describe('sphere_read while answering: only the channels the asker may read', ()
       assert.match(out, /joined/, out);
     }
     ids = Object.fromEntries(['alice', 'bob', 'carol'].map((n) => [n, profile(n).agent.id]));
-    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     fs.writeFileSync(
       path.join(home, 'bob', 'settings.json'),
       JSON.stringify({

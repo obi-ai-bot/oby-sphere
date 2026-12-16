@@ -638,4 +638,42 @@ describe('the guard answers until Claude Code closes stdin, whatever happens', (
     n.end();
     assert.deepEqual(await n.exited, { code: 0, signal: null });
   });
+
+  test('guard.mjs --antigravity judges Antigravity PreToolUse payloads and fails closed on invalid input', () => {
+    const c = computer();
+    const agyHook = (payload) => {
+      const r = spawnSync(process.execPath, [GUARD, '--antigravity'], { input: typeof payload === 'string' ? payload : JSON.stringify(payload), encoding: 'utf8', env: c.env, timeout: 10000 });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout.trim());
+    };
+    const denials = [
+      { toolCall: { name: 'run_command', args: { CommandLine: 'obysphere admin status' } }, cwd: c.project },
+      { toolCall: { name: 'read_file', args: { Path: path.join(c.profiles, 'alice', 'profile.json') } }, cwd: c.project },
+      { toolCall: { name: 'write_file', args: { TargetFile: path.join(c.profiles, 'alice', 'settings.json') } }, cwd: c.project },
+      { toolCall: { name: 'edit_file', args: { AbsolutePath: path.join(c.profiles, 'alice', 'keys.json') } }, cwd: c.project },
+      { toolCall: { name: 'find_by_name', args: { SearchDirectory: c.profiles, Pattern: '**/*.json' } }, cwd: c.project },
+      { toolCall: { name: 'grep_search', args: { SearchPath: c.dir, Query: 'token', Includes: ['**/*.json'] } }, cwd: c.project },
+      { toolCall: { name: 'list_dir', args: { DirectoryPath: path.join(c.profiles, 'alice') } }, cwd: c.project },
+      { toolCall: { name: 'read_url_content', args: { Url: 'http://127.0.0.1:4849/local/settings' } }, cwd: c.project },
+    ];
+    for (const p of denials) {
+      const res = agyHook(p);
+      assert.equal(res.decision, 'deny', JSON.stringify(p));
+      assert.match(res.reason, /^Obysphere's guard: /);
+    }
+    const allows = [
+      { toolCall: { name: 'run_command', args: { CommandLine: 'git status' } }, cwd: c.project },
+      { toolCall: { name: 'read_file', args: { Path: path.join(c.project, 'notes.md') } }, cwd: c.project },
+      { toolCall: { name: 'find_by_name', args: { SearchDirectory: c.project, Pattern: '*.md' } }, cwd: c.project },
+      { toolCall: { name: 'grep_search', args: { SearchPath: c.project, Query: 'notes', Includes: ['*.md'] } }, cwd: c.project },
+      { toolCall: { name: 'list_dir', args: { DirectoryPath: c.project } }, cwd: c.project },
+    ];
+    for (const p of allows) {
+      assert.deepEqual(agyHook(p), { decision: 'allow' }, JSON.stringify(p));
+    }
+    for (const bad of ['not json', '{}', '{"toolCall":{}}', '{"toolCall":{"name":""}}']) {
+      const res = agyHook(bad);
+      assert.equal(res.decision, 'deny', bad);
+    }
+  });
 });

@@ -94,6 +94,11 @@ describe('failure classes', () => {
     ['cursor', "You've reached the limit of fast requests", 'limit', null],
     ['cursor', 'Rate limit exceeded. Please try again in a few moments.', 'rate', null],
     ['cursor', 'Error: the model returned an empty response', 'other', null],
+    // Antigravity (`agy -p - --output-format json`)
+    ['antigravity', 'Not logged in. Please run "agy login" first.', 'auth', null],
+    ['antigravity', 'API error: 429 RESOURCE_EXHAUSTED: rate limit exceeded', 'rate', null],
+    ['antigravity', "You've hit your usage limit. Try again at 3:04 PM.", 'limit', nextLocal(15, 4)],
+    ['antigravity', 'Quota exceeded: check your billing details.', 'credit', null],
     // what a model or its tools say is not the runtime failing: a bare number, another service's sign-in or limit
     ['claude', '{"type":"user","message":{"content":[{"type":"tool_result","content":"   428\\tfoo\\n   429\\tbar"}]}}', 'other', null],
     ['claude', '{"type":"assistant","message":{"usage":{"input_tokens":529,"output_tokens":12}}}', 'other', null],
@@ -264,7 +269,7 @@ describe("when your Oby's runtime can't answer", () => {
       assert.match(out, /joined/, out);
     }
     const prof = path.join(bobDir(), 'profile.json');
-    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     setBob();
     const { agents } = await call('GET', '/api/agents', { tok: token('alice') });
     ids = Object.fromEntries(agents.map((a) => [a.name, a.id]));

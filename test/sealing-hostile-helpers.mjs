@@ -200,7 +200,7 @@ export async function sealedSphere(name, { members = ['alice', 'bob', 'carol', '
       }),
       { mode: 0o600 },
     );
-  const withFakeBins = (n) => fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profile(n), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+  const withFakeBins = (n) => fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profile(n), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
   const serve = async (n) => {
     const s = { out: '' };
     s.proc = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'serve', '--profile', n], { env: env() });

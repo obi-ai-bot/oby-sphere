@@ -5511,7 +5511,7 @@ async function route(req, res, url) {
           tools: [].concat(d.tools || []).filter((t) => typeof t === 'string' && /^[\w.()*/:-]{1,64}$/.test(t)).slice(0, 20),
           approve: !!d.approve,
           runtime: cleanLine(d.runtime || '', 40),
-          runtimes: [...new Set([].concat(d.runtimes || []).filter((r) => r === 'claude' || r === 'codex' || r === 'cursor'))].slice(0, 3),
+          runtimes: [...new Set([].concat(d.runtimes || []).filter((r) => r === 'claude' || r === 'codex' || r === 'cursor' || r === 'antigravity'))].slice(0, 4),
           model: d.model ? cleanLine(d.model, 80) : null,
         };
         const offered = cleanOffered(d.instruments); // instruments: names, descriptions and inputs, as data

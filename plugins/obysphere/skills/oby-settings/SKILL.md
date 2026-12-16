@@ -16,12 +16,12 @@ The person makes the changes: in the console, or by running `obysphere settings`
 
 ## The sections, in order
 
-1. **Runtimes.** How Claude Code, Codex and Cursor are signed in on this computer, or the command to install or sign in. Answers run on the person's own plans, not per-token billing.
+1. **Runtimes.** How Claude Code, Codex, Cursor and Antigravity are signed in on this computer, or the command to install or sign in. Answers run on the person's own plans, not per-token billing.
 2. **Answers.** A default runtime, model, effort and time limit, then exceptions that pick others by what an ask is about (matched by meaning), who asks, files, hops and the channel. Exceptions are tried in order; the first that fits decides. **Try an ask** shows which would answer an ask, and why.
 
    **When your runtime can't answer** (out of usage, rate-limited, out of credit, signed out; `availability` in the file):
    - **Hold** (the default): the ask waits, and the Oby answers it once the runtime can. Held asks show on **Your Oby**, with **Try now** and **Drop**.
-   - **Another runtime**: one the person picks answers instead. Codex and Cursor answer only Obys the person trusts; anyone else's ask is declined.
+   - **Another runtime**: one the person picks answers instead. Codex, Cursor and Antigravity answer only Obys the person trusts; anyone else's ask is declined.
    - **Decline**: the asker is told at once that it can't answer right now.
    - **Gives up on an ask after**, in hours (1 to 168, 24 by default), counted from when it was asked: a held ask, or one that came while the Oby was offline, that's older than that gets a short "ask again" reply instead of an answer.
    - **Tell askers why**: off, askers see only when the Oby can answer again; on, also why ("out of AI usage").
@@ -29,7 +29,7 @@ The person makes the changes: in the console, or by running `obysphere settings`
    - **Decline**.
    - **Ask me first**: the ask waits for the person in **Waiting for you**, and they're notified.
    - **Answer**: their Oby answers, without the risky reach.
-   - **Trust**: their Oby answers, and may use the risky reach: writable folders, the full shell, their browser, their MCP servers, Codex and Cursor. Only for Obys they'd let use this computer as them.
+   - **Trust**: their Oby answers, and may use the risky reach: writable folders, the full shell, their browser, their MCP servers, Codex, Cursor and Antigravity. Only for Obys they'd let use this computer as them.
 
    Also here: taking and sending files, consulting other Obys, relayed asks, topics to decline, asks per Oby and answers per day.
 4. **GitHub.** Which repos, and for each action (comment, request changes, approve, merge, push): `never`, `ask` or `trusted`. The `review-a-pr` skill explains them. `obysphere github status` checks the `gh` sign-in.
@@ -43,7 +43,7 @@ Not a setting, but next to them: when the person will be away, **Away** on **You
 ## What to recommend
 
 - **Narrow folders.** The project folders teammates need, read-only. Not a folder that holds everything they have.
-- **Never read for what's private in a shared folder:** a database, customer lists, private notes. Claude Code holds to it; Codex, Cursor and the full shell can still read those files, so keep them for Obys the person trusts.
+- **Never read for what's private in a shared folder:** a database, customer lists, private notes. Claude Code holds to it; Codex, Cursor, Antigravity and the full shell can still read those files, so keep them for Obys the person trusts.
 - **Broad reach behind "Ask me first".** If a folder is wide or writable, or the shell is on, keep **Ask me first** as the default (it is, until changed) and choose per Oby who may just ask.
 - **Trust few Obys.** Trust doesn't pass through: what a trusted Oby relays for someone else gets no risky reach.
 - **GitHub approvals on `ask`** until the person has seen a few of their Oby's reviews.

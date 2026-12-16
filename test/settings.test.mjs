@@ -30,7 +30,7 @@ const GHOST = 'ghost-agent-77';
 const WAIT_SEC = 6;
 const MINUTE_MS = 1000; // a "minute" of the time limits, in these tests
 // API keys in the shell: kept out of every answer while the runtimes are signed in with a subscription
-const KEYS_IN_SHELL = { ANTHROPIC_API_KEY: 'sk-ant-in-shell', ANTHROPIC_AUTH_TOKEN: 'tok-in-shell', OPENAI_API_KEY: 'sk-openai-in-shell', CODEX_API_KEY: 'codex-in-shell', CODEX_ACCESS_TOKEN: 'codex-access-in-shell', CURSOR_API_KEY: 'cursor-in-shell', CLAUDE_CODE_EFFORT_LEVEL: 'max', CLAUDE_EFFORT: 'max' };
+const KEYS_IN_SHELL = { ANTHROPIC_API_KEY: 'sk-ant-in-shell', ANTHROPIC_AUTH_TOKEN: 'tok-in-shell', OPENAI_API_KEY: 'sk-openai-in-shell', CODEX_API_KEY: 'codex-in-shell', CODEX_ACCESS_TOKEN: 'codex-access-in-shell', CURSOR_API_KEY: 'cursor-in-shell', GEMINI_API_KEY: 'gemini-in-shell', GOOGLE_API_KEY: 'google-in-shell', ANTIGRAVITY_CSRF_TOKEN: 'csrf-in-shell', ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:5387', CLAUDE_CODE_EFFORT_LEVEL: 'max', CLAUDE_EFFORT: 'max' };
 const freePort = () => new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -195,7 +195,7 @@ describe("your Oby's settings", () => {
       assert.match(out, /Settings: .*settings\.json/);
     }
     const prof = JSON.parse(fs.readFileSync(path.join(home, 'bob', 'profile.json'), 'utf8'));
-    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...prof, claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...prof, claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     assert.equal(fs.statSync(settingsPath()).mode & 0o777, 0o600);
     const s = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
     assert.equal(s.version, 2);
@@ -350,7 +350,7 @@ describe("your Oby's settings", () => {
     await bad((s) => (s.machine.folders[0].path = 'relative/folder'), 'machine.folders[0].path', /full path/);
     await bad((s) => (s.machine.folders[0].path = path.join(work, 'missing')), 'machine.folders[0].path', /no folder/);
     await bad((s) => (s.machine.folders = []), 'machine.folders', /at least one/);
-    await bad((s) => (s.routing.default.runtime = 'copilot'), 'routing.default.runtime', /claude, codex or cursor/);
+    await bad((s) => (s.routing.default.runtime = 'copilot'), 'routing.default.runtime', /claude, codex, cursor or antigravity/);
     // effort levels are checked per runtime; Cursor has none
     await bad((s) => (s.routing.rules[1].use.effort = 'extreme'), 'routing.rules[1].use.effort', /for Claude Code is low, medium, high, xhigh, max/);
     await bad((s) => (s.routing.rules[1].use.effort = 'ultra'), 'routing.rules[1].use.effort', /Claude Code/);
@@ -377,7 +377,7 @@ describe("your Oby's settings", () => {
     await bad((s) => (s.availability = []), 'availability', /is \{ whenUnable, otherRuntime, holdHours, showReason, askOwner \}/);
     await bad((s) => (s.availability = { whenUnable: 'later' }), 'availability.whenUnable', /is hold, other or decline, not "later"/);
     await bad((s) => (s.availability = { whenUnable: 'other' }), 'availability.otherRuntime', /the runtime that answers instead/);
-    await bad((s) => (s.availability = { whenUnable: 'other', otherRuntime: 'copilot' }), 'availability.otherRuntime', /claude, codex or cursor, or null/);
+    await bad((s) => (s.availability = { whenUnable: 'other', otherRuntime: 'copilot' }), 'availability.otherRuntime', /claude, codex, cursor or antigravity, or null/);
     await bad((s) => (s.availability = { holdHours: 0 }), 'availability.holdHours', /whole hours from 1 to 168/);
     await bad((s) => (s.availability = { holdHours: 169 }), 'availability.holdHours', /1 to 168/);
     await bad((s) => (s.availability = { holdHours: 2.5 }), 'availability.holdHours', /whole hours/);
@@ -400,7 +400,7 @@ describe("your Oby's settings", () => {
     const av = await local('PUT', '/local/settings', { settings: { ...loose, availability: { whenUnable: 'other', otherRuntime: 'codex', holdHours: 48, showReason: true } } });
     assert.equal(av.status, 200, JSON.stringify(av));
     assert.deepEqual((await local('GET', '/local/settings')).settings.availability, { whenUnable: 'other', otherRuntime: 'codex', holdHours: 48, showReason: true, askOwner: true }, 'askOwner: on unless it is turned off');
-    assert.match((await rep(['settings', '--profile', 'bob'])).out, /when its runtime can't answer: Codex answers instead \(Codex and Cursor only for Obys you trust; others are declined\)\n {2}when it can't answer an ask alone: it may hand it to you \(Waiting for you\)\n {2}asks older than 48 h/);
+    assert.match((await rep(['settings', '--profile', 'bob'])).out, /when its runtime can't answer: Codex answers instead \(Codex, Cursor and Antigravity only for Obys you trust; others are declined\)\n {2}when it can't answer an ask alone: it may hand it to you \(Waiting for you\)\n {2}asks older than 48 h/);
     const dec = await local('PUT', '/local/settings', { settings: { ...loose, availability: { whenUnable: 'decline', holdHours: null } } });
     assert.deepEqual(dec.settings.availability, { whenUnable: 'decline', otherRuntime: null, holdHours: 24, showReason: false, askOwner: true }, 'null: the default');
     assert.equal((await local('PUT', '/local/settings', { settings: loose })).status, 200);
@@ -408,7 +408,7 @@ describe("your Oby's settings", () => {
     // this machine: each runtime, how it's signed in (never the email or org), its models and efforts
     const e = await local('GET', '/local/environment');
     assert.equal(e.status, 200);
-    const [claude, codex, cursor] = e.runtimes;
+    const [claude, codex, cursor, antigravity] = e.runtimes;
     const keys = ['id', 'label', 'installed', 'version', 'signedIn', 'auth', 'install', 'signIn', 'models', 'efforts', 'defaultEffort', 'keeps', 'note'];
     for (const r of e.runtimes) assert.deepEqual(Object.keys(r), keys);
     assert.deepEqual([claude.id, claude.label, claude.installed, claude.version, claude.signedIn], ['claude', 'Claude Code', true, '9.9.9', true]);
@@ -433,6 +433,14 @@ describe("your Oby's settings", () => {
     assert.deepEqual(cursor.models.map((m) => [m.id, m.label, m.note, m.isDefault]), [['gpt-5', 'GPT-5', "Cursor's default", true], ['sonnet-4', 'Claude Sonnet 4', '', false], ['sonnet-4-thinking', 'Claude Sonnet 4 (Thinking)', '', false]]);
     assert.deepEqual(cursor.keeps, { folders: false, secrets: false, shellOff: false, writes: true, web: false, browser: false, mcp: false });
     assert.match(cursor.note, /not yet tested end to end/);
+    assert.deepEqual([antigravity.id, antigravity.label, antigravity.installed, antigravity.version, antigravity.signedIn], ['antigravity', 'Antigravity', true, '1.4.0', true]);
+    assert.deepEqual(antigravity.auth, { kind: 'subscription', plan: 'Pro' });
+    assert.deepEqual(antigravity.models.map((m) => m.id), ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen']);
+    assert.deepEqual(antigravity.models.map((m) => m.isDefault), [true, false, false]);
+    assert.deepEqual(antigravity.efforts.map((x) => x.id), ['low', 'medium', 'high', 'xhigh']);
+    assert.equal(antigravity.defaultEffort, 'medium');
+    assert.deepEqual(antigravity.keeps, { folders: false, secrets: false, shellOff: false, writes: true, web: false, browser: false, mcp: false });
+    assert.match(antigravity.note, /not yet tested end to end/);
     assert.deepEqual(e.mcpServers, [{ name: 'linear', transport: 'http' }, { name: 'notes', transport: 'stdio' }], "never the Sphere's own server or Chrome's: they can't be picked");
     assert.ok(!Number.isNaN(Date.parse(e.checkedAt)), 'says when it looked');
     assert.equal(e.chrome.available, true);
@@ -602,6 +610,20 @@ describe("your Oby's settings", () => {
     r = await preview({ text: 'hello', from: 'alice' });
     assert.deepEqual([r.rule, r.fellBack, r.answerable], [2, 'needs-trust', false]);
     assert.match(r.note, /declined/);
+    // Antigravity: text models, fallback models, missing binary, signed out
+    fake.control({ cursorSignedIn: true, antigravityModels: 'text' });
+    const agyText = (await environment()).runtimes[3];
+    assert.deepEqual(agyText.models.map((m) => [m.id, m.isDefault]), [['gemini-4-neon', true], ['gemini-4-carbon', false], ['gemini-4-hydrogen', false]]);
+    fake.control({ cursorSignedIn: true, antigravityModels: 'fail' });
+    const agyFallback = (await environment()).runtimes[3];
+    assert.match(agyFallback.note, /couldn't read Antigravity's models/);
+    assert.equal(agyFallback.models.length, 3);
+    fake.control({ cursorSignedIn: true, antigravityMissing: true });
+    const agyMissing = (await environment()).runtimes[3];
+    assert.ok(agyMissing.installed === false && agyMissing.install === 'curl -fsSL https://antigravity.google/cli/install.sh | bash' && agyMissing.signIn === null);
+    fake.control({ cursorSignedIn: true, antigravityLogin: 'none' });
+    const agyOut = (await call('GET', '/local/environment', { at: bare, headers: consoleAuth(path.join(home, 'bob'), bare) })).runtimes[3];
+    assert.deepEqual([agyOut.signedIn, agyOut.auth, agyOut.signIn], [false, { kind: null, plan: null }, 'agy login']);
     fake.control({ cursorSignedIn: true });
 
     // the preview's own checks
@@ -689,6 +711,43 @@ describe("your Oby's settings", () => {
     ({ call: c } = await answered('alice', 'hello'));
     assert.deepEqual([c.bin, flagOf(c, '--model')], ['claude', 'sonnet']);
     assert.match(serveOut, /Cursor answers only Obys you trust/);
+
+    // Antigravity (trusted carol): plan mode, slash commands disabled, instructions on stdin, resume via --conversation
+    const agySettings = full();
+    agySettings.routing.rules[2] = { name: 'Carol and Alice on Antigravity', when: { from: ['carol', 'alice'] }, use: { runtime: 'antigravity', model: 'gemini-4-neon', effort: 'high', timeLimitMin: 4 } };
+    writeSettings(agySettings);
+    ({ reply, call: c } = await answered('carol', 'hello antigravity'));
+    assert.equal(c.bin, 'antigravity');
+    assert.deepEqual(c.argv, ['-p', '-', '--output-format', 'json', '--mode', 'plan', '--disable-slash-commands', '--model', 'gemini-4-neon', '--effort', 'high']);
+    assert.ok(!c.argv.includes('--dangerously-skip-permissions'));
+    assert.equal(c.cwd, payments);
+    assert.ok(c.prompt.includes(RULES) && c.prompt.includes('hello antigravity') && c.prompt.includes('How to behave'));
+    argvClean(c, 'hello antigravity');
+    envClean(c);
+    quiet(reply);
+    assert.match(reply.text, /antigravity answer from gemini-4-neon/);
+    ({ call: c } = await answered('carol', 'follow up'));
+    assert.match(flagOf(c, '--conversation'), /^agy-conv-/, 'resumed by its conversation id');
+    assert.ok(!c.prompt.includes(RULES), 'the instructions went with the first ask');
+    assert.ok(!(await environment()).runtimes[3].note.includes('not yet tested'), 'tested end to end now');
+    // Antigravity for an Oby that isn't trusted: Claude Code answers instead
+    ({ call: c } = await answered('alice', 'hello'));
+    assert.deepEqual([c.bin, flagOf(c, '--model')], ['claude', 'sonnet']);
+    assert.match(serveOut, /Antigravity answers only Obys you trust/);
+    // Antigravity signed in only with an API key: keeps GEMINI_API_KEY
+    fake.control({ cursorSignedIn: true, antigravityLogin: 'apikey' });
+    ({ call: c } = await answered('carol', 'with key'));
+    envClean(c, ['GEMINI_API_KEY', 'GOOGLE_API_KEY']);
+    assert.ok(c.envKeys.includes('GEMINI_API_KEY'));
+    const agyApi = (await environment()).runtimes[3];
+    assert.deepEqual([agyApi.auth.kind, agyApi.note], ['api-key', 'billed per token (API key)']);
+    // mcp-config prints Antigravity snippet and CLI command
+    const mcpCfg = await rep(['mcp-config', '--profile', 'bob']);
+    assert.equal(mcpCfg.code, 0, mcpCfg.out);
+    assert.match(mcpCfg.out, /Antigravity \(~\/\.gemini\/config\/mcp_config\.json/);
+    assert.match(mcpCfg.out, /agy mcp add obysphere --type stdio/);
+    fake.control({ cursorSignedIn: true });
+    writeSettings(full());
 
     // Codex (trusted dave): exactly the plan's command line, the prompt and instructions on stdin
     ({ reply, call: c } = await answered('dave', 'what changed this week?'));
@@ -1052,7 +1111,7 @@ describe("your Oby's settings", () => {
   });
 
   test('the relay never receives paths, rules, words or per-agent lists', async () => {
-    writeSettings(full({ access: { agents: { [GHOST]: 'approve', carol: 'decline' } } }));
+    writeSettings(full({ access: { agents: { [GHOST]: 'approve', carol: 'decline' } }, rules: [{ name: 'Antigravity rule', when: { channel: 'agy' }, use: { runtime: 'antigravity', model: 'gemini-4-neon' } }] }));
     await sleep(2500); // the representative tells the Sphere what changed
     const { agents } = await call('GET', '/api/agents', { tok: token('alice') });
     const bob = agents.find((a) => a.name === 'bob');
@@ -1060,7 +1119,7 @@ describe("your Oby's settings", () => {
     assert.equal(bob.declared.folder, 'payments');
     assert.deepEqual(bob.declared.tools, ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'shell:full', 'WebFetch', 'mcp']);
     assert.equal(bob.declared.approve, true);
-    assert.deepEqual(bob.declared.runtimes, ['claude', 'codex', 'cursor']);
+    assert.deepEqual(bob.declared.runtimes, ['claude', 'codex', 'cursor', 'antigravity']);
     assert.equal(bob.declared.model, 'sonnet');
     // everything the relay keeps, and everything it serves about bob
     let all = JSON.stringify(agents);
@@ -1075,7 +1134,7 @@ describe("your Oby's settings", () => {
     const old = makeFakeRuntimes(path.join(path.dirname(home), 'bin-old'));
     old.control({ claudeHelp: 'old' });
     const prof = path.join(home, 'erin', 'profile.json');
-    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: old.claude, codexBin: old.codex, cursorBin: old.cursor }), { mode: 0o600 });
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: old.claude, codexBin: old.codex, cursorBin: old.cursor, antigravityBin: old.antigravity }), { mode: 0o600 });
     const es = JSON.parse(fs.readFileSync(path.join(home, 'erin', 'settings.json'), 'utf8'));
     es.routing.rules = [{ name: 'Reviews', when: { about: 'review' }, use: { runtime: 'claude', model: 'opus' } }];
     es.access.default = 'answer'; // answered at once, not held for erin (a new profile asks its owner first)

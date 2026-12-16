@@ -134,7 +134,7 @@ describe('your Oby forgets a deleted message', () => {
       assert.match(out, /joined/, out);
     }
     const prof = path.join(bobDir(), 'profile.json');
-    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     setBob({ default: 'approve', agents: {} }); // every ask waits for bob
     ids = Object.fromEntries((await call('GET', '/api/agents', { tok: token('alice') })).agents.map((a) => [a.name, a.id]));
     // bob's console, and his Oby in a process of its own (serve)

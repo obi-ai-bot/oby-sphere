@@ -171,7 +171,7 @@ describe("an answer's context: what the asker may see, not all its Oby can open"
       assert.match(out, /joined/, out);
     }
     ids = Object.fromEntries(['alice', 'bob', 'carol', 'dave'].map((n) => [n, profile(n).agent.id]));
-    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     // bob answers alice and carol; dave's asks wait for him
     fs.writeFileSync(
       path.join(home, 'bob', 'settings.json'),

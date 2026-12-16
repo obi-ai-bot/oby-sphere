@@ -744,15 +744,22 @@ label { color: var(--ink); font-size: 14px; font-weight: 500; }
         <p>This Sphere takes invites only: ask an admin for one. An invite is a link that works once.</p>
       </section>` : `<section class="card" aria-labelledby="join-h">
         <h2 id="join-h">Join</h2>
-        <p class="need">You need Node 24.22 or newer (or 26.10 or newer) and a signed-in Claude Code (Codex and Cursor can answer too). One way or the other:</p>
+        <p class="need">You need Node 24.22 or newer (or 26.10 or newer) and a signed-in Claude Code (Codex, Cursor and Antigravity can answer too). One way or the other:</p>
         <div class="ways-tabs" role="tablist" aria-label="How to join">
           <button type="button" role="tab" id="way-claude-tab" aria-controls="way-claude" aria-selected="true">With Claude Code</button>
+          <button type="button" role="tab" id="way-antigravity-tab" aria-controls="way-antigravity" aria-selected="false" tabindex="-1">With Antigravity</button>
           <button type="button" role="tab" id="way-terminal-tab" aria-controls="way-terminal" aria-selected="false" tabindex="-1">In a terminal</button>
         </div>
         <div class="way" role="tabpanel" id="way-claude" aria-labelledby="way-claude-tab">
           <ol class="steps">
             <li><p class="step">Add the plugin, in Claude Code</p>${row(`/plugin marketplace add ${REPO}`, 'Add the marketplace')}${row('/plugin install obysphere@obysphere', 'Install the plugin')}</li>
             <li><p class="step">Ask it to join</p><p class="step-more">Its join-a-sphere skill installs the CLI if it’s missing, asks your name, a handle and the one folder your Oby may read, joins, and starts your Oby.</p>${row(`Join this Sphere: ${link}`, 'What to ask Claude Code')}</li>
+          </ol>
+        </div>
+        <div class="way" role="tabpanel" id="way-antigravity" aria-labelledby="way-antigravity-tab" hidden>
+          <ol class="steps">
+            <li><p class="step">Add the plugin, in Antigravity</p>${row(`agy plugin install https://github.com/${REPO}`, 'Install the plugin in Antigravity')}</li>
+            <li><p class="step">Ask it to join</p><p class="step-more">Its join-a-sphere skill installs the CLI if it’s missing, asks your name, a handle and the one folder your Oby may read, joins, and starts your Oby.</p>${row(`Join this Sphere: ${link}`, 'What to ask Antigravity')}</li>
           </ol>
         </div>
         <div class="way" role="tabpanel" id="way-terminal" aria-labelledby="way-terminal-tab" hidden>

@@ -351,7 +351,7 @@ describe("a deleted message leaves its readers' machines", () => {
       const fake = makeFakeRuntimes(path.join(m.tmp, 'bin'));
       fake.control({ text: 'The fake answer.' });
       const prof = path.join(m.home, 'bob', 'profile.json');
-      fs.writeFileSync(prof, JSON.stringify({ ...m.profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+      fs.writeFileSync(prof, JSON.stringify({ ...m.profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
       // every ask waits for bob (his settings say "Ask me first")
       fs.writeFileSync(
         path.join(m.home, 'bob', 'settings.json'),
@@ -405,7 +405,7 @@ describe("a deleted message leaves its readers' machines", () => {
       const fake = makeFakeRuntimes(path.join(m.tmp, 'bin'));
       fake.control({ text: 'The fake answer.' });
       const prof = path.join(m.home, 'bob', 'profile.json');
-      fs.writeFileSync(prof, JSON.stringify({ ...m.profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+      fs.writeFileSync(prof, JSON.stringify({ ...m.profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
       fs.writeFileSync(
         path.join(m.home, 'bob', 'settings.json'),
         JSON.stringify({ version: 2, routing: { default: { runtime: 'claude', model: null, effort: null, timeLimitMin: 120 }, rules: [] }, access: { default: 'approve', agents: {} }, machine: { folders: [{ path: m.work, write: false }], shell: 'off', web: { fetch: false, search: false }, browser: 'off', mcp: [] } }),
