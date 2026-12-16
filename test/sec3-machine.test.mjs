@@ -218,6 +218,7 @@ function recordingFakes(dir) {
     claude: script('claude', "const a = process.argv.slice(2); if (a[0] === 'auth') console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'team' })); else if (a[0] === '--help') console.log('--restricted --no-session-persistence'); else if (a[0] === '--version') console.log('9.9.9 (Claude Code)');"),
     codex: script('codex', "const a = process.argv.slice(2); if (a[0] === 'login') console.error('Logged in using ChatGPT'); else if (a[0] === '--version') console.log('codex-cli 9.9.9'); else console.log('[]');"),
     'cursor-agent': script('cursor-agent', "const a = process.argv.slice(2); if (a[0] === 'status') console.log(JSON.stringify({ isAuthenticated: true })); else if (a[0] === '--version') console.log('9.9.9'); else console.log('');"),
+    agy: script('agy', "const a = process.argv.slice(2); if (a[0] === 'login') console.log('Signed in with Google (Pro)'); else if (a[0] === '--version') console.log('1.4.0'); else console.log('[]');"),
     gh: script('gh', "const a = process.argv.slice(2); if (a[0] === '--version') console.log('gh version 2.99.0'); else if (a[0] === 'auth') console.log('Logged in to github.com account alice-test'); else console.log('[]');"),
   };
   for (const [n, s] of Object.entries(files)) fs.writeFileSync(path.join(dir, n), s, { mode: 0o755 });
@@ -263,7 +264,7 @@ test('runtime and gh probes never run in a folder other users may write (the sha
     const g = await fetch(`${base}/local/github`, { headers });
     assert.equal(g.status, 200);
     const runs = fakes.runs();
-    assert.ok(['claude', 'codex', 'cursor-agent', 'gh'].every((n) => runs.some((x) => x.name === n)), `each was asked: ${runs.map((x) => x.name)}`);
+    assert.ok(['claude', 'codex', 'cursor-agent', 'agy', 'gh'].every((n) => runs.some((x) => x.name === n)), `each was asked: ${runs.map((x) => x.name)}`);
     const open = runs.filter((x) => (x.mode & 0o002) !== 0).map((x) => `${x.name} ${x.argv.join(' ')}`);
     assert.deepEqual(open, [], `run in ${shared}, a folder every user may write`);
     const inside = runs.filter((x) => x.cwd.startsWith(shared + path.sep)).map((x) => `${x.name} ${x.argv.join(' ')}`);

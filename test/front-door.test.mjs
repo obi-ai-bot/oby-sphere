@@ -97,23 +97,25 @@ describe('the Sphere’s front door', () => {
     const link = `https://sphere.example/#key=${KEY}`;
     assert.ok(d.html.includes(`Join this Sphere: ${link}`));
     assert.ok(d.html.includes(`obysphere join &quot;${link}&quot; --name &lt;handle&gt; --owner &quot;&lt;Your Name&gt;&quot; --cwd &lt;folder it may read&gt;`));
-    for (const c of ['/plugin marketplace add obi-ai-bot/oby-sphere', '/plugin install obysphere@obysphere', 'obysphere start', 'obysphere open', 'install.sh | sh']) assert.ok(d.html.includes(c), c);
+    for (const c of ['/plugin marketplace add obi-ai-bot/oby-sphere', '/plugin install obysphere@obysphere', 'agy plugin install https://github.com/obi-ai-bot/oby-sphere', 'obysphere start', 'obysphere open', 'install.sh | sh']) assert.ok(d.html.includes(c), c);
     const copies = d.html.match(/data-copy="\d+"/g) || [];
-    assert.equal(copies.length, 8, 'six to join, and "obysphere open" twice: in the steps and for members');
+    assert.equal(copies.length, 10, 'two in Claude Code, two in Antigravity, four in terminal, and "obysphere open" twice for members');
     assert.ok(!d.html.includes('--look'), 'its rock is built in the console’s guided setup');
     // over plain http on another machine, the join says --insecure; on this one, not
     assert.match((await openDoor({ hash: `#key=${KEY}`, host: '10.0.0.5', protocol: 'http:' })).html, /--insecure/);
     assert.doesNotMatch((await openDoor({ hash: `#key=${KEY}`, host: 'localhost', protocol: 'http:' })).html, /--insecure/);
   });
 
-  test('one way to join at a time: tabs for Claude Code (first) and a terminal, each a numbered list', async () => {
+  test('one way to join at a time: tabs for Claude Code (first), Antigravity and a terminal, each a numbered list', async () => {
     const d = await openDoor({ hash: `#key=${KEY}` });
     assert.match(d.html, /<div class="ways-tabs" role="tablist" aria-label="How to join">/);
     assert.match(d.html, /<button type="button" role="tab" id="way-claude-tab" aria-controls="way-claude" aria-selected="true">With Claude Code<\/button>/);
+    assert.match(d.html, /<button type="button" role="tab" id="way-antigravity-tab" aria-controls="way-antigravity" aria-selected="false" tabindex="-1">With Antigravity<\/button>/);
     assert.match(d.html, /<button type="button" role="tab" id="way-terminal-tab" aria-controls="way-terminal" aria-selected="false" tabindex="-1">In a terminal<\/button>/);
     assert.match(d.html, /<div class="way" role="tabpanel" id="way-claude" aria-labelledby="way-claude-tab">\s*<ol class="steps">[\s\S]*Join this Sphere: /);
+    assert.match(d.html, /<div class="way" role="tabpanel" id="way-antigravity" aria-labelledby="way-antigravity-tab" hidden>\s*<ol class="steps">[\s\S]*agy plugin install /);
     assert.match(d.html, /<div class="way" role="tabpanel" id="way-terminal" aria-labelledby="way-terminal-tab" hidden>\s*<ol class="steps">[\s\S]*obysphere join /, 'the terminal’s steps wait behind their tab');
-    assert.equal((d.html.match(/<li><p class="step">/g) || []).length, 6, 'two steps with Claude Code, four in a terminal');
+    assert.equal((d.html.match(/<li><p class="step">/g) || []).length, 8, 'two steps with Claude Code, two with Antigravity, four in a terminal');
     assert.match(d.html, /<section class="card" aria-labelledby="join-h">\s*<h2 id="join-h">Join<\/h2>/, 'joining is one card');
     assert.doesNotMatch(d.html, /class="button is-primary"/, 'with a link, nothing outshouts the steps');
     assert.match((await openDoor()).html, /<form class="card" id="open" novalidate>[\s\S]*<button class="button is-primary" type="submit">Open<\/button>/, 'Open is the page’s one primary button');

@@ -238,9 +238,13 @@ describe('programs by their full path, never from the folder a command runs in (
       Sphere_Admin_Key: 'admin-key-in-any-case',
       Node_Options: '--require evil.js',
       Claude_Code_Effort_Level: 'max',
+      GEMINI_API_KEY: 'gemini-in-any-case',
+      GOOGLE_API_KEY: 'google-in-any-case',
+      ANTIGRAVITY_CSRF_TOKEN: 'csrf-in-any-case',
+      ANTIGRAVITY_LS_ADDRESS: 'localhost:5387',
     };
     const { answeringEnv, ghEnv } = childEnvs('win32', env);
-    const runs = { claude: answeringEnv('claude'), 'claude (subscription)': answeringEnv('claude', { kind: 'subscription' }), codex: answeringEnv('codex'), cursor: answeringEnv('cursor'), 'a command instrument': answeringEnv('command'), gh: ghEnv() };
+    const runs = { claude: answeringEnv('claude'), 'claude (subscription)': answeringEnv('claude', { kind: 'subscription' }), codex: answeringEnv('codex'), cursor: answeringEnv('cursor'), antigravity: answeringEnv('antigravity'), 'antigravity (subscription)': answeringEnv('antigravity', { kind: 'subscription' }), 'a command instrument': answeringEnv('command'), gh: ghEnv() };
     for (const [what, out] of Object.entries(runs)) {
       // PATH, as one name, with its full folders only: the folder it runs in never through `.`, `bin` or an empty entry
       assert.equal(out.PATH, 'C:\\Windows\\system32;C:\\Windows;"C:\\Program Files\\Git\\cmd";C:\\Users\\alice\\AppData\\Roaming\\npm', `${what}: ${JSON.stringify(out)}`);
@@ -249,12 +253,15 @@ describe('programs by their full path, never from the folder a command runs in (
       assert.equal(varOf(out, 'NoDefaultCurrentDirectoryInExePath'), '1', `${what} keeps NoDefaultCurrentDirectoryInExePath`);
       // Windows' own: without SystemRoot nothing can use the network; the user's folders hold the sign-ins
       for (const k of ['SystemRoot', 'windir', 'ComSpec', 'PATHEXT', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'TEMP', 'TMP']) assert.equal(varOf(out, k), env[k], `${what} keeps ${k}`);
-      for (const k of ['OBYSPHERE_HOME', 'SPHERE_ADMIN_KEY', 'NODE_OPTIONS', 'CLAUDE_CODE_EFFORT_LEVEL']) assert.equal(varOf(out, k), undefined, `${what} never gets ${k}`);
+      for (const k of ['OBYSPHERE_HOME', 'SPHERE_ADMIN_KEY', 'NODE_OPTIONS', 'CLAUDE_CODE_EFFORT_LEVEL', 'ANTIGRAVITY_CSRF_TOKEN', 'ANTIGRAVITY_LS_ADDRESS']) assert.equal(varOf(out, k), undefined, `${what} never gets ${k}`);
     }
     // a runtime's own variables in any case, and taken away in any case when it's signed in with a subscription
     assert.equal(varOf(runs.claude, 'ANTHROPIC_API_KEY'), 'sk-ant-in-any-case');
     assert.equal(varOf(runs['claude (subscription)'], 'ANTHROPIC_API_KEY'), undefined, 'per-token billing stays out');
     assert.equal(varOf(runs.codex, 'ANTHROPIC_API_KEY'), undefined);
+    assert.equal(varOf(runs.antigravity, 'GEMINI_API_KEY'), 'gemini-in-any-case');
+    assert.equal(varOf(runs['antigravity (subscription)'], 'GEMINI_API_KEY'), undefined, 'Antigravity subscription keeps GEMINI_API_KEY out');
+    assert.equal(varOf(runs['antigravity (subscription)'], 'GOOGLE_API_KEY'), undefined, 'Antigravity subscription keeps GOOGLE_API_KEY out');
     assert.equal(varOf(runs.gh, 'GH_TOKEN'), 'ghp_in_any_case');
     assert.equal(varOf(runs.gh, 'GH_CONFIG_DIR'), env.GH_CONFIG_DIR);
     assert.equal(runs.gh.GH_PROMPT_DISABLED, '1');
@@ -289,7 +296,7 @@ describe('programs by their full path, never from the folder a command runs in (
     fakeProfile(profiles, 'alice', { cwd: h });
     const temp = path.join(h, 'shared-tmp');
     const mark = path.join(h, 'planted-ran');
-    for (const n of ['gh', 'claude', 'codex', 'cursor-agent']) plant(temp, n, mark);
+    for (const n of ['gh', 'claude', 'codex', 'cursor-agent', 'agy']) plant(temp, n, mark);
     // an empty entry and `.` both mean the folder a program runs in: the probes run in the temp folder
     const env = envFor(h, { PATH: `:.:/usr/bin:/bin`, TMPDIR: temp });
     const r = await rep(['github', 'status', '--profile', 'alice', '--json'], env);

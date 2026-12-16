@@ -214,7 +214,7 @@ describe('what an ask can reach: hops, identity, topics, limits, held answers, l
     const { out } = await rep(['join', `${proxyBase}/#key=${KEY}`, '--name', 'bob', '--owner', 'Bob Test', '--cwd', work]);
     assert.match(out, /joined/, out);
     const prof = path.join(bobDir(), 'profile.json');
-    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     setBob();
     const { agents } = await call('GET', '/api/agents', { tok: token('alice') });
     ids = Object.fromEntries(agents.map((a) => [a.name, a.id]));
@@ -392,12 +392,12 @@ describe('what an ask can reach: hops, identity, topics, limits, held answers, l
     assert.ok(allowed('git diff README.md sub/a.txt'), 'two paths inside the folder stay');
     // the sandbox: transcripts, histories, other runtimes' sessions, a deployed Sphere's keys, ~/Library
     const denyRead = run.settings.sandbox.filesystem.denyRead;
-    for (const h of ['.claude/projects', '.claude/history.jsonl', '.codex', '.cursor', '.local/share/obysphere', '.zsh_history', '.bash_history', '.zsh_sessions', 'Library']) assert.ok(denyRead.includes(path.join(os.homedir(), h)), `~/${h}`);
+    for (const h of ['.claude/projects', '.claude/history.jsonl', '.codex', '.cursor', '.gemini', '.local/share/obysphere', '.zsh_history', '.bash_history', '.zsh_sessions', 'Library']) assert.ok(denyRead.includes(path.join(os.homedir(), h)), `~/${h}`);
     assert.ok(denyRead.includes('**/*.keys') && denyRead.includes('**/.local/share/obysphere/servers/**'), "a deployed Sphere's keys, anywhere");
     assert.ok(deny.includes('Read(**/*.keys)'));
     // a writable folder (trusted carol): the files that steer later runs are never written
-    for (const f of ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md', '.cursorrules']) assert.ok(deny.includes(`Edit(**/${f})`), f);
-    for (const d of ['.github/**', '.gitattributes']) assert.ok(deny.includes(`Edit(**/${d})`), d);
+    for (const f of ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md', '.cursorrules', 'GEMINI.md']) assert.ok(deny.includes(`Edit(**/${f})`), f);
+    for (const d of ['.github/**', '.gitattributes', '.gemini/**', '.agents/**', '.agent/**']) assert.ok(deny.includes(`Edit(**/${d})`), d);
   });
 
   test('shell: read: a folder inside a private place (iCloud Drive, in ~/Library): the sandbox still keeps out the rest of that place', async () => {

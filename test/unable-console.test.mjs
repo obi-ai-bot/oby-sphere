@@ -190,9 +190,9 @@ describe("Settings › Answers: when your runtime can't answer", () => {
       esc,
       SET: { settings: { routing: { default: { runtime: 'claude' } }, availability } },
       envRuntime: (id) => envReady[id] || null,
-      rtLabel: (id) => ({ claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' }[id] || id),
+      rtLabel: (id) => ({ claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor', antigravity: 'Antigravity' }[id] || id),
       trustedOnly: (id) => id !== 'claude',
-      runtimeOptions: () => ['claude', 'codex', 'cursor', 'other'].map((v) => ({ value: v, label: v })),
+      runtimeOptions: () => ['claude', 'codex', 'cursor', 'antigravity', 'other'].map((v) => ({ value: v, label: v })),
     };
     const f = sandbox([...CTLS, 'fid', 'swRow', 'RUNTIME_IDS', 'AVAIL_DEFAULTS', 'UNABLE_WORDS', 'UNABLE_SUB', 'otherRuntimePick', 'availabilityHtml'], ctx);
     return { html: f.availabilityHtml(), f, ctx };
@@ -216,11 +216,13 @@ describe("Settings › Answers: when your runtime can't answer", () => {
     for (const bad of ['<select', 'type="number"', 'type="time"', 'type="checkbox"']) assert.ok(!html.includes(bad), bad);
   });
 
-  test('Another runtime: a runtime to pick, among the three; Codex and Cursor for trusted Obys only', () => {
+  test('Another runtime: a runtime to pick, among the four; Codex, Cursor and Antigravity for trusted Obys only', () => {
     const { html } = render({ ...DEFAULTS, whenUnable: 'other', otherRuntime: 'codex' });
     assert.match(html, /data-k="availability\.otherRuntime"/);
     assert.match(html, /Codex answers trusted Obys only: anyone else’s ask is declined\./);
     assert.match(html, /Another runtime answers it\./);
+    const agy = render({ ...DEFAULTS, whenUnable: 'other', otherRuntime: 'antigravity' }).html;
+    assert.match(agy, /Antigravity answers trusted Obys only: anyone else’s ask is declined\./);
     const claude = render({ ...DEFAULTS, whenUnable: 'other', otherRuntime: 'claude' }).html;
     assert.ok(!/trusted Obys only/.test(claude));
     assert.match(render({ ...DEFAULTS, whenUnable: 'decline' }).html, /The asker is told your Oby can’t answer it right now\./);

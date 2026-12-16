@@ -425,7 +425,7 @@ describe("a Sphere that doesn't seal: the asks of an Oby you decline", () => {
     }
     ids = Object.fromEntries((await call('GET', '/api/agents', { tok: token('alice') })).agents.map((a) => [a.name, a.id]));
     const prof = path.join(home, 'bob', 'profile.json');
-    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     fs.writeFileSync(
       path.join(home, 'bob', 'settings.json'),
       JSON.stringify({ version: 2, routing: { default: { runtime: 'claude', model: null, effort: null, timeLimitMin: 10 }, rules: [] }, access: { default: 'answer', agents: { mallory: 'decline' } }, machine: { folders: [{ path: work, write: false }], shell: 'off', web: { fetch: false, search: false }, browser: 'off', mcp: [] } }),

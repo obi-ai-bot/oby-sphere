@@ -219,6 +219,24 @@ describe('the plugin and its marketplace', () => {
     assert.ok(fs.existsSync(resolve(starts[0].args[0])));
   });
 
+  test('Antigravity native plugin files: plugin.json, mcp_config.json and root hooks.json', () => {
+    const agyManifest = readJson(path.join(PLUGIN, 'plugin.json'));
+    const claudeManifest = readJson(path.join(PLUGIN, '.claude-plugin', 'plugin.json'));
+    for (const k of Object.keys(agyManifest)) {
+      assert.ok(['name', 'displayName', 'version', 'description', 'logo', 'suggestedPrompts', 'author', 'homepage', 'repository', 'disabled'].includes(k), `unexpected plugin.json field ${k}`);
+    }
+    assert.equal(agyManifest.name, 'obysphere');
+    assert.equal(agyManifest.version, claudeManifest.version);
+    assert.ok(fs.existsSync(path.join(PLUGIN, agyManifest.logo)), 'logo exists');
+    assert.equal(agyManifest.suggestedPrompts.length, 3);
+    const mcpCfg = readJson(path.join(PLUGIN, 'mcp_config.json'));
+    assert.deepEqual(mcpCfg.mcpServers.obysphere, { command: 'node', args: ['${PLUGIN_ROOT}/scripts/mcp.mjs'] });
+    const rootHooks = readJson(path.join(PLUGIN, 'hooks.json'));
+    assert.equal(rootHooks['obysphere-inbox'].SessionStart[0].command, 'node ./scripts/session-start.mjs --antigravity');
+    assert.equal(rootHooks['obysphere-guard'].PreToolUse[0].matcher, '*');
+    assert.equal(rootHooks['obysphere-guard'].PreToolUse[0].hooks[0].command, 'node ./scripts/guard.mjs --antigravity');
+  });
+
   test('no top-level bin/ (organization sync refuses it), and scripts without dependencies', () => {
     assert.ok(!fs.existsSync(path.join(PLUGIN, 'bin')));
     for (const f of fs.readdirSync(SCRIPTS)) {
@@ -682,10 +700,10 @@ describe('finding the CLI (scripts/find-cli.mjs)', () => {
 // ================================================================ the SessionStart hook
 
 describe('the SessionStart hook (scripts/session-start.mjs)', () => {
-  const runHook = (env) =>
+  const runHook = (env, args = []) =>
     new Promise((resolve) => {
       const started = Date.now();
-      const p = spawn(process.execPath, [HOOK], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+      const p = spawn(process.execPath, [HOOK, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
       let out = '';
       let err = '';
       p.stdout.on('data', (d) => (out += d));
@@ -773,6 +791,24 @@ describe('the SessionStart hook (scripts/session-start.mjs)', () => {
     const r = spawnSync(path.join(c.node, command), args.map((a) => a.replaceAll('${CLAUDE_PLUGIN_ROOT}', PLUGIN)), { env, encoding: 'utf8', input: '{}' });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(JSON.parse(r.stdout).systemMessage, '2 asks wait for you');
+  });
+
+  test('--antigravity emits strict SessionStart injectSteps protojson on inbox items, and {} otherwise', async () => {
+    const c = computer();
+    c.installApp();
+    c.join();
+    const got = await runHook({ ...c.env, FAKE_MODE: 'json' }, ['--antigravity']);
+    assert.equal(got.code, 0, got.err);
+    assert.deepEqual(JSON.parse(got.out), { injectSteps: [{ systemMessage: { systemMessage: 'Waiting for you: 2 asks.' } }] });
+    for (const mode of ['', 'text', 'fail']) {
+      const empty = await runHook({ ...c.env, FAKE_MODE: mode }, ['--antigravity']);
+      assert.equal(empty.code, 0, empty.err);
+      assert.deepEqual(JSON.parse(empty.out), {}, `mode=${mode || 'empty'}`);
+    }
+    const noCli = computer();
+    const quiet = await runHook(noCli.env, ['--antigravity']);
+    assert.equal(quiet.code, 0);
+    assert.deepEqual(JSON.parse(quiet.out), {});
   });
 });
 

@@ -135,7 +135,7 @@ describe('the obysphere command', () => {
       'obysphere ask', 'obysphere mcp-config', 'inbox --hook', 'notify test', 'admin claim', 'admin status | grant <handle> | revoke <handle> | rotate-key', 'admin rename "<new name>"', 'admin release <handle>', 'admin policy', 'admin invite [--admin] [--expires 7d]', 'admin invites [--json] | uninvite <id>', '--join invites|key', 'github status',
       'instruments new | list | check | remove', 'menubar [on | off]', 'update [--check] [--rollback] [--allow-downgrade]', 'version | doctor', 'server start', 'server deploy vercel --project <name> [--scope <team>]', 'server deploy docker | railway', 'server update', 'server status'])
       assert.ok(r.stdout.includes(w), `help mentions ${w}`);
-    for (const head of ['Join and run your Oby', 'Ask and read', 'Claude Code and Cursor', 'Notifications and the menu bar', 'GitHub', 'Admins', 'Keep it up to date', 'Run a Sphere']) assert.match(r.stdout, new RegExp(`^${head}$`, 'm'));
+    for (const head of ['Join and run your Oby', 'Ask and read', 'Claude Code, Cursor and Antigravity', 'Notifications and the menu bar', 'GitHub', 'Admins', 'Keep it up to date', 'Run a Sphere']) assert.match(r.stdout, new RegExp(`^${head}$`, 'm'));
     assert.equal((await cli(['--help'], envFor(h))).stdout, r.stdout);
     assert.equal((await cli([], envFor(h))).stdout, r.stdout);
   });

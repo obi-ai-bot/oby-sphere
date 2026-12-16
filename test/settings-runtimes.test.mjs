@@ -24,6 +24,7 @@ test('each runtime’s row: dot, name, state and its end, then its command on a 
     { id: 'claude', label: 'Claude Code', installed: true, signedIn: true, auth: { plan: 'team' }, version: '2.1.316' },
     { id: 'codex', label: 'Codex', installed: false, install: 'npm install -g @openai/codex' },
     { id: 'cursor', label: 'Cursor', installed: true, signedIn: false, signIn: 'cursor-agent login', version: '2026.05.15-3f71873' },
+    { id: 'antigravity', label: 'Antigravity', installed: true, signedIn: true, auth: { plan: 'pro' }, version: '1.4.0' },
   ];
   const html = run(['runtimesHtml'], 'runtimesHtml()', {
     SET: {}, runtimeIds: () => runtimes.map((r) => r.id), envRuntime: (id) => runtimes.find((r) => r.id === id),
@@ -31,17 +32,19 @@ test('each runtime’s row: dot, name, state and its end, then its command on a 
     andList: (xs) => xs.join(', '), sentence: (t) => t,
   }, ['cmdHtml', 'TRUSTED_TAG']);
   const rows = [...html.matchAll(/<div class="set-rt">([\s\S]*?)\n {6}<\/div>/g)].map((m) => m[1]);
-  assert.equal(rows.length, 3);
+  assert.equal(rows.length, 4);
   // the order the grid places them in: a command last, so it takes the next line
   const parts = (row) => [...row.matchAll(/class="(status|set-rt-name|set-rt-state|set-rt-end|set-cmd)"/g)].map((m) => m[1]);
   assert.deepEqual(parts(rows[0]), ['status', 'set-rt-name', 'set-rt-state', 'set-rt-end']);
   assert.deepEqual(parts(rows[1]), ['status', 'set-rt-name', 'set-rt-state', 'set-rt-end', 'set-cmd']);
   assert.deepEqual(parts(rows[2]), ['status', 'set-rt-name', 'set-rt-state', 'set-rt-end', 'set-cmd']);
+  assert.deepEqual(parts(rows[3]), ['status', 'set-rt-name', 'set-rt-state', 'set-rt-end']);
   assert.match(rows[0], /<span class="set-rt-state">Signed in · Team plan<\/span>\s*<span class="set-rt-end"><span class="set-rt-ver">2\.1\.316<\/span><\/span>/);
   assert.match(rows[1], /<span class="set-rt-state">Not installed\. In Terminal:<\/span>\s*<span class="set-rt-end"><span class="set-tag">Trusted Obys only<\/span><\/span>/);
   assert.match(rows[1], /<code class="mono">npm install -g @openai\/codex<\/code><button type="button" class="set-button sm" data-copy="npm install -g @openai\/codex" aria-label="Copy: npm install -g @openai\/codex">Copy<\/button>/);
   assert.match(rows[2], /<span class="set-rt-end"><span class="set-tag">Trusted Obys only<\/span><span class="set-rt-ver">2026\.05\.15-3f71873<\/span><\/span>/);
   assert.match(rows[2], /<code class="mono">cursor-agent login<\/code>/);
+  assert.match(rows[3], /<span class="set-rt-state">Signed in · Pro plan<\/span>\s*<span class="set-rt-end"><span class="set-tag">Trusted Obys only<\/span><span class="set-rt-ver">1\.4\.0<\/span><\/span>/);
 });
 
 test('one grid: the end always at the right edge, a command from the state column to it, at every width', () => {

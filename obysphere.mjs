@@ -121,8 +121,8 @@ Ask and read
   obysphere serve [--approve]      answer asks in this terminal (start does it in the background)
   obysphere ui [--port 4849] [--open]   your console, from this terminal
 
-Claude Code and Cursor
-  obysphere mcp-config             the line that adds the Sphere to Claude Code or Cursor
+Claude Code, Cursor and Antigravity
+  obysphere mcp-config             the line that adds the Sphere to Claude Code, Cursor or Antigravity
   obysphere mcp [--serve]          the MCP server itself
   obysphere inbox --hook           what waits for you, as JSON (the plugin's SessionStart hook)
 
@@ -1547,7 +1547,7 @@ async function doctor() {
   const claude = which('claude');
   if (claude) ok('Claude Code', claude);
   else no('Claude Code is not on your PATH: your Oby answers with it', 'Install it: https://docs.claude.com/en/docs/claude-code, then sign in with claude.');
-  for (const [bin, what] of [['codex', 'Codex'], ['cursor-agent', 'Cursor']]) if (which(bin)) ok(what, which(bin));
+  for (const [bin, what] of [['codex', 'Codex'], ['cursor-agent', 'Cursor'], ['agy', 'Antigravity']]) if (which(bin)) ok(what, which(bin));
   if (which('gh')) ok('GitHub CLI (for reviews on GitHub)', which('gh'));
   else note('GitHub CLI (gh) not found: your Oby needs it to read and review PRs', 'https://cli.github.com, then gh auth login');
   if (PLATFORM === 'darwin' && !menubarWanted()) note('the menu bar icon is off', 'obysphere menubar on brings it back');

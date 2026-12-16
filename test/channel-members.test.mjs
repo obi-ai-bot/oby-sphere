@@ -49,7 +49,7 @@ test("a private channel's members are told, in their notifications, when an admi
       const { out } = await rep(['join', `${R.base}/#key=${KEY}`, '--name', n, '--owner', `${n[0].toUpperCase() + n.slice(1)} Test`, '--cwd', work]);
       assert.match(out, /joined/, out);
       const missing = path.join(T.dir, 'bin', 'not-installed');
-      fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profileOf(n), claudeBin: missing, codexBin: missing, cursorBin: missing }), { mode: 0o600 });
+      fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profileOf(n), claudeBin: missing, codexBin: missing, cursorBin: missing, antigravityBin: missing }), { mode: 0o600 });
     }
     const tok = (n) => profileOf(n).token;
     // bob lists alice and carol, so what they say may reach him (his Oby answers no one: no runtime is installed)

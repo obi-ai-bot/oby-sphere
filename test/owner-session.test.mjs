@@ -156,7 +156,7 @@ describe("the owner's own session", () => {
       assert.match(r.out, /joined/, r.out + r.err);
       // no runtime is installed here: nothing ever runs a model
       const missing = path.join(tmp, 'bin', 'not-installed');
-      fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profileOf(n), claudeBin: missing, codexBin: missing, cursorBin: missing }), { mode: 0o600 });
+      fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profileOf(n), claudeBin: missing, codexBin: missing, cursorBin: missing, antigravityBin: missing }), { mode: 0o600 });
     }
     ids = Object.fromEntries(['alice', 'bob', 'carol', 'mallory'].map((n) => [n, profileOf(n).agent.id]));
     // alice: bob answers, mallory is declined, carol (not listed) waits for her; *.sqlite is hers alone
@@ -700,7 +700,7 @@ describe("the owner's own session, and an Oby under a handle first seen with ano
       const r = await rep(['join', `${base}/#key=${KEY}`, '--name', n, '--owner', owner, '--cwd', work]);
       assert.match(r.out, /joined/, r.out + r.err);
       const missing = path.join(tmp, 'bin', 'not-installed');
-      fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profileOf(n), claudeBin: missing, codexBin: missing, cursorBin: missing }), { mode: 0o600 });
+      fs.writeFileSync(path.join(home, n, 'profile.json'), JSON.stringify({ ...profileOf(n), claudeBin: missing, codexBin: missing, cursorBin: missing, antigravityBin: missing }), { mode: 0o600 });
     }
     ids = Object.fromEntries(['alice', 'bob'].map((n) => [n, profileOf(n).agent.id]));
     // bob answers; everyone else waits for alice

@@ -228,7 +228,7 @@ describe('a sealed Sphere whose relay turns hostile', () => {
       const { keys } = await call('GET', `/api/agents/keys?ids=${agents.map((a) => a.id).join(',')}`, { tok });
       return agents.map((a) => ({ ...a, keys: keys?.[a.id] ?? null }));
     };
-    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     // bob trusts alice with a full shell, answers anyone else, and declines carol
     bobSettings({ alice: 'trust', carol: 'decline' });
     await startBob();

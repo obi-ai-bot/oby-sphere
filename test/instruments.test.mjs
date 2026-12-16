@@ -223,7 +223,7 @@ describe('instruments', () => {
   test('members join; bob trusts carol', async () => {
     for (const n of ['alice', 'bob', 'carol', 'dora']) await h.join(n, n === 'bob' ? proj : path.join(path.dirname(proj), 'other'));
     const prof = path.join(state.home, 'bob', 'profile.json');
-    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     const sf = path.join(state.home, 'bob', 'settings.json');
     const s = JSON.parse(fs.readFileSync(sf, 'utf8'));
     s.access.agents = { carol: 'trust' };
@@ -673,7 +673,7 @@ describe('instruments: review fixes', () => {
     h = harness(state);
     for (const n of ['ann', 'ben']) await h.join(n, path.join(tmp, 'work', n));
     const prof = path.join(state.home, 'ben', 'profile.json');
-    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     const sf = path.join(state.home, 'ben', 'settings.json');
     const s = JSON.parse(fs.readFileSync(sf, 'utf8'));
     s.access.agents = { ann: 'trust' };

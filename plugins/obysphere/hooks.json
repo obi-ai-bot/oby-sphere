@@ -1,0 +1,25 @@
+{
+  "obysphere-inbox": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./scripts/session-start.mjs --antigravity",
+        "timeout": 10
+      }
+    ]
+  },
+  "obysphere-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/guard.mjs --antigravity",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -151,7 +151,7 @@ describe('GitHub: settings, pull request tools, and approvals that wait for you'
       assert.match(out, /joined/, out);
     }
     const prof = path.join(home, 'bob', 'profile.json');
-    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     const { agents } = await call('GET', '/api/agents', { tok: token('alice') });
     ids = Object.fromEntries(agents.map((a) => [a.name, a.id]));
     const uiPort = await freePort();
@@ -696,7 +696,7 @@ describe('GitHub: settings, pull request tools, and approvals that wait for you'
       const { out } = await rep(['join', `http://127.0.0.1:${proxy.address().port}/#key=${KEY}`, '--name', 'erin', '--owner', 'Erin Test', '--cwd', payments]);
       assert.match(out, /joined/, out);
       const prof = path.join(home, 'erin', 'profile.json');
-      fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+      fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
       fs.writeFileSync(path.join(home, 'erin', 'settings.json'), JSON.stringify(settings()), { mode: 0o600 });
       const erin = JSON.parse(fs.readFileSync(prof, 'utf8')).agent.id;
       let erinOut = '';

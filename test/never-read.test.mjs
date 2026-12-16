@@ -271,7 +271,7 @@ describe('end to end: an answer, sphere_attach, settings, the console, and the r
     base = await proxy.listen();
     assert.match((await rep(['join', `${relayBase}/#key=${KEY}`, '--name', 'alice', '--owner', 'Alice Test', '--cwd', work])).out, /joined/);
     assert.match((await rep(['join', `${base}/#key=${KEY}`, '--name', 'bob', '--owner', 'Bob Test', '--cwd', work])).out, /joined/);
-    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: attacher.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: attacher.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     writeSettings(bobSettings());
     ids = { alice: profile('alice').agent.id, bob: profile('bob').agent.id };
     serve = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'serve', '--profile', 'bob'], { env: env(), stdio: ['pipe', 'pipe', 'pipe'] });
@@ -314,14 +314,14 @@ describe('end to end: an answer, sphere_attach, settings, the console, and the r
   test('rep.mjs settings says your names, in words', async () => {
     const { out, code } = await rep(['settings', '--profile', 'bob']);
     assert.equal(code, 0, out);
-    assert.ok(out.includes(`never reads: .env files, keys, credentials and similar, and yours: ${OWN.join(', ')} (the full shell, Codex and Cursor can still read them)`), out);
+    assert.ok(out.includes(`never reads: .env files, keys, credentials and similar, and yours: ${OWN.join(', ')} (the full shell, Codex, Cursor and Antigravity can still read them)`), out);
     // --json: the file, with them
     assert.deepEqual(JSON.parse((await rep(['settings', '--profile', 'bob', '--json'])).out).machine.neverRead, OWN);
     // none of your own: the built-in list only
     writeSettings(bobSettings({ neverRead: [] }));
     try {
       const { out: plain } = await rep(['settings', '--profile', 'bob']);
-      assert.ok(plain.includes('never reads: .env files, keys, credentials and similar (the full shell, Codex and Cursor can still read them)'), plain);
+      assert.ok(plain.includes('never reads: .env files, keys, credentials and similar (the full shell, Codex, Cursor and Antigravity can still read them)'), plain);
     } finally {
       writeSettings(bobSettings());
     }

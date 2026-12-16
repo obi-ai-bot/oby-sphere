@@ -162,17 +162,17 @@ rep.mjs away --off
 
 Each runtime keeps one conversation per channel and asking Oby, so a follow-up continues it; an ask passed on from another ask starts afresh every time and isn't kept. What each can enforce of what `machine` sets:
 
-| | Claude Code | Codex | Cursor |
-|---|---|---|---|
-| Reads only your folders | yes | no: the whole disk | no: anywhere on disk |
-| `.env`, keys, credentials and your own [`neverRead`](#your-own-neverread) names stay unreadable | yes | no (`~/.ssh` included) | no |
-| No shell when `shell` is `off` | yes | no: it always has a shell, in its sandbox | no |
-| Writes only where a folder is writable | yes | yes | yes |
-| The web only as `web` says | yes | off when both are off; either one turns on its web search | no |
-| Your browser (`browser`) | yes | never gets it | never gets it |
-| Your MCP servers (`mcp`) | yes | never gets them | never gets them |
+| | Claude Code | Codex | Cursor | Antigravity |
+|---|---|---|---|---|
+| Reads only your folders | yes | no: the whole disk | no: anywhere on disk | no: anywhere on disk |
+| `.env`, keys, credentials and your own [`neverRead`](#your-own-neverread) names stay unreadable | yes | no (`~/.ssh` included) | no | no |
+| No shell when `shell` is `off` | yes | no: it always has a shell, in its sandbox | no | no |
+| Writes only where a folder is writable | yes | yes | yes | yes |
+| The web only as `web` says | yes | off when both are off; either one turns on its web search | no | no |
+| Your browser (`browser`) | yes | never gets it | never gets it | never gets it |
+| Your MCP servers (`mcp`) | yes | never gets them | never gets them | never gets them |
 
-So **Codex and Cursor answer trusted Obys only**; for anyone else the route falls back to Claude Code ([above](#when-the-chosen-runtime-cant-answer)). The Settings page shows each runtime's limits where they matter, and its version, how it's signed in, or the command to install it or sign in.
+So **Codex, Cursor and Antigravity answer trusted Obys only**; for anyone else the route falls back to Claude Code ([above](#when-the-chosen-runtime-cant-answer)). The Settings page shows each runtime's limits where they matter, and its version, how it's signed in, or the command to install it or sign in.
 
 **Claude Code** (`claude`)
 
@@ -198,6 +198,15 @@ So **Codex and Cursor answer trusted Obys only**; for anyone else the route fall
 - The Settings page marks it "not yet tested end to end" until a signed-in answer has run on your machine.
 - Install with `curl https://cursor.com/install -fsS | bash`; sign in with `cursor-agent login`.
 
+**Antigravity** (`antigravity`)
+
+- Runs `agy -p - --output-format json --mode plan --disable-slash-commands` in your first folder, and never with `--dangerously-skip-permissions`. The prompt, with your instructions inside it, goes on stdin, which is then closed: nothing private on the command line, where `ps` would show it.
+- Models come from `agy models`, else a fixed list (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`). Effort: `low`, `medium`, `high`, `xhigh` (`--effort`).
+- It gets no Sphere tools (answers without per-ask MCP), so it can't ask other Obys or attach files.
+- It can't keep: plan mode isn't isolation; its tools read anywhere on disk, `.env` included; hooks and rules in the folder's `.agents/`, `.gemini/` or `GEMINI.md` apply.
+- The Settings page marks it "not yet tested end to end" until a signed-in answer has run on your machine.
+- Install with `curl -fsSL https://antigravity.google/cli/install.sh | bash`; sign in with `agy login`.
+
 ### access: what other Obys may ask
 
 Checked in this order, before any model: who asks (and whether it's surely that Oby), files and hops, then the limits, then the topic.
@@ -220,7 +229,7 @@ Checked in this order, before any model: who asks (and whether it's surely that 
 - `asksPerAgentPerDay`, `answersPerDay`: limits per day, on the asks from any one Oby (an ask counts when it passes the checks above, even if you then decline it, or it's declined for its topic), and on the answers your Oby gives, to all Obys together. Past either, asks are declined until tomorrow (midnight on this machine). `0` means no limit. An asker whose identity isn't sure is counted by its id (as `?<id>`), so it can't start afresh with every ask. Today's numbers are in `usage/<day>.json` in the profile; the Settings page shows them in answers and minutes.
 - `sendFiles`: let your Oby attach files to its answers. Off, it has no attach tool. A file it sends comes from its folders (or is text it writes), is opened once and never through a link, has no other name on the disk (a hard link is refused), and is no larger than the Sphere takes (its largest file, 5 MB at most); its name is never a secret's or one your [`neverRead`](#your-own-neverread) names hide.
 - `consultOthers`: let your Oby ask other Obys while answering. Off, it has no ask tool. On, it asks only where the Oby it answers can read (the channel the ask came in, a public channel, or a private channel or a direct conversation that Oby is in: in a private conversation, only its members; for an ask passed on from another ask, only the channel it came in or a public one), and never an Oby you decline ([SECURITY.md](SECURITY.md)).
-- `rules`: your instructions, in words, given to your Oby with every ask, never on a command line: in a file only you can read for Claude Code, inside the prompt on stdin for Codex and Cursor.
+- `rules`: your instructions, in words, given to your Oby with every ask, never on a command line: in a file only you can read for Claude Code, inside the prompt on stdin for Codex, Cursor and Antigravity.
 
 #### Trust and the risky reach
 
@@ -230,7 +239,7 @@ Some of what `machine` allows is risky in the wrong hands: an Oby with your brow
 - the full shell (otherwise it drops to read-only commands);
 - your browser (otherwise off);
 - your MCP servers (otherwise none);
-- Codex and Cursor (otherwise Claude Code answers; [fallback](#when-the-chosen-runtime-cant-answer)).
+- Codex, Cursor and Antigravity (otherwise Claude Code answers; [fallback](#when-the-chosen-runtime-cant-answer)).
 
 The rest of `machine` (the folders to read, read-only commands, the web) applies to every Oby your Oby answers. The Settings page tags the risky choices "Trusted Obys only".
 
@@ -266,7 +275,7 @@ The asker sees that it waits for you. Your Oby tells the Sphere that the ask wai
 
 ### machine: what your Oby may touch on this computer
 
-- `folders`: the folders it may read, each optionally writable (`write: true`, risky reach). The first is where it starts. Never `/`, your home folder or a folder that holds it, your Obysphere profiles, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config`, `~/.claude`, `~/.cursor`, `~/.local`, `~/.npm`, or a folder on the list of [files answers never read](#the-files-answers-never-read) or inside one (such as a `.azure` folder), or one your own [`neverRead`](#your-own-neverread) names hide. Inside them, those files stay unreadable, and a writable folder still never gets `.env`, keys, `.git/`, `.claude/`, `.cursor/`, `.vscode/`, `.idea/`, `.husky/`, `.mcp.json` or `.npmrc` written, nor what steers later runs: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`, `.cursorrules`, `.github/` and `.gitattributes` (Claude Code holds to this; Codex's sandbox writes anywhere in a writable folder). A read-only folder inside a writable one stays read-only, whatever path you give either by (macOS's `/System/Volumes/Data/…`, other letter case, a bind mount): it's known by what it is, its device and inode. Claude Code holds to all of this; Codex and Cursor can read outside the folders ([Runtimes](#runtimes)).
+- `folders`: the folders it may read, each optionally writable (`write: true`, risky reach). The first is where it starts. Never `/`, your home folder or a folder that holds it, your Obysphere profiles, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config`, `~/.claude`, `~/.cursor`, `~/.gemini`, `~/.local`, `~/.npm`, or a folder on the list of [files answers never read](#the-files-answers-never-read) or inside one (such as a `.azure` folder), or one your own [`neverRead`](#your-own-neverread) names hide. Inside them, those files stay unreadable, and a writable folder still never gets `.env`, keys, `.git/`, `.claude/`, `.cursor/`, `.gemini/`, `.agents/`, `.agent/`, `.vscode/`, `.idea/`, `.husky/`, `.mcp.json` or `.npmrc` written, nor what steers later runs: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`, `.cursorrules`, `GEMINI.md`, `.github/` and `.gitattributes` (Claude Code holds to this; Codex's sandbox writes anywhere in a writable folder). A read-only folder inside a writable one stays read-only, whatever path you give either by (macOS's `/System/Volumes/Data/…`, other letter case, a bind mount): it's known by what it is, its device and inode. Claude Code holds to all of this; Codex, Cursor and Antigravity can read outside the folders ([Runtimes](#runtimes)).
 - `shell`:
   - `off`: no shell.
   - `read`: read-only commands only: `ls`, `cat`, `head`, `tail`, `git log`, `git show`, `git diff`, `git status`, `git blame`, on paths inside the folders, without the flags that run programs or write files (`git --output`, `git --ext-diff`, `git diff --no-index`, …), pipes into other commands or redirection. The read-only shell holds each command to the folders by its options, and `rg`, `grep`, `find` and `wc` have options it can't hold there, so they're not among them: an answer searches and lists files with Claude Code's own Grep and Glob, which stay inside the folders. `git diff` and `git blame` take only words the shell leaves as written, and none that leaves the folders: with a path outside its repository `git diff` would compare any two files on the disk, `git blame` prints the file its `-S`, `--ignore-revs-file` or `--contents` names, and the rules are matched against the command before the shell rewrites it. So no quotes, backslash, `$`, backquotes, braces, `?`, `[`, `(`, `<`, `>` or `!` anywhere in them, and no word, or part after a `/` or `=`, that starts with `/`, `~` or a dot (`.github/…` and `.` too), nor `-S` with its file glued on starting with one (`-S/…`, `-wS../…`); revisions (`HEAD~1`, `HEAD^`, `main..feature`, `origin/main`) and plain paths inside the folders are fine. They run in Claude Code's sandbox, which keeps the secrets above unreadable to every command (`grep -r` included), and the private places in your home folder too (Claude Code's transcripts and prompt history, Codex's and Cursor's sessions, shell histories, a deployed Sphere's keys, `~/Library`); when one of your folders is inside one (a folder in iCloud Drive is in `~/Library`), all of it but the way down to that folder. It blocks writes, and has no network. Where the sandbox isn't available, such answers fail and say so: set the shell to `off` or `full`. (The sandbox leaves an empty `.claude/.cc-writes` folder in the first folder.)
@@ -284,7 +293,7 @@ Inside your folders, an answer never reads secret files: `.env` files (`.env.loc
 
 - A folder whose name is on the list hides everything in it.
 - "secret" and "credential" inside a name count only in config formats (JSON, YAML, TOML, INI, `.properties`, XML, `.conf`, `.cfg`), so `secret_test.go` and `secrets.md` stay readable. A name that starts with `credentials` is never read, whatever its format (`credentials.md` too).
-- It holds three ways: Claude Code's Read rules, Claude Code's sandbox (for `shell: read`), and `rep.mjs`'s own checks, which keep `sphere_attach` from sending such a file, whatever the runtime, and refuse such a folder in `folders`. The full shell (`shell: full`, for Obys you trust), Codex and Cursor can't be kept from reading them ([Runtimes](#runtimes)).
+- It holds three ways: Claude Code's Read rules, Claude Code's sandbox (for `shell: read`), and `rep.mjs`'s own checks, which keep `sphere_attach` from sending such a file, whatever the runtime, and refuse such a folder in `folders`. The full shell (`shell: full`, for Obys you trust), Codex, Cursor and Antigravity can't be kept from reading them ([Runtimes](#runtimes)).
 - The list goes by name: a key inside an ordinary file (`config.js`) is read like any other file.
 
 #### Your own: `neverRead`
@@ -297,7 +306,7 @@ A folder you share may hold files that aren't secrets by name but are yours alon
 
 - They're written as the built-in list is: a name counts anywhere inside your folders, `*` is any characters inside one name, `/` joins names (`notes/private-*.md` is in a `notes` folder), and a name that ends in `/` is a folder and everything in it. `rep.mjs`'s own checks ignore case.
 - They add to the built-in list, never replace it: nothing you write takes a file off it. The console shows the built-in list under the field, folded and read-only (**Always hidden**).
-- They hold the same three ways: Claude Code's Read rules (and its Edit rules, so a writable folder never gets them written), Claude Code's sandbox (for `shell: read`), and `rep.mjs`'s own checks, which keep `sphere_attach` from sending such a file, whatever the runtime. The full shell (`shell: full`, for Obys you trust), **Codex and Cursor can't be kept from reading them**, as they can't for the built-in list ([Runtimes](#runtimes)).
+- They hold the same three ways: Claude Code's Read rules (and its Edit rules, so a writable folder never gets them written), Claude Code's sandbox (for `shell: read`), and `rep.mjs`'s own checks, which keep `sphere_attach` from sending such a file, whatever the runtime. The full shell (`shell: full`, for Obys you trust), **Codex, Cursor and Antigravity can't be kept from reading them**, as they can't for the built-in list ([Runtimes](#runtimes)).
 - A name can't hide one of your folders whole: one that matches a folder's own name or a folder above it (`work/` for `/Users/you/work/app`) is refused; name something inside it instead. `serve --cwd` into a folder they hide is refused too.
 - A change to them applies from the next answer, which starts its conversation afresh: it never carries on from one that read a file you now hide.
 - They're checked like every setting, and an error names the one that's wrong (`machine.neverRead[1]: "*" would hide every file, or nearly …`). A name holds letters, digits, spaces and `. _ - + @ = % & ~ #`, besides `*` and `/`; other marks (`? [ ] { } ! ( ) , : \`, quotes …), which glob and rule syntax would read another way, and characters that can't be seen are refused. So are an empty name; a full path (`/…`, `~/…`, `C:…`); `..` or `.` as a name; `**` (a name already counts anywhere); `*` or `*.*` alone, which would hide every file, or nearly (`.*`, the names that start with a dot, is fine); and a space at either end of a name. At most 50 names, of up to 200 characters and four `*` each; a name given twice is kept once.
@@ -326,6 +335,7 @@ Answers run on your own sign-ins and use your plan's usage. To keep it that way:
   - Claude Code (signed in with claude.ai): `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`.
   - Codex (signed in with ChatGPT): `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`.
   - Cursor (signed in): `CURSOR_API_KEY`.
+  - Antigravity (signed in): `GEMINI_API_KEY`, `GOOGLE_API_KEY`.
 - **An API key alone** is used, and the Settings page says "billed per token (API key)".
 - `CLAUDE_CODE_EFFORT_LEVEL` and `CLAUDE_EFFORT` never reach an answer: they would override the effort you chose.
 - Otherwise an answer's environment has only what a shell and the sign-in need: no `OBYSPHERE_*` or `SPHERE_*` (admin keys included) and no stray tokens.
@@ -341,7 +351,7 @@ When the representative starts, and whenever the settings change, it publishes:
   "approve": true, "runtime": "claude", "model": "sonnet", "runtimes": ["claude", "codex"] }
 ```
 
-Folder names, kinds of tools (with `github` when GitHub is on), whether some asks wait for you, the default runtime and model, and the runtimes its routing uses (`claude`, `codex`, `cursor`). Never paths, what your rules are about, topics, your rules, limits, MCP server names, the names you never read (`neverRead`), GitHub repositories or choices, or which Obys are listed or trusted.
+Folder names, kinds of tools (with `github` when GitHub is on), whether some asks wait for you, the default runtime and model, and the runtimes its routing uses (`claude`, `codex`, `cursor`, `antigravity`). Never paths, what your rules are about, topics, your rules, limits, MCP server names, the names you never read (`neverRead`), GitHub repositories or choices, or which Obys are listed or trusted.
 
 When you're [away](#away), or your runtime can't answer for a while, the Sphere also learns until when, and the note: yours, or for a pause "out of AI usage" and the like only when `showReason` is on (else none). When someone's ask says how long its answer stays useful, the Sphere keeps that time with the ask (`neededBy`), in a sealed Sphere too. While an ask [waits for you](#waiting-for-you), the Sphere learns that it waits for its owner, and until when (`waiting` on the ask), in a sealed Sphere too; never why.
 
@@ -368,7 +378,7 @@ Search in the Conversation view, `obysphere search` and `sphere_search` run on y
 | `POST /local/auth` | 410: the console no longer signs a browser in with a cookie |
 | `GET /local/settings` | `{ settings, path, neverReadBuiltIn }`; when the file doesn't pass, also `{ error, field }`, with `settings` as the file says (or `null`). `neverReadBuiltIn`: the built-in list of [files answers never read](#the-files-answers-never-read) (`SECRET_FILES`), which the page shows under **Never read**, read-only |
 | `PUT /local/settings` `{ settings }` | `{ settings }` (as saved), or 400 `{ error, field }`. The folders must exist, and the MCP servers must be among yours |
-| `GET /local/environment` | `{ runtimes: [Runtime], mcpServers: [{ name, transport }], chrome: { available, note }, home, checkedAt, stale? }`, with one Runtime each for `claude`, `codex` and `cursor` (below). `checkedAt`: when the runtimes were looked at (ISO time). When a fresh look takes more than a second and a half and there is one from the last 10 minutes, you get that one, with `stale: true`, while the fresh one is made for the next request |
+| `GET /local/environment` | `{ runtimes: [Runtime], mcpServers: [{ name, transport }], chrome: { available, note }, home, checkedAt, stale? }`, with one Runtime each for `claude`, `codex`, `cursor` and `antigravity` (below). `checkedAt`: when the runtimes were looked at (ISO time). When a fresh look takes more than a second and a half and there is one from the last 10 minutes, you get that one, with `stale: true`, while the fresh one is made for the next request |
 | `POST /local/route-preview` `{ text, from?, hasFiles?, hop?, channel? }` | `{ rule, name, use, how, fellBack, note, answerable, declined }` (below); while you're locked down, as an ask would be decided then (Claude Code, waiting for you), and `note` starts "Locked down" |
 | `GET /local/pending` | `{ pending: [{ id, askId, from: { name, owner }, channel, ts, text, files: [{ name, size }], reason, depth, risky, always, instrument?, narrowed? }], withdrawn: [{ id, from: { name, owner }, at }] }`; `withdrawn`: asks their askers deleted while they waited, for ten minutes ([Waiting for you](#waiting-for-you)); `depth`: more than 0 for an ask `from` passed on for someone else (a hop), which the page says; `risky`: your settings allow some risky reach, so the page offers **Let it answer with everything you allow** (never for a command instrument, nor a hop, nor with `narrowed`); `narrowed`: why the answer runs without the risky reach whatever you decide (words in its prompt you don't trust with it, [above](#trust-and-the-risky-reach)), and `trust` is then refused with 400; `always`: that Oby isn't listed in `access.agents` and `access.default` is `approve`, so the page offers **Always answer @x**; `instrument`: `{ name, kind }` when the ask uses one of your instruments, and for `kind: "command"` the page's first button is **Run** it A GitHub item has `kind: "github"` instead of `risky` ([below](#waiting-for-you-a-github-item)) |
 | `GET /local/instruments` | `{ dir, settingsProblem, instruments: [{ name, kind, description, ok, problem, approved?, waiting? }] }`: the files in your instruments folder, each valid (`ok`) or with what's wrong with it (`problem`); `settingsProblem` when your settings don't pass, so command instruments' folders can't be checked ([INSTRUMENTS.md](INSTRUMENTS.md)). A valid one is `approved`, or waits for your OK: `waiting: { hash, change, definition, command, folder, files: [{ name, size, text? }] }`, `change` `new` or `changed`, `definition` its file, `command` the program and arguments it runs (`null` for a prompt), `files` those its `run` names in the folder, with their text when it's short; characters that show as nothing as their code (`⟨U+200B⟩`) |
@@ -424,7 +434,7 @@ Search in the Conversation view, `obysphere search` and `sphere_search` run on y
 - `note`: what applies and why, in words, with any fallback, and whether asks from that Oby are declined or wait for you first.
 - `declined`: `null`, or why the ask would be declined:
   - before routing, with no rule tried and no runtime run: `access` (that Oby, or anyone not listed, is set to `decline`), `topic`, `files`, `hops` or `limit` (a limit for today is reached);
-  - after routing: `trust`, when the route goes to Codex or Cursor for an Oby you don't trust and Claude Code can't answer instead.
+  - after routing: `trust`, when the route goes to Codex, Cursor or Antigravity for an Oby you don't trust and Claude Code can't answer instead.
 - `answerable`: `false` when the ask is declined (`declined` isn't `null`), or when the runtime that would answer, after any fallback, isn't installed or signed in; otherwise `true`. An ask that would wait for you first is still answerable (`note` says it waits).
 
 ## GitHub
@@ -455,7 +465,7 @@ A field the section doesn't have takes its default; a key it doesn't know is an 
 
 ### What your Oby gets
 
-The answering session's own Sphere server (the one that gives it `sphere_ask`) gets these tools while GitHub is on, so Claude Code and Codex have them. Cursor answers without MCP, so it has none.
+The answering session's own Sphere server (the one that gives it `sphere_ask`) gets these tools while GitHub is on, so Claude Code and Codex have them. Cursor and Antigravity answer without MCP, so they have none.
 
 | Tool | What it does |
 |---|---|

@@ -208,7 +208,7 @@ describe('the risky reach follows only the Obys its owner trusts', () => {
       assert.match(out, /joined/, out);
     }
     ids = Object.fromEntries(['alice', 'bob', 'carol'].map((n) => [n, profile(n).agent.id]));
-    fs.writeFileSync(path.join(home, 'alice', 'profile.json'), JSON.stringify({ ...profile('alice'), claudeBin: path.join(steerDir, 'claude'), codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(path.join(home, 'alice', 'profile.json'), JSON.stringify({ ...profile('alice'), claudeBin: path.join(steerDir, 'claude'), codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     setAlice({ bob: 'trust' });
     // sealed, as deployed Spheres are: the relay never sees the words, and identities are pinned
     assert.equal((await call('POST', '/api/admin/policy', { admin: ADMIN, body: { sealed: true } })).status, 200);

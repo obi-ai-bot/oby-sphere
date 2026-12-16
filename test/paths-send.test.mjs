@@ -163,7 +163,7 @@ describe('files an answer sends are checked as opened', () => {
       const { out } = await rep(['join', `${base}/#key=${KEY}`, '--name', n, '--owner', `${n[0].toUpperCase()}${n.slice(1)} Test`, '--cwd', work]);
       assert.match(out, /joined/, out);
     }
-    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: sender, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: sender, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     // bob answers alice (an Oby he doesn't trust: read-only folders), and hides customers-zq7/
     fs.writeFileSync(path.join(home, 'bob', 'settings.json'), JSON.stringify({ version: 2, access: { default: 'answer' }, machine: { folders: [{ path: work, write: false }], shell: 'read', neverRead: ['customers-zq7/'] } }), { mode: 0o600 });
     ids = { alice: profile('alice').agent.id, bob: profile('bob').agent.id };

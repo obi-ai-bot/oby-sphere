@@ -101,6 +101,9 @@ const SAMPLES = [
   ['/home/sam/.cargo/credentials.toml', SECRET],
   ['/home/sam/.gem/credentials', SECRET],
   ['/home/sam/.codex/auth.json', SECRET], // Codex's sign-in token
+  ['/home/sam/.gemini/oauth_creds.json', SECRET], // Antigravity/Gemini sign-in token
+  ['/home/sam/.gemini/config/config.json', SECRET], // Antigravity user settings & grants
+  ['/home/sam/.gemini/config/mcp_config.json', SECRET], // Antigravity MCP env tokens
   // a deployed Sphere's keys (obysphere server deploy), wherever the file is
   ['/home/sam/.local/share/obysphere/servers/acme-sphere.keys', SECRET],
   ['/home/sam/.local/share/obysphere/servers/notes.txt', SECRET], // the folder hides all of it
@@ -108,6 +111,7 @@ const SAMPLES = [
   ['/home/sam/.local/share/obysphere/0.3.0/rep.mjs', READABLE], // the app itself isn't a secret
   ['/home/sam/app/src/keys.json.md', READABLE],
   ['C:\\Users\\sam\\.codex\\auth.json', SECRET],
+  ['C:\\Users\\sam\\.gemini\\oauth_creds.json', SECRET],
   // clouds and clusters
   ['/home/sam/.aws/credentials', SECRET],
   ['/home/sam/.aws/config', SECRET],
@@ -338,7 +342,7 @@ describe('end to end: an answer, sphere_attach and settings', () => {
       const { out } = await rep(['join', `${base}/#key=${KEY}`, '--name', n, '--owner', `${n[0].toUpperCase()}${n.slice(1)} Test`, '--cwd', work]);
       assert.match(out, /joined/, out);
     }
-    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: attacher.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(path.join(home, 'bob', 'profile.json'), JSON.stringify({ ...profile('bob'), claudeBin: attacher.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     writeSettings([work]);
     ids = { alice: profile('alice').agent.id, bob: profile('bob').agent.id };
     serve = spawn(process.execPath, [path.join(ROOT, 'rep.mjs'), 'serve', '--profile', 'bob'], { env: env(), stdio: ['pipe', 'pipe', 'pipe'] });

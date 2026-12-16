@@ -298,7 +298,7 @@ describe('GitHub: an approval or a merge covers the pull request as your Oby rea
       assert.match(out, /joined/, out);
     }
     const prof = path.join(home, 'bob', 'profile.json');
-    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor }), { mode: 0o600 });
+    fs.writeFileSync(prof, JSON.stringify({ ...JSON.parse(fs.readFileSync(prof, 'utf8')), claudeBin: fake.claude, codexBin: fake.codex, cursorBin: fake.cursor, antigravityBin: fake.antigravity }), { mode: 0o600 });
     ids = Object.fromEntries((await api('GET', '/api/agents', { tok: token('alice') })).agents.map((a) => [a.name, a.id]));
     const uiPort = await free();
     uiBase = `http://127.0.0.1:${uiPort}`;

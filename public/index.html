@@ -3604,10 +3604,11 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   const MEM = { open: new Set() }; // the member rows whose "…" is open, kept as the page redraws
   const MEM_DOTS = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="12.5" cy="8" r="1.4"/></svg>';
   // what an Oby answers with, in plain words: "Claude Code · Haiku", or nothing when it doesn't say
-  const RUNTIME_NAMES = { claude: 'Claude Code', 'claude code': 'Claude Code', codex: 'Codex', cursor: 'Cursor' };
+  const RUNTIME_NAMES = { claude: 'Claude Code', 'claude code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', antigravity: 'Antigravity' };
   // a model in plain words, the same in Members, an exchange's timeline and the conversation:
   // "claude-haiku-5-5" → "Haiku 5.5", "claude-sonnet-4-20250514" → "Sonnet 4" (a date isn't a version),
-  // "claude-3-5-haiku-20241022" → "Haiku 3.5"; any other model as it is, cut at 24 characters.
+  // "claude-3-5-haiku-20241022" → "Haiku 3.5", "gemini-4-neon-high" → "Gemini 4 Neon · high";
+  // any other model as it is, cut at 24 characters.
   // (Not "modelWords": Settings has one, and in one script the later declaration wins.)
   function plainModel(m) {
     const t = String(m ?? '').trim();
@@ -3616,6 +3617,8 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
     if (fam) return name(fam[1]) + (fam[2] ? ` ${fam[2]}${fam[3] ? `.${fam[3]}` : ''}` : '');
     const old = /^claude-(\d)(?:-(\d))?-(opus|sonnet|haiku)\b/i.exec(t);
     if (old) return `${name(old[3])} ${old[1]}${old[2] ? `.${old[2]}` : ''}`;
+    const gem = /^gemini-(\d+(?:\.\d+)?)-(neon|carbon|hydrogen)(?:-(low|medium|high|xhigh))?$/i.exec(t);
+    if (gem) return `Gemini ${gem[1]} ${name(gem[2])}${gem[3] ? ` · ${gem[3].toLowerCase()}` : ''}`;
     return t.length > 24 ? t.slice(0, 23) + '…' : t;
   }
   function answersWith(a) {
@@ -5748,12 +5751,12 @@ button.kpi:hover .kpi-label svg { color: var(--text); transform: translateX(2px)
   // stay. Its controls are the console's own (// ===== controls). The runtime probe
   // (/local/environment) and gh's repositories (/local/github/repos) fill in when they arrive.
   const SET = { settings: null, env: null, envFailed: false, usage: null, path: '', state: '', error: null, timer: null, rev: 0, saving: Promise.resolve(true), undo: null, loadedAt: 0, tryBusy: false, tryKey: null, github: null, githubFailed: false, repos: null, reposBusy: false, ghFound: { open: false, q: '' }, tab: hp.get('tab') || '' }; // tab: the one Settings shows, from the link (renderSettings checks it)
-  const RUNTIME_IDS = ['claude', 'codex', 'cursor'];
-  const RUNTIME_WORDS = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' };
+  const RUNTIME_IDS = ['claude', 'codex', 'cursor', 'antigravity'];
+  const RUNTIME_WORDS = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor', antigravity: 'Antigravity' };
   const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
   const EFFORT_WORDS = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
-  const FALLBACK_EFFORTS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['low', 'medium', 'high', 'xhigh'], cursor: [] };
-  const FALLBACK_MODELS = { claude: [['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']], codex: [], cursor: [] };
+  const FALLBACK_EFFORTS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['low', 'medium', 'high', 'xhigh'], cursor: [], antigravity: ['low', 'medium', 'high', 'xhigh'] };
+  const FALLBACK_MODELS = { claude: [['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']], codex: [], cursor: [], antigravity: [['gemini-4-neon', 'Gemini 4 Neon'], ['gemini-4-carbon', 'Gemini 4 Carbon'], ['gemini-4-hydrogen', 'Gemini 4 Hydrogen']] };
   const TIME_LIMITS = [1, 2, 5, 10, 20, 30, 60, 120];
   const ACCESS_LEVELS = ['decline', 'approve', 'answer', 'trust'];
   const ACCESS_DEFAULT = 'approve'; // as rep.mjs: an Oby you haven't listed waits for you
